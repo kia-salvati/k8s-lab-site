@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03-07 · DNS across Namespaces and troubleshooting</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: amber = Services and their names, teal = Pod IPs, gray = plumbing (the cluster DNS). */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .fields.play { min-width: 780px; }
+    .fields.play td:first-child { min-width: 0; }
+    .fqdn { font: 600 clamp(13px, 3.4vw, 19px) var(--mono); text-align: center; padding: 12px 6px 4px; overflow-wrap: anywhere; }
+    .fqdn-key { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; font-size: 13.5px; }
+    .fqdn-key div { border-left: 3px solid var(--c); padding-left: 8px; }
+    .fqdn-key b { display: block; font: 600 12.5px var(--mono); color: var(--c); }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="03-01-service-theory.html">03-01 Services</a>
+  <a href="03-02-services-hands-on.html">03-02 Expose</a>
+  <a href="03-03-ingress-theory.html">03-03 Ingress</a>
+  <a href="03-04-ingress-hands-on.html">03-04 Routing</a>
+  <a href="03-05-gateway-api.html">03-05 Gateway API</a>
+  <a href="03-06-service-discovery.html">03-06 Discovery</a>
+  <a href="03-07-dns-troubleshooting.html">03-07 DNS</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 03 · Lesson 07 · ~55 min</span>
+  <h1>DNS across Namespaces and troubleshooting</h1>
+  <p class="lede">Two Namespaces, <code>dev</code> and <code>prod</code>, each with a Service called <code>ent</code>. The short name finds the one next door; the long name finds any of them.
+    Then the part you will use most: a fixed order of checks for "my app cannot reach that Service".</p>
+
+  <div class="colorkey">
+    <span class="chip c-svcnet">Services: their names and ClusterIPs</span>
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-podnet">Pod IPs</span>
+    <span class="chip c-spec">desired state: sd-example.yml</span>
+    <span class="chip c-plumbing">plumbing: the cluster DNS</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 10, "Service discovery deep dive", sections "Service discovery and Namespaces", "Troubleshooting service discovery" and "Clean up". How a name is registered and resolved is <a href="03-06-service-discovery.html">lesson 03-06</a>; Namespaces are <a href="../02-workloads/02-05-namespaces.html">lesson 02-05</a>.
+    This is the last lesson of Module 03: the module's cheat sheet is near the end.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="lookup-flow">1. See it: the same name in two Namespaces, and four ways it fails</h2>
+  <div class="card">
+    <div id="lookup-scene"></div>
+    <p class="muted small">Namespaces, apps, Services, the Pod <code>jump</code>, the ClusterIPs and the answers are the book's (<code>sd-example.yml</code>). The Pod <code>dnsutils</code> is the book's troubleshooting Pod. The Service <code>ent2</code> of steps 11–12 and step 13 are added here.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>A Namespace is part of the name</h4><p>The full name of a Service contains its Namespace. Two Services called <code>ent</code> in two Namespaces are two different names in DNS.</p></div>
+    <div class="card"><h4>Short names stay home</h4><p>A short name is completed with the caller's own Namespace. From <code>dev</code>, <code>ent</code> always means <code>ent.dev</code>. To cross a Namespace border, say the Namespace.</p></div>
+    <div class="card"><h4>"Cannot connect" has an order</h4><p>DNS up? Name right? Endpoints there? Port right? Policy in the way? Each has its own symptom and its own command. Go top down and stop at the first failure.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Teams and environments share a cluster. Everyone wants to call their database <code>db</code> and their API <code>api</code>. Without partitions, names collide; with them, an app must be able to say which <code>db</code> it means.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>Namespaces partition the cluster's DNS address space. The same manifests, with the same short names, run unchanged in <code>dev</code> and in <code>prod</code>:
+      "This makes Namespaces a good tool for running parallel dev and prod configurations on the same cluster."</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Whenever one team's app calls another team's Service (<code>payments.billing</code>), in every shared service (<code>kube-dns.kube-system</code>, a monitoring stack), and in most "it works in dev but not in prod" tickets.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="fqdn">3. Service discovery and Namespaces</h2>
+  <div class="card">
+    <div class="fqdn"><span class="s-svcnet">ent</span>.<span class="s-spec">prod</span>.<span class="s-plumbing">svc</span>.<span class="s-controller">cluster.local</span></div>
+    <div class="fqdn-key">
+      <div style="--c: var(--svcnet)"><b>&lt;object-name&gt;</b>the Service's name. Unique within its Namespace</div>
+      <div style="--c: var(--spec)"><b>&lt;namespace&gt;</b>the Namespace it lives in</div>
+      <div style="--c: var(--plumbing)"><b>svc</b>fixed: "this is a Service"</div>
+      <div style="--c: var(--controller)"><b>cluster domain</b>the cluster's DNS domain, on most clusters <code>cluster.local</code></div>
+    </div>
+    <p class="muted small">A fully qualified domain name (FQDN): <code>&lt;object-name&gt;.&lt;namespace&gt;.svc.cluster.local</code>. Purple here is only a fourth color for the picture, not a controller.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The cluster address space</h4><p>"Every Kubernetes object gets a name in the cluster address space." That space is a DNS domain, the <b>cluster domain</b>, usually <code>cluster.local</code>. Names must be unique within it:
+      you can have only one Service called <code>cer</code> in the <code>default</code> Namespace, and it is <code>cer.default.svc.cluster.local</code>.</p></div>
+    <div class="card"><h4>Namespaces partition it</h4><p>With Namespaces <code>dev</code> and <code>prod</code>, the address space below the cluster domain splits into <code>&lt;service-name&gt;.dev.svc.cluster.local</code> and <code>&lt;service-name&gt;.prod.svc.cluster.local</code>.
+      Object names must be unique <b>within</b> a Namespace, not across Namespaces (the book's Figure 10.7: two identical <code>cer</code> Services, one per Namespace).</p></div>
+    <div class="card"><h4>Short names and long names</h4><p>The book: apps can use short names such as <code>ent</code> and <code>cer</code> for Services in the <b>local</b> Namespace, but need fully qualified names for Services in <b>remote</b> Namespaces.
+      <b>More exactly:</b> <code>ent.prod</code> is enough. It has one dot, the search list is tried, and the second search domain (<code>svc.cluster.local</code>) completes it (the ndots panel of <a href="03-06-service-discovery.html#ndots">lesson 03-06</a>).</p></div>
+  </div>
+  <p class="muted small">The cluster domain is a setting of the cluster (the kubelet's <code>clusterDomain</code> and the DNS configuration); <code>cluster.local</code> is the default nearly everyone keeps. Namespaces separate <b>names</b>, not traffic: any Pod may still call any Service in any Namespace, unless a NetworkPolicy forbids it.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="sd-example">4. The example: <code>sd-example.yml</code></h2>
+  <p>The file defines two Namespaces, two Deployments, two Services and one standalone Pod (the book's Figure 10.8). The Deployments and Services have identical names because they are in different Namespaces. The Pod <code>jump</code> exists only in <code>dev</code>.</p>
+  <p class="code-label">sd-example.yml (the book's file from the <code>service-discovery</code> folder, complete)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Namespace
+<span class="k">metadata</span>:
+  <span class="k">name</span>: dev
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Namespace
+<span class="k">metadata</span>:
+  <span class="k">name</span>: prod
+---
+<span class="k">kind</span>: Deployment
+<span class="k">apiVersion</span>: apps/v1
+<span class="k">metadata</span>:
+  <span class="k">name</span>: enterprise
+<span class="s-spec">  namespace: dev</span>
+<span class="k">spec</span>:
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: enterprise
+  <span class="k">replicas</span>: 2
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: enterprise
+    <span class="k">spec</span>:
+      <span class="k">terminationGracePeriodSeconds</span>: 1
+      <span class="k">containers</span>:
+      - <span class="k">image</span>: nigelpoulton/k8sbook:text-dev
+        <span class="k">name</span>: enterprise-ctr
+        <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 8080
+---
+<span class="cm"># the same Deployment again with   namespace: prod   and   image: nigelpoulton/k8sbook:text-prod</span>
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: ent
+<span class="s-spec">  namespace: dev</span>
+<span class="k">spec</span>:
+  <span class="k">ports</span>:
+  - <span class="k">port</span>: 8080
+  <span class="k">selector</span>:
+    <span class="k">app</span>: enterprise
+---
+<span class="cm"># the same Service again with   namespace: prod</span>
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: jump
+<span class="s-spec">  namespace: dev</span>
+<span class="k">spec</span>:
+  <span class="k">terminationGracePeriodSeconds</span>: 5
+  <span class="k">containers</span>:
+  - <span class="k">image</span>: ubuntu
+    <span class="k">name</span>: jump
+    <span class="k">tty</span>: true
+    <span class="k">stdin</span>: true</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>kind: Namespace (twice)</td><td>creates <code>dev</code> and <code>prod</code>. Listed first, so they exist before the objects that go into them</td><td></td><td>An object for a Namespace that does not exist is rejected.</td></tr>
+      <tr><td>metadata.namespace: dev / prod</td><td>puts the object into that Namespace</td><td>the Namespace of your kubectl context (<code>default</code>)</td><td>Without it all three would land in one Namespace, and the second <code>enterprise</code> and <code>ent</code> would overwrite the first.</td></tr>
+      <tr><td>Deployment enterprise, replicas: 2</td><td>two Pods of the app in each Namespace, label <code>app: enterprise</code>, port 8080</td><td></td><td>The images <code>text-dev</code> and <code>text-prod</code> answer with different messages, so you can tell which Namespace you reached.</td></tr>
+      <tr><td>terminationGracePeriodSeconds: 1 (Deployments), 5 (jump)</td><td>how long a Pod gets to shut down before it is killed</td><td>30</td><td>Short, so the lab's cleanup is quick. Not a value for real apps.</td></tr>
+      <tr><td>Service ent · port: 8080 · selector app: enterprise</td><td>a ClusterIP Service in front of the Pods <b>of its own Namespace</b>. A selector never reaches into another Namespace</td><td>type ClusterIP; targetPort = port</td><td>The same selector in both: each finds only its Namespace's Pods.</td></tr>
+      <tr><td>Pod jump · image: ubuntu</td><td>a plain Ubuntu container to run commands from, inside <code>dev</code></td><td></td><td>The image has a shell, but no <code>curl</code>: you install it (section 5).</td></tr>
+      <tr><td>tty: true · stdin: true</td><td>give the container a terminal and keep its standard input open</td><td>false</td><td>The image's command is <code>bash</code>. Without an open stdin, bash exits at once and the Pod restarts in a loop; with them it sits and waits, and you can <code>exec</code> into it.</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><b>The book; the file.</b> The book prints the file "snipped": without the Deployments' <code>selector</code> and template labels, and with <code>type: ClusterIP</code> written out on the Services. The repository's file (read 2026-12-02) is as above: with selector and labels, with <code>terminationGracePeriodSeconds: 1</code>, and without the <code>type</code> line (ClusterIP is the default).</p>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f sd-example.yml
+<span class="out">namespace/dev created
+namespace/prod created
+deployment.apps/enterprise created
+deployment.apps/enterprise created
+service/ent created
+service/ent created
+pod/jump created</span></pre>
+  <p class="muted small"><b>Book slip:</b> the book's output ends with <code>pod/jump-pod created</code>; the Pod in the file is called <code>jump</code>.</p>
+  <h3 id="get-all">Check it: <code>kubectl get all</code></h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get all --namespace dev
+<span class="out">NAME                             READY   STATUS    RESTARTS   AGE
+pod/enterprise-76fc64bd9-lvzsn   1/1     Running   0          51s
+pod/enterprise-76fc64bd9-q8x2f   1/1     Running   0          51s
+pod/jump                         1/1     Running   0          51s
+
+NAME          TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)    AGE
+service/ent   ClusterIP   10.96.138.186   &lt;none&gt;        8080/TCP   51s
+
+NAME                         READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/enterprise   2/2     2            2           51s
+
+NAME                                   DESIRED   CURRENT   READY   AGE
+replicaset.apps/enterprise-76fc64bd9   2         2         2       51s</span>
+<span class="pr">$ </span>kubectl get all --namespace prod
+<span class="out">…
+service/ent   ClusterIP   10.96.147.32    &lt;none&gt;        8080/TCP   1m25s
+deployment.apps/enterprise   2/2     2            2           1m24s
+…</span></pre>
+  <p class="muted small">Example output with the book's ClusterIPs (the book trims it to the Deployment and Service lines). <code>--namespace</code> is the long form of <code>-n</code>.
+    <b>"all" is not all:</b> it is a fixed category of common workload kinds: Pods, Services, Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs, HorizontalPodAutoscalers.
+    It leaves out ConfigMaps, Secrets, Ingresses, EndpointSlices, PersistentVolumeClaims, ServiceAccounts, Roles and every custom resource. Never use it as proof that a Namespace is empty.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="test">5. Test it from the jump Pod</h2>
+  <p>The book's four steps: (1) log on to the jump Pod in <code>dev</code>; (2) check its <code>/etc/resolv.conf</code>; (3) connect to <code>ent</code> in the local Namespace; (4) connect to <code>ent</code> in the remote <code>prod</code> Namespace.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl exec -it jump --namespace dev -- bash
+<span class="pr">root@jump:/# </span>cat /etc/resolv.conf
+<span class="out">search dev.svc.cluster.local svc.cluster.local cluster.local
+nameserver 10.96.0.10
+options ndots:5</span>
+<span class="pr">root@jump:/# </span>apt-get update &amp;&amp; apt-get install curl -y
+<span class="out">&lt;snip&gt;</span>
+<span class="pr">root@jump:/# </span>curl ent:8080
+<span class="out">Hello from the DEV Namespace!
+Hostname: enterprise-76fc64bd9-lvzsn</span>
+<span class="pr">root@jump:/# </span>curl ent.prod.svc.cluster.local:8080
+<span class="out">Hello from the PROD Namespace!
+Hostname: enterprise-5cfcd578d7-nvzlp</span>
+<span class="pr">root@jump:/# </span>exit</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl exec -it jump --namespace dev -- bash</td><td>opens an interactive shell in the Pod's container. <code>-i</code> keep stdin open, <code>-t</code> a terminal, <code>--</code> then the command</td><td>The prompt changes to <code>root@jump:/#</code>: you are inside the container. Forget <code>--namespace dev</code> and kubectl looks in <code>default</code>: "pods "jump" not found".</td></tr>
+      <tr><td>cat /etc/resolv.conf</td><td>shows what the kubelet wrote: the IP of your cluster's <code>kube-dns</code> Service, and the search domains</td><td>The first search domain is <b><code>dev</code></b><code>.svc.cluster.local</code>: the Pod's own Namespace. In lesson <a href="03-06-service-discovery.html">03-06</a> it was <code>default.svc…</code>.</td></tr>
+      <tr><td>apt-get update &amp;&amp; apt-get install curl -y</td><td>refreshes Ubuntu's package list, then installs curl; <code>-y</code> answers "yes"</td><td>Installed into this container's writable layer only: gone when the Pod is. Needs internet access from the Pod. (That works because the cluster DNS forwards outside names.)</td></tr>
+      <tr><td>curl ent:8080</td><td>an HTTP request to the short name</td><td>Answer from <b>DEV</b>.</td></tr>
+      <tr><td>curl ent.prod.svc.cluster.local:8080</td><td>the same, with the <code>prod</code> Namespace's domain appended</td><td>Answer from <b>PROD</b>. <code>curl ent.prod:8080</code> gives the same.</td></tr>
+      <tr><td>exit</td><td>leaves the shell and detaches your terminal</td><td>The Pod keeps running.</td></tr>
+    </table>
+  </div>
+  <p><b>Why the first answer comes from DEV</b>, in the book's words: the container automatically appended <code>dev.svc.cluster.local</code> to the name and sent the query to the cluster DNS named in its <code>/etc/resolv.conf</code>.
+    The cluster DNS returned the ClusterIP of the <code>ent</code> Service in the local <code>dev</code> Namespace, and the app sent the traffic to that address. On its way to the node's default gateway the traffic caused a trap in the node's kernel and was redirected to a Pod hosting the app.</p>
+  <p>The tests prove it: Kubernetes resolves short names to the <b>local</b> Namespace, and you name the Namespace to connect <b>across</b> Namespaces.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="troubleshooting">6. Troubleshooting service discovery</h2>
+  <p>Registration and discovery are automatic, but a lot happens behind the scenes, and it helps to know how to inspect and restart things. The pieces of the cluster DNS, all in <code>kube-system</code> and all labeled <code>k8s-app=kube-dns</code>:</p>
+  <ul>
+    <li><b>Pods</b>, managed by the <code>coredns</code> Deployment;</li>
+    <li>a <b>Service</b>: the ClusterIP Service <code>kube-dns</code>, listening on port 53 TCP and UDP;</li>
+    <li><b>EndpointSlice</b> objects whose names start with <code>kube-dns</code>.</li>
+  </ul>
+  <h3 id="components">Step 1: are the DNS components up?</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get deploy -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME      READY   UP-TO-DATE   AVAILABLE   AGE
+coredns   2/2     2            2           14d</span>
+<span class="pr">$ </span>kubectl get pods -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME                       READY   STATUS    RESTARTS   AGE
+coredns-76f75df574-6q7k7   1/1     Running   0          14d
+coredns-76f75df574-krnr7   1/1     Running   0          14d</span>
+<span class="pr">$ </span>kubectl logs coredns-76f75df574-n7qzk -n kube-system
+<span class="out">.:53
+[INFO] plugin/reload: Running configuration SHA512 = 591cf328cccc12b...
+CoreDNS-1.11.1
+linux/arm64, go1.20.7, ae2bbc2</span>
+<span class="pr">$ </span>kubectl get svc kube-dns -n kube-system
+<span class="out">NAME       TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)                  AGE
+kube-dns   ClusterIP   10.96.0.10   &lt;none&gt;        53/UDP,53/TCP,9153/TCP   14d</span>
+<span class="pr">$ </span>kubectl get endpointslice -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME             ADDRESSTYPE   PORTS        ENDPOINTS                AGE
+kube-dns-jb72g   IPv4          9153,53,53   10.244.1.9,10.244.1.14   14d</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Check</th><th>Healthy looks like</th><th>If not</th></tr>
+      <tr><td>Deployment, Pods</td><td><code>2/2</code>, both Pods <code>1/1 Running</code></td><td><code>kubectl describe pod</code> on the bad one: Pending (no room, no node), CrashLoopBackOff (read its logs).</td></tr>
+      <tr><td>kubectl logs &lt;a coredns Pod&gt; -n kube-system</td><td>the book's four lines: <code>.:53</code> (serving all zones on port 53), the reload plugin's configuration hash, the CoreDNS version, platform and Go version. Use a Pod name from <b>your</b> cluster; <code>kubectl logs -n kube-system -l k8s-app=kube-dns</code> prints all of them</td><td>Lines with <code>[ERROR]</code>, timeouts to upstream servers, or "Loop … detected" (CoreDNS forwarding to itself through the node's resolv.conf). The version line of a current cluster is newer than the book's 1.11.1.</td></tr>
+      <tr><td>Service kube-dns</td><td>up, an IP in CLUSTER-IP, port 53 over UDP and TCP</td><td>It must exist under exactly this name.</td></tr>
+      <tr><td>its ClusterIP = the <code>nameserver</code> in every container's <code>/etc/resolv.conf</code></td><td>equal (here <code>10.96.0.10</code>)</td><td>"If it doesn't, containers will send DNS requests to the wrong place." The kubelet writes the address from its own configuration (<code>clusterDNS</code>); a mismatch is a cluster setup error.</td></tr>
+      <tr><td>EndpointSlice kube-dns-…</td><td>up, with the IPs of the coredns Pods, on ports 53 (and 9153 for metrics)</td><td>No endpoints = no Ready DNS Pod. Select with <code>-l k8s-app=kube-dns</code> or <code>-l kubernetes.io/service-name=kube-dns</code>.</td></tr>
+    </table>
+  </div>
+  <h3 id="corefile">Not in the book: the Corefile</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}'
+<span class="out">.:53 {
+    errors
+    health {
+       lameduck 5s
+    }
+    ready
+    kubernetes cluster.local in-addr.arpa ip6.arpa {
+       pods insecure
+       fallthrough in-addr.arpa ip6.arpa
+       ttl 30
+    }
+    prometheus :9153
+    forward . /etc/resolv.conf {
+       max_concurrent 1000
+    }
+    cache 30 {
+       disable success cluster.local
+       disable denial cluster.local
+    }
+    loop
+    reload
+    loadbalance
+}</span></pre>
+  <p class="muted small">CoreDNS's configuration, a ConfigMap (lesson <a href="../04-state-and-config/04-03-configmaps.html">04-03</a>). This is what kubeadm 1.32 and newer writes (kind uses kubeadm); yours may differ. The lines that matter here: <code>kubernetes cluster.local …</code> = answer Service names of the cluster domain from the API;
+    <code>forward . /etc/resolv.conf</code> = send every other name to the node's upstream resolvers; <code>cache 30 { disable … cluster.local }</code> = remember answers from <b>upstream</b> (internet names) for up to 30 seconds, but do <b>not</b> cache <code>cluster.local</code> answers, neither hits (<code>success</code>) nor "no such name" (<code>denial</code>): those always come fresh from what CoreDNS watches in the API, so a new Service resolves at once and CoreDNS's cache is never the reason for a stale cluster name. Clients may still keep an answer for the record's lifetime (<code>ttl 30</code>).
+    <code>reload</code> = pick up changes to this file without a restart (the "plugin/reload" log line); <code>prometheus :9153</code> = the metrics port.
+    <b>Older clusters:</b> up to kubeadm 1.31 the line was a bare <code>cache 30</code>, which also cached cluster names (and a "no such name" for a Service created a moment later) for up to 30 seconds.
+    To see every query in the logs while debugging, add a line <code>log</code> (<code>kubectl -n kube-system edit configmap coredns</code>) and remove it afterwards.</p>
+
+  <h3 id="dnsutils">Step 2: ask from inside, with a troubleshooting Pod</h3>
+  <p>Start a Pod that has your favorite networking tools (ping, traceroute, curl, dig, nslookup). The book: the image <code>registry.k8s.io/e2e-test-images/jessie-dnsutils</code> is a popular choice if you have no image of your own; browse <code>explore.ggcr.dev</code> for the <code>registry.k8s.io/e2e-test-images</code> repository to find newer versions.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl run -it dnsutils \
+    --image registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7
+<span class="pr"># </span>nslookup kubernetes
+<span class="out">Server:    10.96.0.10
+Address:   10.96.0.10#53
+
+Name:      kubernetes.default.svc.cluster.local
+Address:   10.96.0.1</span>
+<span class="pr"># </span>dig +search +short ent.dev
+<span class="out">10.96.138.186</span>
+<span class="pr"># </span>dig +short SRV _https._tcp.kubernetes.default.svc.cluster.local
+<span class="out">0 100 443 kubernetes.default.svc.cluster.local.</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>kubectl run -it dnsutils --image …</td><td>starts a standalone Pod named <code>dnsutils</code> (in the current Namespace) and connects your terminal to it. May take a few seconds: the image is pulled first</td><td></td><td>Add <code>-n dev</code> to test from the Namespace of the app that has the problem: the search list depends on it.</td></tr>
+      <tr><td>--rm</td><td>delete the Pod when you leave the shell</td><td>off</td><td>Not used by the book, which deletes the Pod in its cleanup. Handy for one-off checks.</td></tr>
+      <tr><td>--restart=Never</td><td>a Pod that is not restarted when its command ends</td><td>Always</td><td>With the default, typing <code>exit</code> restarts the container; kubectl tells you how to re-attach.</td></tr>
+      <tr><td>nslookup kubernetes</td><td>resolves the Service <code>kubernetes</code>, which exists on every cluster and exposes the API server to all Pods</td><td></td><td>A test name that is always there. Lines 1–2: the DNS server that answered = your cluster DNS. Lines 3–4: the FQDN and its ClusterIP; compare with <code>kubectl get svc kubernetes</code>.</td></tr>
+      <tr><td>dig +search +short &lt;name&gt;</td><td><code>dig</code> prints raw DNS answers. <code>+search</code>: use the search list (dig ignores it by default). <code>+short</code>: only the answer</td><td>no search list</td><td>Without <code>+search</code>, give dig full names. Without <code>+short</code> you see the status (<code>NOERROR</code>, <code>NXDOMAIN</code>), the record's lifetime and the server.</td></tr>
+      <tr><td>dig SRV _https._tcp.…</td><td>asks for the SRV record of a named port</td><td></td><td>The <code>kubernetes</code> Service's port is named <code>https</code>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><b>The book; here.</b> The book runs the Pod in <code>default</code>, so <code>nslookup kubernetes</code> works with the short name. From another Namespace use <code>kubernetes.default</code>. The image tag <code>1.7</code> is the book's (early 2024); not checked for a newer one here. The two <code>dig</code> lines are added.</p>
+
+  <h3 id="restart">Step 3: when DNS itself does not answer</h3>
+  <pre class="code"><span class="pr"># </span>nslookup kubernetes
+<span class="out">nslookup: can't resolve 'kubernetes'</span>
+<span class="pr"># </span>exit
+<span class="pr">$ </span>kubectl delete pod -n kube-system -l k8s-app=kube-dns
+<span class="out">pod "coredns-76f75df574-d6nn5" deleted
+pod "coredns-76f75df574-n7qzk" deleted</span>
+<span class="pr">$ </span>kubectl get pods -n kube-system -l k8s-app=kube-dns       <span class="cm"># two new Pods, Running; then test DNS again</span></pre>
+  <p>Errors such as <code>nslookup: can't resolve kubernetes</code> are a sign that DNS is not working. The book's possible solution: delete the coredns Pods; the <code>coredns</code> Deployment recreates them. <code>delete pod -l …</code> deletes every Pod with that label; type <code>exit</code> first if you are still in the dnsutils Pod.</p>
+  <p class="muted small"><b>Added:</b> <code>kubectl -n kube-system rollout restart deployment coredns</code> does the same more gently: it replaces the Pods one after another, so DNS keeps answering meanwhile (lesson <a href="../02-workloads/02-08-rolling-updates.html">02-08</a>).
+    A restart fixes a stuck process. It does not fix a wrong Corefile, a broken upstream resolver or a network problem between nodes: read the logs before, and after.</p>
+
+  <h3 id="playbook">The playbook: where does it break?</h3>
+  <div class="formula wrap rule" id="playbook-rule">
+    <span class="eq"><span class="s-plumbing" data-sym="dns">DNS answers</span> → the <span class="s-svcnet" data-sym="name">name resolves</span> → the Service <span class="s-podnet" data-sym="eps">has endpoints</span> → the <span class="s-workload" data-sym="port">port is right</span> → no <span class="s-fail" data-sym="policy">policy</span> blocks it</span>
+    <span class="eq">check from left to right; the first check that fails is the one to fix</span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields play">
+      <tr><th>#</th><th>Check</th><th>Command (from a Pod in the caller's Namespace, or kubectl)</th><th>Symptom when it fails</th><th>Fix</th></tr>
+      <tr><td>1</td><td>Does DNS answer at all?</td><td><code>nslookup kubernetes.default</code></td><td>every name fails: "can't resolve", "connection timed out; no servers could be reached"</td><td>step 1 and 3 above: DNS Pods, logs, Service, EndpointSlice, restart</td></tr>
+      <tr><td>2</td><td>Does <b>this</b> name resolve?</td><td><code>nslookup &lt;svc&gt;</code>, then <code>nslookup &lt;svc&gt;.&lt;namespace&gt;</code></td><td><code>NXDOMAIN</code>; curl: "Could not resolve host"</td><td>the Namespace in the name; the spelling; does the Service exist (<code>kubectl get svc -A | grep &lt;svc&gt;</code>)?</td></tr>
+      <tr><td>3</td><td>Does the Service have endpoints?</td><td><code>kubectl get endpointslices -n &lt;ns&gt; -l kubernetes.io/service-name=&lt;svc&gt;</code></td><td>the name resolves, then "Connection refused" at once</td><td>selector ≠ Pod labels (<code>kubectl get svc -o wide</code>, <code>kubectl get pods --show-labels</code>), or no Pod is Ready</td></tr>
+      <tr><td>4</td><td>Do the endpoints use the app's port?</td><td>the slice's PORTS against the Pod's <code>containerPort</code>; and the port you call against the Service's <code>port</code></td><td>endpoints exist, still "Connection refused"; or a timeout on a port the Service does not have</td><td><code>targetPort</code> = the port the app listens on; call the Service's <code>port</code></td></tr>
+      <tr><td>5</td><td>Is a NetworkPolicy in the way?</td><td><code>kubectl get networkpolicy -A</code></td><td>it <b>hangs</b> and times out (packets are dropped, not refused). If DNS itself times out only in one Namespace: a policy that forgot to allow port 53 to kube-dns</td><td>allow the traffic, DNS included. Lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html#egress">07-07</a></td></tr>
+      <tr><td>6</td><td>All pass?</td><td><code>kubectl logs</code> of the target Pods; <code>kubectl port-forward</code> to one Pod</td><td>an HTTP error, a hang inside the app</td><td>now it is the app, not the network</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I see which Service a short name really hit?</h4><p><code>nslookup ent</code> prints the full name that matched (<code>ent.dev.svc.cluster.local</code>). When in doubt, look the name up before you curl it.</p></div>
+    <div class="card"><h4>Why not always write full names?</h4><p>Then the same config could not move between Namespaces: <code>ent.dev.svc.cluster.local</code> hard-codes "dev". Use short names for neighbors and <code>name.namespace</code> for deliberate cross-Namespace calls.</p></div>
+    <div class="card"><h4>Where should the test Pod run?</h4><p>In the Namespace (and ideally on the node) of the app that has the problem. DNS search lists, NetworkPolicies and node-level faults all depend on where you stand.
+      <code>kubectl debug</code> can attach tools to the failing Pod itself (lesson <a href="../07-beyond-the-book/07-11-debugging-playbook.html">07-11</a>).</p></div>
+    <div class="card"><h4>"Connection refused" or a timeout: what is the difference?</h4><p>Refused = something answered "no": no endpoints (the node rejects), or nothing listens on that port (the Pod rejects). Timeout = no answer at all: packets dropped by a policy or a firewall, a dead node, a wrong IP.</p></div>
+    <div class="card"><h4>Can a Namespace hide its Services from DNS?</h4><p>No. The cluster DNS answers for every Service to every Pod. Isolation is done on the traffic, with NetworkPolicies, not on the names.</p></div>
+    <div class="card"><h4>What if only some lookups fail?</h4><p>Suspect one of the two DNS Pods (query each Pod IP directly: <code>dig @&lt;coredns Pod IP&gt; kubernetes.default.svc.cluster.local</code>), one node's network, or lost UDP packets under load.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What this is NOT</strong>
+    A Namespace in a DNS name is not a security boundary. <code>kubectl get all</code> is not everything. Restarting CoreDNS is not a diagnosis. And a name that resolves is not a Service that works: DNS answers for Services with zero Pods behind them.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="break-it">8. Break it → fix it</h2>
+  <div class="tryit">
+    <strong>A. The short name of a Service in another Namespace</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl exec -it jump -n dev -- bash
+<span class="pr">root@jump:/# </span>curl -m 3 kube-dns:9153/metrics
+<span class="out">curl: (6) Could not resolve host: kube-dns</span>
+<span class="pr">root@jump:/# </span>curl -s -m 3 kube-dns.kube-system:9153/metrics | head -2
+<span class="out"># HELP coredns_build_info A metric with a constant '1' value labeled by version, revision, and goversion from which CoreDNS was built.
+# TYPE coredns_build_info gauge</span></pre>
+    <code>kube-dns</code> lives in <code>kube-system</code>; none of jump's search domains contains that Namespace. <b>Fix:</b> add the Namespace. The quiet variant of the same mistake: <code>curl ent:8080</code> when you meant prod's <code>ent</code>. No error at all, just the wrong environment's answer.
+  </div>
+  <div class="tryit">
+    <strong>B. It resolves, and still does not connect</strong>
+    <p>The lab's <code>broken-svc.yml</code> adds a Service <code>ent2</code> to <code>dev</code>, with two mistakes for you to find.</p>
+    <pre class="code"><span class="pr">root@jump:/# </span>curl -m 3 ent2:8080
+<span class="out">curl: (7) Failed to connect to ent2 port 8080 after 2 ms: Connection refused</span>
+<span class="pr">$ </span>kubectl get endpointslices -n dev -l kubernetes.io/service-name=ent2
+<span class="out">NAME         ADDRESSTYPE   PORTS     ENDPOINTS   AGE
+ent2-7xk2m   IPv4          &lt;unset&gt;   &lt;unset&gt;     40s</span>
+<span class="pr">$ </span>kubectl get svc ent2 -n dev -o wide                  <span class="cm"># SELECTOR app=enterprize</span>
+<span class="pr">$ </span>kubectl get pods -n dev --show-labels                 <span class="cm"># app=enterprise</span></pre>
+    Checks 1 and 2 pass (the name resolved: curl got as far as connecting). Check 3 fails: no endpoints, because the selector has a typo. <b>Fix</b> the selector, apply, and the slice fills, with PORTS <code>8081</code>.
+    curl is refused again: check 4. The app listens on 8080. <b>Fix</b> <code>targetPort</code>. One symptom, two causes, found in order.
+  </div>
+  <div class="tryit">
+    <strong>C. DNS down</strong>
+    <code>kubectl -n kube-system scale deployment coredns --replicas=0</code> (lab cluster only), then in jump: <code>curl -m 5 ent:8080</code> → "Could not resolve host", and <code>nslookup kubernetes.default</code> fails too: check 1.
+    <b>Fix:</b> scale back to 2. With Pods that exist but misbehave, the book's fix: <code>kubectl delete pod -n kube-system -l k8s-app=kube-dns</code>.
+    <span class="muted small">Example output for A and B; curl's exact wording depends on its version. Not yet run on the course cluster.</span>
+  </div>
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete pod dnsutils
+<span class="pr">$ </span>kubectl delete -f sd-example.yml</pre>
+  <p class="muted small">Deleting the file's objects deletes the Namespaces <code>dev</code> and <code>prod</code>, and with them everything inside, also what you added by hand (<code>ent2</code>). Deleting a Namespace takes a little while.</p>
+
+  <!-- ─────────────────────────────── cheat sheet -->
+  <h2 id="cheat-sheet">Cheat sheet</h2>
+  <p>Module 03 on one page: the pictures of all seven lessons. Each number opens the step of that lesson's scene. Print it and pin it up.</p>
+  <div id="cheat-sheet-figure"></div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: one name in two Namespaces, how the caller's Namespace completes it, and the order of checks when a call fails. Each number is a step of <a href="#lookup-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>FQDN of a Service: <code>&lt;service&gt;.&lt;namespace&gt;.svc.cluster.local</code>. <code>cluster.local</code> is the cluster domain; Namespaces partition the address space below it.</li>
+      <li>Names are unique within a Namespace, not across: <code>ent</code> in <code>dev</code> and <code>ent</code> in <code>prod</code> coexist.</li>
+      <li>A Pod's first search domain is its own Namespace: short names resolve <b>locally</b>. Across Namespaces: the FQDN, or just <code>ent.prod</code>.</li>
+      <li><code>sd-example.yml</code>: Namespaces dev and prod, Deployment <code>enterprise</code> and Service <code>ent</code> in each, Pod <code>jump</code> (ubuntu, <code>tty</code> + <code>stdin</code>) in dev. <code>curl ent:8080</code> → DEV; <code>curl ent.prod.svc.cluster.local:8080</code> → PROD.</li>
+      <li>DNS components: <code>coredns</code> Deployment and Pods, Service <code>kube-dns</code> (53 TCP/UDP), EndpointSlices <code>kube-dns-…</code>; all in <code>kube-system</code>, label <code>k8s-app=kube-dns</code>. The Service's ClusterIP must equal the <code>nameserver</code> in every container.</li>
+      <li>Test from inside: <code>kubectl run -it dnsutils --image registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7</code>, then <code>nslookup kubernetes</code>. "can't resolve" → restart the DNS Pods (<code>kubectl delete pod -n kube-system -l k8s-app=kube-dns</code>).</li>
+      <li>The order: DNS answers → the name resolves → endpoints exist → the port is right → no policy blocks. Refused = something said no; timeout = nothing answered.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/03-07_dns_troubleshooting/</code></strong>
+    You apply the book's <code>sd-example.yml</code>, exec into <code>jump</code>, read its <code>resolv.conf</code>, and reach <code>ent</code> in dev and in prod. You inspect the DNS components, start the book's <code>dnsutils</code> Pod and use <code>nslookup</code> and <code>dig</code>.
+    Then you debug a Service with two mistakes (<code>broken-svc.yml</code>) in the playbook's order, and take the cluster DNS down and bring it back.
+    <code>check.py</code> reads both Namespaces, the Services and their EndpointSlices, the Pods <code>jump</code> and <code>dnsutils</code>, and the DNS Deployment.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 10: "Service discovery deep dive", "Service discovery and Namespaces", "Troubleshooting service discovery", "Clean up" (pages 151–159)</strong>
+    This lesson covers these sections with the book's file and every command. Added here, beyond the book: the <code>svc.namespace</code> form, what <code>kubectl get all</code> leaves out, why <code>tty</code> and <code>stdin</code> keep the jump Pod alive, the Corefile,
+    <code>dig</code>, the flags <code>--rm</code> and <code>--restart</code>, <code>rollout restart</code>, the six-step playbook with symptoms, and three break-its. The NetworkPolicy step is a preview of lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>.
+    Labeled in place: the book's snipped listing versus the repository's file, and the <code>pod/jump-pod</code> slip.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 10; <code>sd-example.yml</code> from the book's repository (<code>service-discovery</code> folder, read 2026-12-02) ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/">kubernetes.io: DNS for Services and Pods</a> ("DNS queries that don't specify a namespace are limited to the Pod's namespace"; "a Pod in the test namespace can successfully resolve either data.prod or data.prod.svc.cluster.local") ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/">kubernetes.io: Debugging DNS Resolution</a> (checking the Pods, logs, Service and EndpointSlices; adding <code>log</code> to the Corefile; "Are you in the right namespace for the service?"; known issues) ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/">kubernetes.io: Customizing DNS Service</a> (the Corefile and its plugins) ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">kubernetes.io: Debug Services</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_run/">kubernetes.io: kubectl run</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/#resource-types">kubernetes.io: kubectl resource types</a> ·
+      <a href="https://coredns.io/plugins/">coredns.io: plugins</a> (forward, cache, loop, reload, log).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="03-06-service-discovery.html"><small>◀ Back</small>03-06 · Service registration and discovery</a>
+    <a class="next" href="../04-state-and-config/04-01-storage-theory.html"><small>Next ▶</small>04-01 · Storage: PV, PVC, StorageClass and CSI</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="03-01-picture.js"></script>
+<script src="03-02-picture.js"></script>
+<script src="03-03-picture.js"></script>
+<script src="03-04-picture.js"></script>
+<script src="03-05-picture.js"></script>
+<script src="03-06-picture.js"></script>
+<script src="03-07-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: one name in two Namespaces; then the troubleshooting order ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (asked, from, dns, eps) => ({ asked, from, dns, eps });
+    const DEV = "10.96.138.186", PROD = "10.96.147.32";
+    const D = {
+      two: `${S("sys", "$ kubectl apply -f sd-example.yml")}
+namespace/dev created · namespace/prod created
+deployment.apps/enterprise created  ${S("sys", "(×2)")}
+service/ent created                 ${S("sys", "(×2)")}
+pod/jump created
+${S("sys", "$ kubectl get svc -A | grep ent")}
+dev    ent   ClusterIP   ${S("svc", DEV)}   8080/TCP
+prod   ent   ClusterIP   ${S("svc", PROD)}    8080/TCP`,
+      fqdn: `${S("sys", "<service>.<namespace>.svc.<cluster domain>")}
+
+${S("svc", "ent")}.${S("spec", "dev")}.svc.cluster.local    → ${S("svc", DEV)}
+${S("svc", "ent")}.${S("spec", "prod")}.svc.cluster.local   → ${S("svc", PROD)}
+
+${S("sys", "two different names: no clash")}`,
+      resolv: `${S("sys", "$ kubectl exec -it jump --namespace dev -- bash")}
+${S("sys", "root@jump:/# cat /etc/resolv.conf")}
+search ${S("spec", "dev")}.svc.cluster.local svc.cluster.local cluster.local
+nameserver 10.96.0.10
+options ndots:5
+${S("sys", "# the first search domain = the Pod's own Namespace")}`,
+      local: `${S("sys", "root@jump:/# curl ent:8080")}
+"ent" + ${S("spec", "dev")}.svc.cluster.local → ${S("svc", DEV)}
+${S("ok", "Hello from the DEV Namespace!")}
+Hostname: enterprise-76fc64bd9-lvzsn`,
+      wrong: `${S("sys", "you want prod's ent, and type the short name:")}
+${S("sys", "root@jump:/# curl ent:8080")}
+${S("bad", "Hello from the DEV Namespace!")}        ${S("sys", "# no error: just the wrong one")}
+
+${S("sys", "a Service that only exists elsewhere:")}
+${S("sys", "root@jump:/# curl kube-dns:9153/metrics")}
+${S("bad", "curl: (6) Could not resolve host: kube-dns")}`,
+      remote: `${S("sys", "root@jump:/# curl ent.prod.svc.cluster.local:8080")}
+${S("ok", "Hello from the PROD Namespace!")}
+Hostname: enterprise-5cfcd578d7-nvzlp
+
+${S("sys", "root@jump:/# curl ent.prod:8080")}          ${S("sys", "# enough: 1 dot → search list")}
+${S("ok", "Hello from the PROD Namespace!")}`,
+      comp: `${S("sys", "$ kubectl get deploy,pods -n kube-system -l k8s-app=kube-dns")}
+deployment.apps/coredns   ${S("ok", "2/2")}
+pod/coredns-…-6q7k7   1/1   Running
+pod/coredns-…-krnr7   1/1   Running
+${S("sys", "$ kubectl get svc kube-dns -n kube-system")}
+kube-dns   ClusterIP   ${S("svc", "10.96.0.10")}   53/UDP,53/TCP,9153/TCP
+${S("sys", "$ kubectl get endpointslice -n kube-system -l k8s-app=kube-dns")}
+kube-dns-jb72g   IPv4   9153,53,53   ${S("pod", "10.244.1.9,10.244.1.14")}`,
+      utils: `${S("sys", "$ kubectl run -it dnsutils \\")}
+${S("sys", "    --image registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7")}
+${S("sys", "# nslookup kubernetes")}
+Server:    ${S("svc", "10.96.0.10")}
+Address:   10.96.0.10#53
+
+Name:      kubernetes.default.svc.cluster.local
+Address:   ${S("svc", "10.96.0.1")}`,
+      nodns: `${S("sys", "# nslookup kubernetes")}
+${S("bad", "nslookup: can't resolve 'kubernetes'")}
+${S("sys", "$ kubectl get pods -n kube-system -l k8s-app=kube-dns")}
+coredns-…-6q7k7   ${S("bad", "0/1   CrashLoopBackOff")}
+coredns-…-krnr7   ${S("bad", "0/1   CrashLoopBackOff")}
+${S("sys", "$ kubectl get endpointslice -n kube-system -l k8s-app=kube-dns")}
+kube-dns-jb72g   IPv4   <span data-literal>&lt;unset&gt;   &lt;unset&gt;</span>`,
+      restart: `${S("sys", "$ kubectl logs -n kube-system -l k8s-app=kube-dns --tail=20")}   ${S("sys", "# read first")}
+${S("sys", "$ kubectl delete pod -n kube-system -l k8s-app=kube-dns")}
+pod "coredns-76f75df574-d6nn5" deleted
+pod "coredns-76f75df574-n7qzk" deleted
+${S("sys", "$ kubectl get pods -n kube-system -l k8s-app=kube-dns")}
+coredns-…-8fz2k   ${S("ok", "1/1   Running")}
+coredns-…-x4m9d   ${S("ok", "1/1   Running")}
+${S("sys", "# nslookup kubernetes")}   Address: ${S("svc", "10.96.0.1")}`,
+      refused: `${S("sys", "root@jump:/# nslookup ent2")}
+Name: ent2.dev.svc.cluster.local   Address: ${S("svc", "10.96.77.20")}      ${S("ok", "# DNS is fine")}
+${S("sys", "root@jump:/# curl -m 3 ent2:8080")}
+${S("bad", "curl: (7) Failed to connect to ent2 port 8080: Connection refused")}
+${S("sys", "$ kubectl get endpointslices -n dev -l kubernetes.io/service-name=ent2")}
+ent2-7xk2m   IPv4   ${S("bad", "<span data-literal>&lt;unset&gt;   &lt;unset&gt;</span>")}
+${S("sys", "$ kubectl get svc ent2 -n dev -o wide")}       SELECTOR ${S("bad", "app=enterprize")}`,
+      fixed: `${S("spec", "  selector: { app: enterprise }")}       ${S("sys", "# was: enterprize")}
+${S("sys", "$ kubectl get endpointslices -n dev -l kubernetes.io/service-name=ent2")}
+ent2-7xk2m   IPv4   ${S("bad", "8081")}   10.244.1.20,10.244.2.20     ${S("sys", "# endpoints, wrong port")}
+${S("spec", "  ports: [{ port: 8080, targetPort: 8080 }]")}   ${S("sys", "# was: 8081")}
+${S("sys", "root@jump:/# curl ent2:8080")}
+${S("ok", "Hello from the DEV Namespace!")}`,
+      policy: `${S("sys", "root@jump:/# curl -m 5 ent.prod:8080")}
+${S("sys", "curl: (28) Connection timed out after 5001 milliseconds")}
+
+${S("sys", "refused  = something answered \"no\"")}
+${S("sys", "timeout  = nothing answered: dropped on the way")}
+${S("sys", "$ kubectl get networkpolicy -A")}
+prod   default-deny-ingress   …
+${S("sys", "# NetworkPolicies: lesson 07-07")}`,
+    };
+    K8sLab.scene($("lookup-scene"), {
+      id: "lookup", label: "The cluster DNS in kube-system; Namespace dev with the Pod jump, the Service ent and its Pods; Namespace prod with its own Service ent and Pods; a troubleshooting Pod in Namespace default",
+      size: { w: 628, h: 720 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["ks", "nsdev", "nsprod", "nsdef"] },
+        { id: "ks", label: "Namespace kube-system", members: ["dns"], narrow: { label: "ns kube-system" } },
+        { id: "nsdev", label: "Namespace dev", members: ["jump", "entD", "podD"], narrow: { label: "ns dev" } },
+        { id: "nsprod", label: "Namespace prod", members: ["entP", "podP"], narrow: { label: "ns prod" } },
+        { id: "nsdef", label: "ns default", members: ["dbg"] },
+      ],
+      nodes: [
+        { id: "dns", x: 318, y: 138, kind: "plumbing", icon: "dns", label: "Cluster DNS", sub: "kube-dns 10.96.0.10", badgeAt: [150, 0] },
+        { id: "jump", x: 96, y: 384, kind: "workload", icon: "pod", label: "Pod jump", sub: "curl, in dev", badgeAt: [0, -50] },
+        { id: "entD", x: 318, y: 384, kind: "svcnet", icon: "service", label: "Service ent", sub: "10.96.138.186", badgeAt: [0, -50] },
+        { id: "podD", x: 524, y: 384, kind: "workload", icon: "pod", label: "Pods enterprise", sub: "image text-dev", badgeAt: [0, -50] },
+        { id: "entP", x: 318, y: 618, kind: "svcnet", icon: "service", label: "Service ent", sub: "10.96.147.32" },
+        { id: "podP", x: 524, y: 618, kind: "workload", icon: "pod", label: "Pods enterprise", sub: "image text-prod" },
+        { id: "dbg", x: 96, y: 618, kind: "workload", icon: "tool", label: "Pod dnsutils", sub: "nslookup, dig", badgeAt: [0, -50] },
+      ],
+      wires: [
+        { id: "j-dns", from: "jump", to: "dns", both: true, labelAt: 0.5, labelOffset: [-74, 0], narrow: { labelOffset: [0, 0] } },
+        { id: "j-entD", from: "jump", to: "entD", labelOffset: [0, 54] },
+        { id: "entD-podD", from: "entD", to: "podD" },
+        { id: "j-entP", from: "jump", to: "entP", labelAt: 0.55, labelOffset: [56, -10] },
+        { id: "entP-podP", from: "entP", to: "podP" },
+        { id: "dbg-dns", from: "dbg", to: "dns", both: true, via: [[30, 618], [30, 138]], narrow: { via: [] } },
+      ],
+      packets: {
+        q: { kind: "plumbing", label: "a DNS query and its answer" },
+        svc: { kind: "svcnet", label: "a request to a Service's ClusterIP" },
+        pod: { kind: "podnet", label: "delivered to a Pod" },
+      },
+      metrics: [
+        { id: "asked", label: "Name asked" },
+        { id: "from", label: "Answer from" },
+        { id: "dns", label: "Cluster DNS", kind: "actual" },
+        { id: "eps", label: "Endpoints" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { dbg: hide } },
+      steps: [
+        { name: "Two ns", title: "The same app, the same Service name, in two Namespaces",
+          body: ["<code>kubectl apply -f sd-example.yml</code> creates the Namespaces <code>dev</code> and <code>prod</code>.", "Each gets a Deployment <code>enterprise</code> and a Service <code>ent</code>. Identical names are fine: they are in different Namespaces. Each Service has its own ClusterIP.", "One extra Pod, <code>jump</code>, lives in <code>dev</code>. You will run commands from it."],
+          metrics: nums("–", "–", "2/2", 2), detail: D.two, state: {} },
+        { name: "FQDN", tag: "idea", title: "The Namespace is part of the full name",
+          body: ["Every Service gets a name in the cluster's DNS domain: <code>&lt;service&gt;.&lt;namespace&gt;.svc.cluster.local</code>.", "So the two <code>ent</code> Services are <code>ent.dev.svc.cluster.local</code> and <code>ent.prod.svc.cluster.local</code>: two different names, two different addresses.", "Namespaces partition the address space. Names must be unique only within a Namespace."],
+          metrics: nums("–", "–", "2/2", 2), detail: D.fqdn,
+          state: { focus: ["entD", "entP", "dns"], nodes: { entD: { badge: "ent.dev.svc.cluster.local", badgeTone: "svcnet" }, entP: { badge: "ent.prod.svc.cluster.local", badgeTone: "svcnet" } }, groups: { nsdev: { lit: true }, nsprod: { lit: true } } } },
+        { name: "resolv", title: "jump's resolv.conf starts with its own Namespace",
+          body: ["<code>kubectl exec -it jump --namespace dev -- bash</code>, then <code>cat /etc/resolv.conf</code>.", "The search list begins with <code>dev.svc.cluster.local</code>: the Namespace the Pod runs in. A Pod in <code>prod</code> would have <code>prod.svc.cluster.local</code> there.", "The nameserver is the <code>kube-dns</code> Service, as for every Pod."],
+          metrics: nums("–", "–", "2/2", 2), detail: D.resolv,
+          state: { focus: ["jump", "dns"], nodes: { jump: { badge: "search dev.svc…", badgeTone: "plumbing" } } } },
+        { name: "Local", title: "curl ent:8080: the short name finds the neighbor",
+          body: ["The resolver appends the first search domain: <code>ent.dev.svc.cluster.local</code>. The cluster DNS returns the ClusterIP of <b>dev's</b> <code>ent</code>.", "The request goes to that IP and is redirected to one of dev's Pods.", "\"Hello from the DEV Namespace!\""],
+          metrics: nums("ent", "DEV", "2/2", 2), detail: D.local,
+          state: { focus: ["jump", "dns", "entD", "podD"], wires: { "j-dns": { label: "ent.dev… ?" } },
+            flows: [{ wire: "j-dns", packet: "q", count: 1, period: 3 }, { wire: "-j-dns", packet: "q", count: 1, period: 3, phase: 0.3 }, { wire: "j-entD", packet: "svc", count: 2, period: 3, phase: 0.5 }, { wire: "entD-podD", packet: "pod", count: 2, period: 3, phase: 0.8 }] } },
+        { name: "Short", tag: "problem", title: "Break it: a short name cannot cross a Namespace border",
+          body: ["You are in <code>dev</code> and want <b>prod's</b> <code>ent</code>. You type <code>curl ent:8080</code>.", "The search list completes it with <code>dev</code>, every time. You get dev's answer: no error, just the wrong environment.", "For a Service that exists <i>only</i> in another Namespace (try <code>kube-dns</code>), no search domain fits: \"Could not resolve host\"."],
+          changes: [["!", "short name <code>ent</code> from dev → always dev's ent"]],
+          metrics: nums("ent", { value: "DEV", tone: "fail" }, "2/2", 2), detail: D.wrong,
+          state: { focus: ["jump", "entD", "entP"], nodes: { jump: { badge: "wants prod's ent", badgeTone: "fail" }, entP: { badge: "never reached", badgeTone: "fail" } },
+            wires: { "j-entP": { tone: "fail", cut: true } }, flows: [{ wire: "j-entD", packet: "svc", count: 2, period: 2.6 }] } },
+        { name: "Remote", tag: "fix", title: "Fix: say the Namespace",
+          body: ["<code>curl ent.prod.svc.cluster.local:8080</code>: the full name. The cluster DNS returns the ClusterIP of prod's <code>ent</code>.", "\"Hello from the PROD Namespace!\"", "The shorter <code>ent.prod</code> works too: it has one dot, so the search list is tried, and <code>svc.cluster.local</code> completes it."],
+          changes: [["~", "name asked: ent → ent.prod.svc.cluster.local"]],
+          metrics: nums("ent.prod…", "PROD", "2/2", 2), detail: D.remote,
+          state: { focus: ["jump", "dns", "entP", "podP"], wires: { "j-dns": { label: "ent.prod… ?" }, "j-entP": { label: "to 10.96.147.32" } },
+            flows: [{ wire: "j-dns", packet: "q", count: 1, period: 3 }, { wire: "-j-dns", packet: "q", count: 1, period: 3, phase: 0.3 }, { wire: "j-entP", packet: "svc", count: 2, period: 3, phase: 0.5 }, { wire: "entP-podP", packet: "pod", count: 2, period: 3, phase: 0.8 }] } },
+        { name: "Checklist", tag: "idea", title: "Troubleshooting 1: are the DNS components up?",
+          body: ["Everything about the cluster DNS is in <code>kube-system</code> with the label <code>k8s-app=kube-dns</code>.", "Check the <code>coredns</code> Deployment and its Pods, their logs, the Service <code>kube-dns</code> (port 53 TCP and UDP), and its EndpointSlice with the Pod IPs.", "The Service's ClusterIP must be the <code>nameserver</code> in every container's <code>/etc/resolv.conf</code>."],
+          metrics: nums("–", "–", "2/2", 2), detail: D.comp,
+          state: { focus: ["dns"], nodes: { dns: { badge: "2 Pods · svc · slice", badgeTone: "actual" } }, groups: { ks: { lit: true } } } },
+        { name: "dnsutils", tag: "technique", title: "Troubleshooting 2: ask from inside the cluster",
+          body: ["Start a Pod with network tools: the book uses the image <code>jessie-dnsutils</code>.", "<code>nslookup kubernetes</code>: the Service <code>kubernetes</code> exists on every cluster, so it is a safe test name.", "A healthy answer names your cluster DNS as the server, and returns <code>kubernetes.default.svc.cluster.local</code> with its ClusterIP."],
+          changes: [["+", "Pod <code>dnsutils</code> in Namespace default"]],
+          metrics: nums("kubernetes", "10.96.0.1", "2/2", 2), detail: D.utils,
+          state: { focus: ["dbg", "dns"], nodes: { dbg: { hidden: false, badge: "nslookup kubernetes", badgeTone: "plumbing" } },
+            flows: [{ wire: "dbg-dns", packet: "q", count: 1, period: 2.6 }, { wire: "-dbg-dns", packet: "q", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "No DNS", tag: "problem", title: "Break it: nslookup can't resolve 'kubernetes'",
+          body: ["If even the name <code>kubernetes</code> fails, the problem is the cluster DNS itself, not your Service.", "Here both CoreDNS Pods are crash-looping; the <code>kube-dns</code> Service has no endpoints.", "Every Pod in the cluster is affected at the same moment."],
+          changes: [["!", "cluster DNS: 0 Pods Ready"]],
+          metrics: nums("kubernetes", { value: "nobody", tone: "fail" }, { value: "0/2", tone: "fail" }, 2), detail: D.nodns,
+          state: { focus: ["dbg", "dns"], nodes: { dbg: { hidden: false, badge: "can't resolve", badgeTone: "fail" }, dns: { tone: "fail", badge: "0 endpoints", badgeTone: "fail" } }, groups: { ks: { tone: "fail" } },
+            wires: { "dbg-dns": { tone: "fail", cut: true } }, flows: [{ wire: "dbg-dns", packet: "q", count: 2, period: 2.6 }] } },
+        { name: "Restart", tag: "fix", title: "Fix: let the Deployment replace the DNS Pods",
+          body: ["Read the logs first: they usually say why.", "The book's fix: <code>kubectl delete pod -n kube-system -l k8s-app=kube-dns</code>. The <code>coredns</code> Deployment recreates the Pods.", "Then check that they are Running and test again. (<code>kubectl rollout restart</code> replaces them one at a time.)"],
+          changes: [["~", "cluster DNS: 0 → 2 Pods Ready"]],
+          metrics: nums("kubernetes", "10.96.0.1", "2/2", 2), detail: D.restart,
+          state: { focus: ["dbg", "dns"], nodes: { dbg: show, dns: { badge: "2 new Pods", badgeTone: "actual" } },
+            flows: [{ wire: "dbg-dns", packet: "q", count: 1, period: 2.6 }, { wire: "-dbg-dns", packet: "q", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Refused", tag: "problem", title: "Break it: the name resolves, the connection is refused",
+          body: ["A new Service <code>ent2</code> in dev. <code>nslookup ent2</code> answers: DNS is fine, and it has done its whole job.", "<code>curl ent2:8080</code>: <b>Connection refused</b>. The EndpointSlice is empty: the selector says <code>app=enterprize</code>, the Pods carry <code>app=enterprise</code>.", "People call this \"a DNS problem\". It is not. DNS answers for Services with zero Pods behind them."],
+          changes: [["!", "Service <code>ent2</code>: 0 endpoints (selector typo)"]],
+          metrics: nums("ent2", { value: "refused", tone: "fail" }, "2/2", { value: 0, tone: "fail" }), detail: D.refused,
+          state: { focus: ["jump", "dns", "entD", "podD"], nodes: { dbg: show, entD: { label: "Service ent2", sub: "10.96.77.20", tone: "fail", badge: "selector app=enterprize", badgeTone: "fail" }, podD: { badge: "app=enterprise", badgeTone: "plumbing" } },
+            wires: { "entD-podD": { tone: "fail", cut: true }, "j-dns": { label: "ent2 → 10.96.77.20 ✓" } }, flows: [{ wire: "j-entD", packet: "svc", count: 2, period: 2.6 }] } },
+        { name: "Endpoints", tag: "fix", title: "Fix: selector first, then the port",
+          body: ["Correct the selector: the slice fills with the two Pod IPs.", "Still refused? Look at the slice's port: <code>8081</code>. The app listens on <code>8080</code>: <code>targetPort</code> is wrong. Correct it too.", "Same symptom, two causes. The order of checks finds them one after the other."],
+          changes: [["~", "selector enterprize → enterprise: 0 → 2 endpoints"], ["~", "targetPort 8081 → 8080"]],
+          metrics: nums("ent2", "DEV", "2/2", 2), detail: D.fixed,
+          state: { focus: ["jump", "entD", "podD"], nodes: { dbg: show, entD: { label: "Service ent2", sub: "10.96.77.20", badge: "2 endpoints :8080", badgeTone: "actual" } },
+            flows: [{ wire: "j-entD", packet: "svc", count: 2, period: 2.6 }, { wire: "entD-podD", packet: "pod", count: 2, period: 2.6, phase: 0.5 }] } },
+        { name: "Policy", tag: "idea", title: "And when it hangs instead: a NetworkPolicy",
+          body: ["DNS answers, endpoints exist, the port is right, and <code>curl</code> just <b>hangs</b> until it times out.", "Refused means something said no. A timeout means nothing answered: packets are being dropped, typically by a <b>NetworkPolicy</b>.", "A policy that forgets to allow DNS (port 53 to kube-dns) even looks like a DNS failure, in that Namespace only. Lesson <a href=\"../07-beyond-the-book/07-07-networkpolicy.html#egress\">07-07</a>."],
+          metrics: nums("ent.prod", "timeout", "2/2", 2), detail: D.policy,
+          state: { focus: ["jump", "entP", "podP"], nodes: { dbg: show, entP: { badge: "a policy drops it", badgeTone: "plumbing" } }, wires: { "j-entP": { label: "no answer", dashed: true } },
+            flows: [{ wire: "j-entP", packet: "svc", count: 2, period: 3 }] } },
+      ],
+    });
+  }
+
+  /* ── Module cheat sheet: every lesson's picture of module 03 (nothing copied by hand), then this lesson's own picture ── */
+  K8sLab.onePicture.sheet($("cheat-sheet-figure"), { title: "Module 03 · Networking on one page",
+    pictures: ["03-01", "03-02", "03-03", "03-04", "03-05", "03-06", "03-07"], cols: 2, flow: false });
+  K8sLab.onePicture($("one-picture-figure"), "03-07");
+
+  /* ── 6. the playbook: a "👁 See it" explainer (figure kind "chain") ──
+     Each data field is 1 when that check passes. The first check that fails "says something" and wins: it is the diagnosis. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const FIX = {
+      dns: "the DNS Pods: kubectl get pods,endpointslices -n kube-system -l k8s-app=kube-dns; logs; restart",
+      name: "the name: add the Namespace (ent.prod), check the spelling, kubectl get svc -A",
+      eps: "the selector or the Pods: kubectl get svc -o wide; kubectl get pods --show-labels",
+      port: "targetPort: make it the port the app listens on",
+      policy: "the NetworkPolicy: allow this traffic (and DNS)",
+      ok: "nothing in the network: read the app's logs",
+    };
+    const SYMPTOM = {
+      dns: "every lookup fails: can't resolve / no servers could be reached",
+      name: "NXDOMAIN · curl: (6) Could not resolve host",
+      eps: "resolves, then at once: curl: (7) Connection refused",
+      port: "endpoints exist, still: Connection refused",
+      policy: "it hangs: curl: (28) Connection timed out",
+    };
+    const failing = (d) => ["dns", "name", "eps", "port", "policy"].filter((key) => !d[key]);
+    const check = (key, label, kind, pass) => ({ key, label, kind, value: (d) => (d[key] ? "" : `fails: ${SYMPTOM[key]}`), show: (d) => (d[key] ? `passes: ${pass}` : `fails: ${SYMPTOM[key]}`) });
+    K8sLab.explain($("playbook-rule"), {
+      says: `A call to a Service can fail in five places, and from the client they look alike. Check them in the order the request travels. The first check that fails is your problem; everything after it cannot be judged yet.`,
+      readAloud: [
+        [{ say: "DNS answers,", key: "dns" }, "then", { say: "the name resolves,", key: "name" }, "then the Service", { say: "has endpoints,", key: "eps" }, "then", { say: "the port is right,", key: "port" }, "then no", { say: "policy", key: "policy" }, "blocks it"],
+        ["check from left to right; the first check that fails is the one to fix"],
+      ],
+      symbolsTitle: "The five checks",
+      symbols: [
+        { symbol: P("plumbing", "DNS answers"), name: "check 1", key: "dns", means: "Can any name be resolved? Test with one that always exists.", example: "nslookup kubernetes.default" },
+        { symbol: P("svcnet", "name resolves"), name: "check 2", key: "name", means: "Does <b>this</b> Service's name resolve from <b>this</b> Namespace?", example: "nslookup ent.prod" },
+        { symbol: P("podnet", "has endpoints"), name: "check 3", key: "eps", means: "Does the selector match Ready Pods?", example: "kubectl get endpointslices -l kubernetes.io/service-name=ent" },
+        { symbol: P("workload", "port is right"), name: "check 4", key: "port", means: "Do the endpoints point at the port the app listens on, and do you call the Service's port?", example: "slice PORTS 8080 = containerPort 8080" },
+        { symbol: P("fail", "policy"), name: "check 5", key: "policy", means: "Does a NetworkPolicy drop the traffic?", example: "kubectl get networkpolicy -A" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "could not resolve" = checks 1–2. "Connection refused" = checks 3–4. A hang and "timed out" = check 5 (or a dead node). An HTTP error code = the request arrived: it is the app.`,
+      parts: [
+        { key: "dns", fig: "dns", means: "A cluster-wide failure.", depends: "the CoreDNS Pods, their Service" },
+        { key: "name", fig: "name", means: "The caller's mistake, or a missing Service.", depends: "the name used, the caller's Namespace" },
+        { key: "eps", fig: "eps", means: "The Service's back end is empty.", depends: "selector, labels, readiness" },
+        { key: "port", fig: "port", means: "The last hop misses.", depends: "port, targetPort, containerPort" },
+        { key: "policy", fig: "policy", means: "Something drops packets on the way.", depends: "NetworkPolicies (lesson 07-07)" },
+      ],
+      figure: { kind: "chain", label: "Five checks in order for a call that fails; the first failing check is the diagnosis",
+        data: () => ({ dns: 1, name: 1, eps: 0, port: 1, policy: 1 }),
+        command: () => `curl -m 5 ent2:8080        # from the Pod jump, in Namespace dev`,
+        rows: [
+          check("dns", "1 · nslookup kubernetes.default", "plumbing", "the cluster DNS answers"),
+          check("name", "2 · nslookup &lt;service&gt;", "svcnet", "a ClusterIP comes back"),
+          check("eps", "3 · kubectl get endpointslices", "podnet", "the slice lists Pod IPs"),
+          check("port", "4 · slice port = app port?", "workload", "the endpoints' port is where the app listens"),
+          check("policy", "5 · kubectl get networkpolicy", "fail", "nothing drops the traffic"),
+          { key: "ok", label: "all five pass", kind: "actual", value: () => "the network is fine" },
+        ],
+        result: { key: "fix", label: "Fix", kind: "actual", none: "nothing", value: (d, row) => FIX[row.key], why: (d, row) => (row.key === "ok" ? "every check passed" : `check ${["dns", "name", "eps", "port", "policy"].indexOf(row.key) + 1} is the first that fails`) },
+        check: (d) => (failing(d).length ? { rows: [failing(d)[0]], text: FIX[failing(d)[0]], why: `check ${["dns", "name", "eps", "port", "policy"].indexOf(failing(d)[0]) + 1} is the first that fails` } : null),
+        note: "Top to bottom. Rows under the first failure are not looked at: fix it, then run the list again." },
+      steps: [
+        { stage: "dns", title: "1 · DNS", html: `<b>{dns}</b>.` },
+        { stage: "name", title: "2 · The name", html: `<b>{name}</b>.` },
+        { stage: "eps", title: "3 · Endpoints", html: `<b>{eps}</b>.` },
+        { stage: "port", title: "4 · The port", html: `<b>{port}</b>.` },
+        { stage: "policy", title: "5 · Policy", html: `<b>{policy}</b>.` },
+        { stage: "ok", title: "Diagnosis", html: `Fix <b>{fix}</b> ({fix.why}).` },
+      ],
+      whatIf: [
+        { label: "the cluster DNS is down", set: { dns: 0, eps: 1 }, step: 5, html: `Check 1 already <b>{dns}</b>. Nothing below it can be tested by name. Fix: <b>{fix}</b>.` },
+        { label: "a short name for another Namespace", set: { name: 0, eps: 1 }, step: 5, html: `DNS works; check 2 <b>{name}</b>. Fix: <b>{fix}</b>.` },
+        { label: "wrong targetPort", set: { eps: 1, port: 0 }, step: 5, html: `Three checks pass. Check 4 <b>{port}</b>. The same error message as with no endpoints, a different cause. Fix: <b>{fix}</b>.` },
+        { label: "a NetworkPolicy drops it", set: { eps: 1, policy: 0 }, step: 5, html: `Everything about the Service is right, and still check 5 <b>{policy}</b>. A timeout, not a refusal. Fix: <b>{fix}</b>.` },
+        { label: "two faults: selector AND targetPort (break-it B)", set: { eps: 0, port: 0 }, step: 5, html: `The list stops at check 3: <b>{fix}</b>. The port fault is hidden behind it until the selector is fixed. That is why you run the list again after every fix.` },
+        { label: "all five pass", set: { eps: 1 }, step: 5, html: `<b>{fix}</b>: {fix.why}. If curl now prints an HTTP status like 500, the request reached the app.` },
+      ],
+      whatIfReset: "Back to break-it B, step one: no endpoints",
+      whatIfHint: "Pick a fault. The red row is the first check that fails; gray rows cannot be judged yet.",
+      why: [
+        `<b>Why this order?</b> It is the order of the request itself: resolve the name, reach the ClusterIP, be forwarded to an endpoint, be accepted on a port. A later step cannot work before an earlier one does.`,
+        `<b>Why start with <code>kubernetes.default</code>?</b> It separates "DNS is broken for everyone" from "my name is wrong" in one command. The first is an incident; the second is a typo.`,
+        `<b>Why look at EndpointSlices and not at the Service?</b> <code>kubectl get svc</code> looks the same whether zero or fifty Pods stand behind it. The slice is where the selector meets reality.`,
+      ],
+      again: [
+        { href: "#lookup-11", label: "Scene, step 11", note: "it resolves, and is refused." },
+        { href: "#lookup-9", label: "Scene, step 9", note: "DNS itself is down." },
+        { href: "03-01-service-theory.html#break-it", label: "03-01: break-its A and B", note: "empty slice, wrong targetPort." },
+        { href: "03-06-service-discovery.html#ndots", label: "03-06: the search list", note: "why a short name is NXDOMAIN across Namespaces." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

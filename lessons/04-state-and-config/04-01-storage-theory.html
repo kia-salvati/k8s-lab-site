@@ -1,0 +1,805 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04-01 · Storage: PV, PVC, StorageClass and CSI</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A claim (PVC) is desired state: orange. A PersistentVolume and the real disk are what exists: green.
+       A StorageClass is a setting and the CSI driver is plumbing: gray. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 176px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    /* the three layers (own drawing of the idea of the book's Figure 11.1) */
+    .layers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+    .layers > div { border: 1.5px solid var(--c, var(--line)); border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--c, transparent) 8%, var(--bg-raised)); }
+    .layers b { display: block; font: 700 12px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--c, var(--text-dim)); margin-bottom: 4px; }
+    .layers p { margin: 2px 0; font-size: 13.5px; }
+    .layers .arrow { font: 12px var(--mono); color: var(--text-dim); }
+    @media (max-width: 700px) { .layers { grid-template-columns: 1fr; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="04-01-storage-theory.html">04-01 Storage</a>
+  <a href="04-02-storage-hands-on.html">04-02 Provisioning</a>
+  <a href="04-03-configmaps.html">04-03 ConfigMaps</a>
+  <a href="04-04-secrets.html">04-04 Secrets</a>
+  <a href="04-05-statefulset-theory.html">04-05 StatefulSets</a>
+  <a href="04-06-statefulsets-hands-on.html">04-06 StatefulSets lab</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 04 · Lesson 01 · ~50 min</span>
+  <h1>Storage: PV, PVC, StorageClass and CSI</h1>
+  <p class="lede">A Pod dies and takes its files with it. Real data must live <b>outside</b> the Pod, on a disk that Kubernetes creates on request, attaches to the right node, and mounts into the container.
+    Three objects and one plugin do that work: a <b>claim</b>, a <b>volume</b>, a <b>class</b>, and a <b>CSI driver</b>.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the Pod</span>
+    <span class="chip c-spec">desired state: the claim (PVC)</span>
+    <span class="chip c-actual">actual state: the PV and the real disk</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: PV controller, attach/detach controller</span>
+    <span class="chip c-plumbing">plumbing and settings: StorageClass, CSI driver, kubelet, API server</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 11, "Kubernetes storage", up to its hands-on part (that is <a href="04-02-storage-hands-on.html">lesson 04-02</a>).
+    The book writes the three objects as PersistentVolume (PV), PersistentVolumeClaim (PVC) and StorageClass (SC). So does this lesson.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="provision-flow">1. See it: one claim becomes a mounted disk</h2>
+  <p>The book's example: a Pod <code>mypod</code>, a claim <code>mypvc</code> for 50 GiB, and a class <code>fast</code> that makes SSD disks on Google Cloud. Follow the claim through the cluster.</p>
+  <div class="card">
+    <div id="provision-scene"></div>
+    <p class="muted small">Names and numbers are the book's (page 166): <code>mypod</code>, <code>mypvc</code>, <code>fast</code>, <code>pd.csi.storage.gke.io</code>, <code>pd-ssd</code>, 50Gi. The PV name is an example.
+      <b>Added here:</b> the parts the book folds into "the SC controller" (PV controller, the driver's provisioner and attacher, kubelet and the node plugin), and the two break-its.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>A claim is a request, a volume is a fact</h4><p>You write the <b>PVC</b>: "50 GiB, read-write, class <code>fast</code>". Kubernetes answers with a <b>PV</b>: an object that stands for one real disk.
+      The two are <b>bound</b> one to one. The Pod only ever names the claim.</p></div>
+    <div class="card"><h4>The class is the recipe</h4><p>A <b>StorageClass</b> says which driver makes the disk and with which settings. One class per tier: fast, slow, replicated.
+      With a class, nobody creates disks by hand: that is <b>dynamic provisioning</b>.</p></div>
+    <div class="card"><h4>The driver does the real work</h4><p>Kubernetes does not know how to talk to Google's, Amazon's or NetApp's storage. The <b>CSI driver</b> does: it creates, attaches and mounts.
+      One part of it runs once per cluster, another on every node.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>A container's filesystem is a thin writable layer that is deleted with the container. A database in a Pod would lose everything at the first restart.
+      And a Pod can be rescheduled to another node at any time, so "a folder on the node" is not an answer either.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>To split two jobs. The <b>app team</b> says what it needs (size, access, tier) and never learns a disk ID.
+      The <b>platform team</b> decides where disks come from. The claim is the contract between them, and it is the same YAML on every cloud.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every database, queue, registry or upload folder on Kubernetes. The book's words: the <b>persistent volume subsystem</b> connects enterprise-grade storage
+      (EMC, NetApp, every major cloud) with its backup and recovery, replication and snapshots. Block, file and object storage; cloud or on-premises.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="layers">3. Three layers: provider, plugin, Kubernetes</h2>
+  <div class="layers">
+    <div class="c-actual"><b>Storage providers</b><p>The external systems that hold the bytes: a cloud's disks and file shares, or EMC / NetApp arrays in your data center.</p><p class="arrow">also called provisioners</p></div>
+    <div class="c-plumbing"><b>Plugin layer: CSI</b><p>One <b>CSI driver</b> per storage system. It translates "create a 50 GiB volume" into that system's own API.</p><p class="arrow">plugin = driver = provisioner</p></div>
+    <div class="c-spec"><b>Persistent volume subsystem</b><p>The API objects apps use: <b>PersistentVolume</b>, <b>PersistentVolumeClaim</b>, <b>StorageClass</b>.</p><p class="arrow">the same on every cluster</p></div>
+  </div>
+  <p class="muted small">Own drawing of the idea in the book's Figure 11.1: providers on one side, Kubernetes on the other, the plugin layer between them.</p>
+
+  <h3 id="csi">CSI: the Container Storage Interface</h3>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>CSI <code>an interface, not a program</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An open, industry-standard interface between container orchestrators and storage systems. A driver written for it works on any orchestrator that supports CSI.</dd>
+        <dt>Why built</dt><dd>Before CSI every storage plugin lived <b>in-tree</b>: inside the Kubernetes source code. Vendors had to open-source their code, and every fix waited for a Kubernetes release.
+          CSI drivers are <b>out-of-tree</b>: the vendor ships and patches them on its own schedule.</dd>
+        <dt>Where</dt><dd>Clouds pre-install the drivers for their own storage. Third-party drivers you install yourself, usually with a Helm chart or a YAML file from the provider. A list: <code>kubernetes-csi.github.io/docs/drivers.html</code>.</dd>
+        <dt>How</dt><dd>The driver runs <b>as Pods</b> in your cluster and answers a fixed set of calls: create volume, attach, mount, expand, snapshot, delete.</dd>
+        <dt>Not for</dt><dd>Crossing platforms: you cannot mount AWS EBS disks in a cluster on Azure. And a Pod usually has to be in the same region or zone as its disk.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Two halves of one driver</h4>
+      <div class="table-scroll">
+        <table class="fields" style="min-width: 0">
+          <tr><th></th><th>Controller plugin</th><th>Node plugin</th></tr>
+          <tr><td>Runs as</td><td>a Deployment (or StatefulSet): one place in the cluster</td><td>a DaemonSet: one Pod on <b>every</b> node</td></tr>
+          <tr><td>Talks to</td><td>the storage system's API</td><td>the node's kernel: devices, filesystems, mounts</td></tr>
+          <tr><td>Does</td><td>create / delete the volume, <b>attach</b> it to a node, expand it, snapshot it</td><td>format the device, <b>mount</b> it into the Pod's folder, unmount</td></tr>
+          <tr><td>Helpers in the same Pod</td><td><code>external-provisioner</code>, <code>external-attacher</code>, <code>external-resizer</code>, <code>external-snapshotter</code>: small sidecars that watch the API server and call the driver</td>
+            <td><code>node-driver-registrar</code>: tells the kubelet the driver exists. The kubelet then calls the driver over a Unix socket</td></tr>
+        </table>
+      </div>
+      <p class="muted small">Not in the book, which says only "the plugin runs as a set of Pods". The split explains two different failures: "volume not created" is a controller-side problem, "volume created but not mounted" is a node-side one.</p>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book says CSI plugins "usually run as a set of Pods in the <code>kube-system</code> Namespace". Many do (GKE's persistent disk driver, for one).
+    Many others use their own Namespace, and kind's provisioner lives in <code>local-path-storage</code>. Find yours with <code>kubectl get pods -A | grep -i csi</code> and <code>kubectl get csidrivers</code>.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="objects">4. The three objects</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Object</th><th>What it is</th><th>Who makes it</th><th>Scope · short name</th><th>The book's one-liner</th></tr>
+      <tr><td><b class="s-actual">PersistentVolume</b></td><td>one real, external volume, described as a Kubernetes object: size, access modes, the driver's volume ID, reclaim policy</td><td>the provisioner (dynamic), or an admin by hand (static)</td><td>cluster-wide · <code>pv</code></td><td>"PVs map to external volumes"</td></tr>
+      <tr><td><b class="s-spec">PersistentVolumeClaim</b></td><td>a request for storage, and afterwards the ticket to use one PV: size, access mode, class</td><td>you, next to your Pod</td><td>a Namespace · <code>pvc</code></td><td>"PVCs grant access to PVs"</td></tr>
+      <tr><td><b class="s-plumbing">StorageClass</b></td><td>a tier of storage: which driver, which parameters, what happens on delete, when to bind</td><td>the cluster admin, or the platform at install time</td><td>cluster-wide · <code>sc</code> · group <code>storage.k8s.io/v1</code></td><td>"SCs make it all automatic and dynamic"</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>One volume, one PV, one claim</h4><p>Kubernetes forces a <b>1 : 1 mapping</b> between an external volume and a PV: you cannot map one 50 GB volume to two 25 GB PVs. And a PV binds to exactly one PVC.
+      Access modes (below) then decide how many nodes and Pods may use that one claim.</p></div>
+    <div class="card"><h4>Volume: the general word</h4><p>In a Pod, <code>spec.volumes</code> lists everything that can be mounted. Some are <b>persistent</b> (a PVC). Others are <b>ephemeral</b> and die with the Pod:
+      <code>emptyDir</code> (scratch space), <code>configMap</code>, <code>secret</code> (lessons <a href="04-03-configmaps.html">04-03</a>, <a href="04-04-secrets.html">04-04</a>). The book's glossary uses "volume" for persistent storage; in the API it is the wider term.</p></div>
+    <div class="card"><h4>Seeing them</h4><p><code>kubectl api-resources</code> lists every resource with its short name, API group and kind. Storage has its own group:
+      <code>kubectl api-resources --api-group=storage.k8s.io</code> shows <code>storageclasses</code>, <code>csidrivers</code>, <code>csinodes</code>, <code>volumeattachments</code> and more.</p></div>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> In the book's Figure 11.2 and text, "the SC" calls the plugin, and an "SC controller" watches for new PVCs. A StorageClass is only stored settings; it runs nothing.
+    The work is done by the <b>PV controller</b> (in <code>kube-controller-manager</code>: it matches and binds claims and volumes) and the driver's <b>external-provisioner</b> sidecar (it watches PVCs whose class names its driver, calls the driver, and creates the PV).
+    The book's seven steps are steps 1–8 of the scene above, with those names filled in.</div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="storageclass">5. A StorageClass, field by field</h2>
+  <p>The book's first example: a class <code>fast-local</code> that provisions encrypted SSD volumes with 10 IOPS per gigabyte in one AWS zone.</p>
+  <p class="code-label">the book's fast-local class (page 165)</p>
+  <pre class="code"><span class="k">kind</span>: StorageClass
+<span class="k">apiVersion</span>: storage.k8s.io/v1
+<span class="k">metadata</span>:
+  <span class="k">name</span>: fast-local
+<span class="k">provisioner</span>: ebs.csi.aws.com         <span class="cm"># AWS Elastic Block Store CSI plugin</span>
+<span class="k">parameters</span>:
+  <span class="k">encrypted</span>: "true"                  <span class="cm"># create encrypted volumes (the book prints true without quotes)</span>
+  <span class="k">type</span>: io1                          <span class="cm"># AWS SSD drives</span>
+  <span class="k">iopsPerGB</span>: "10"                    <span class="cm"># performance requirement</span>
+<span class="k">allowedTopologies</span>:                   <span class="cm"># where volumes may be created</span>
+- <span class="k">matchLabelExpressions</span>:
+  - <span class="k">key</span>: topology.ebs.csi.aws.com/zone
+    <span class="k">values</span>:
+    - eu-west-1a</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>kind · apiVersion</td><td>a StorageClass, in the API group <code>storage.k8s.io</code>, version <code>v1</code></td><td></td><td>Cluster-scoped: no <code>namespace</code>.</td></tr>
+      <tr><td>metadata.name</td><td>the name claims ask for (<code>storageClassName</code>)</td><td></td><td>Make it meaningful: it is how people and objects refer to the tier.</td></tr>
+      <tr><td>provisioner</td><td>which driver creates the volumes. The driver's registered name</td><td>required</td><td>A name no driver answers to: claims stay Pending forever, with no error on the class itself.</td></tr>
+      <tr><td>parameters</td><td>settings passed to the driver as they are. Different for every driver: read its documentation</td><td>none</td><td>Kubernetes does not check them. Every value is a <b>string</b>: write <code>"true"</code> and <code>"10"</code> in quotes.</td></tr>
+      <tr><td>allowedTopologies</td><td>limits where volumes may be created: here one zone, by a node label the driver sets</td><td>anywhere</td><td>Rarely needed with <code>WaitForFirstConsumer</code> (below), which follows the Pod.</td></tr>
+      <tr><td>reclaimPolicy</td><td>what happens to the PV and the disk when the claim is deleted: <code>Delete</code> or <code>Retain</code></td><td>Delete</td><td>Section 7.</td></tr>
+      <tr><td>volumeBindingMode</td><td>when the volume is created: <code>Immediate</code> or <code>WaitForFirstConsumer</code></td><td>Immediate</td><td>Section 7 and lesson <a href="04-02-storage-hands-on.html">04-02</a>.</td></tr>
+      <tr><td>allowVolumeExpansion</td><td>may a claim be made bigger later?</td><td>false</td><td>Lesson <a href="04-02-storage-hands-on.html">04-02</a>.</td></tr>
+      <tr><td>mountOptions</td><td>options for the mount command (<code>discard</code>, <code>noatime</code>…)</td><td>none</td><td>Not validated: a wrong option fails later, at mount time.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> Three details.
+    <b>1.</b> The book's comment calls <code>eu-west-1a</code> "Ireland AWS region". <code>eu-west-1</code> is the region (Ireland); <code>eu-west-1a</code> is one <b>zone</b> inside it, and the key is a zone key.
+    <b>2.</b> The book prints <code>encrypted: true</code>. <code>parameters</code> is a map of strings, so a bare <code>true</code> (a YAML boolean) does not fit; the quoted form above is what the driver's own examples use.
+    <b>3.</b> "StorageClass objects are immutable: once you deploy them, you can't modify them." More exactly: the fields that define what gets provisioned (<code>provisioner</code>, <code>parameters</code>, <code>reclaimPolicy</code>, <code>volumeBindingMode</code>) cannot be updated.
+    To change them, create a new class under a new name; existing PVs keep what they were created with.</div>
+  <div class="grid">
+    <div class="card"><h4>Designing tiers</h4><p>The book's example: a storage system with fast and slow disks and optional remote replication gives four classes:
+      <code>fast-local</code>, <code>fast-replicated</code>, <code>slow-local</code>, <code>slow-replicated</code>. Or simply <code>sc-fast</code> (SSD) and <code>sc-slow</code> (mechanical), both on a plugin <code>csi.xyz</code>.</p></div>
+    <div class="card"><h4>The workflow</h4><p><b>1.</b> Install and configure the CSI driver (hosted Kubernetes did this for its own storage). <b>2.</b> Create one or more StorageClasses. <b>3.</b> Deploy Pods with PVCs that name a class.</p></div>
+  </div>
+
+  <h3 id="which-class">Which class does a claim get?</h3>
+  <div class="formula wrap rule" id="class-rule">
+    <span class="eq">class used = <span class="s-spec" data-sym="named">storageClassName: a name</span> → else <span class="s-spec" data-sym="blank">storageClassName: ""</span> (no class at all)
+      → else <span class="s-plumbing" data-sym="deflt">the cluster's default class</span> → else <span class="s-plumbing" data-sym="none">nothing yet: Pending</span></span>
+  </div>
+  <p>A claim that names no class gets the cluster's <b>default</b> class: the one with the annotation <code>storageclass.kubernetes.io/is-default-class: "true"</code>. The book's advice: fine for development; in production always name the class your app needs.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="three-objects">6. The book's Pod, PVC and class in one file</h2>
+  <p>Three objects in one YAML file, separated by three dashes (<code>---</code>). This is the file of the scene.</p>
+  <p class="code-label">the book's example (page 166); the Pod is cut short there too</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod                              <span class="cm"># 1. a normal Pod</span>
+<span class="k">metadata</span>:
+  <span class="k">name</span>: mypod
+<span class="k">spec</span>:
+  <span class="k">volumes</span>:
+    - <span class="k">name</span>: data
+      <span class="k">persistentVolumeClaim</span>:
+        <span class="k">claimName</span>: mypvc                <span class="cm"># 2. the Pod asks for a volume through the claim "mypvc"</span>
+  <span class="k">containers</span>: ...
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: PersistentVolumeClaim
+<span class="k">metadata</span>:
+  <span class="k">name</span>: mypvc                           <span class="cm"># 3. this is the claim "mypvc"</span>
+<span class="k">spec</span>:
+  <span class="k">accessModes</span>:
+  - ReadWriteOnce
+  <span class="k">resources</span>:
+    <span class="k">requests</span>:
+      <span class="k">storage</span>: 50Gi                     <span class="cm"># 4. a 50Gi volume…</span>
+  <span class="k">storageClassName</span>: fast                <span class="cm"># 5. …from the class "fast"</span>
+---
+<span class="k">kind</span>: StorageClass
+<span class="k">apiVersion</span>: storage.k8s.io/v1
+<span class="k">metadata</span>:
+  <span class="k">name</span>: fast                            <span class="cm"># 6. this is the class "fast"</span>
+<span class="k">provisioner</span>: pd.csi.storage.gke.io      <span class="cm"># 7. use this CSI driver</span>
+<span class="k">parameters</span>:
+  <span class="k">type</span>: pd-ssd                          <span class="cm"># 8. make this type of storage</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>Pod: spec.volumes[].name: data</td><td>a name for the volume <b>inside this Pod</b>. Containers mount it by this name (<code>volumeMounts[].name</code>)</td><td>required</td><td>Declared but not mounted by any container = no effect.</td></tr>
+      <tr><td>persistentVolumeClaim.claimName: mypvc</td><td>which claim, in the Pod's own Namespace</td><td>required</td><td>A claim that does not exist: the Pod stays <code>Pending</code> (<code>persistentvolumeclaim "mypvc" not found</code>).</td></tr>
+      <tr><td>PVC: accessModes: [ReadWriteOnce]</td><td>how the volume may be mounted (section 7)</td><td>required</td><td>A mode the driver cannot give: provisioning fails.</td></tr>
+      <tr><td>resources.requests.storage: 50Gi</td><td>the size wanted: at least 50 GiB. <code>Gi</code> is binary (1024³ bytes), <code>G</code> decimal (lesson <a href="04-02-storage-hands-on.html">04-02</a>)</td><td>required</td><td>The book says "50GB" in the text; the YAML unit is <code>Gi</code>.</td></tr>
+      <tr><td>storageClassName: fast</td><td>which class makes the volume</td><td>the default class</td><td>A name that does not exist: Pending (scene step 9).</td></tr>
+      <tr><td>SC: provisioner · parameters.type</td><td>the GKE persistent-disk CSI driver; <code>pd-ssd</code> = its SSD disk type</td><td></td><td>Works only on Google Cloud. The claim and the Pod would work anywhere.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's walk-through of these eight comments is the list above, read top to bottom: a Pod → asks through <code>mypvc</code> → the claim is defined → 50Gi → from <code>fast</code> → the class is defined → it uses the GKE driver → which makes <code>pd-ssd</code> storage in Google Cloud.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="settings">7. Access modes, reclaim policy, binding mode</h2>
+  <h3 id="access-modes">Access modes: who may mount the volume</h3>
+  <div class="formula wrap rule" id="mode-rule">
+    <span class="eq"><span class="s-spec" data-sym="rwo">ReadWriteOnce</span> (RWO) = read-write, by <b>one node</b> &nbsp;·&nbsp; <span class="s-spec" data-sym="rwop">ReadWriteOncePod</span> (RWOP) = read-write, by <b>one Pod</b></span>
+    <span class="eq"><span class="s-spec" data-sym="rox">ReadOnlyMany</span> (ROX) = read-only, by many nodes &nbsp;·&nbsp; <span class="s-spec" data-sym="rwx">ReadWriteMany</span> (RWX) = read-write, by many nodes</span>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book lists three modes and shortens them RWO, <b>RWM</b>, <b>ROM</b>, and defines RWO as "a single PVC binds to a volume in read-write mode".
+    The Kubernetes documentation has <b>four</b> modes with the abbreviations <b>RWO, ROX, RWX, RWOP</b>, and defines them by who <b>mounts</b>: RWO = one <b>node</b> (so several Pods on that node may share the volume),
+    <code>ReadWriteOncePod</code> = one <b>Pod</b> in the whole cluster (stable since Kubernetes 1.29, CSI volumes only). <code>kubectl get pv</code> prints the official abbreviations.</div>
+  <div class="grid">
+    <div class="card"><h4>The storage decides, not the YAML</h4><p>An access mode is a promise the storage must be able to keep. <b>File and object storage usually support RWX; block storage usually does not</b> (the book).
+      A cloud disk is a block device: it attaches to one VM at a time, so RWO.</p></div>
+    <div class="card"><h4>One mode at a time</h4><p>A PV may <b>list</b> several modes it supports, but it is opened in one mode only: you cannot bind a single PV to one claim as ROX and to another as RWX.</p></div>
+    <div class="card"><h4>Not a lock in your app</h4><p>Access modes control <b>mounting</b>. They do not make a database safe for two writers, and a volume mounted RWO is not write-protected inside the container.</p></div>
+  </div>
+
+  <h3 id="reclaim">Reclaim policy: what happens when the claim is deleted</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Policy</th><th>Deleting the PVC…</th><th>Default?</th><th>Good to know</th></tr>
+      <tr><td><b>Delete</b></td><td>deletes the PV <b>and the external volume</b>. The data is gone</td><td>yes, for dynamically provisioned PVs</td><td>The book: "the most dangerous… use with caution". Right for caches and test data.</td></tr>
+      <tr><td><b>Retain</b></td><td>keeps the PV and the external volume. The PV becomes <code>Released</code></td><td>for hand-made PVs</td><td>Safer, but cleanup is manual: delete the PV, then the disk. A Released PV is not handed to a new claim: the old data is still on it.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">A PV's life in four phases: <code>Available</code> (free, no claim) → <code>Bound</code> → <code>Released</code> (claim deleted, storage not reclaimed yet) → or <code>Failed</code> (the automatic reclaim failed).
+    A third policy, <code>Recycle</code> (wipe and reuse), is deprecated. You can change the policy of a live PV: <code>kubectl patch pv &lt;name&gt; -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'</code>.</p>
+
+  <h3 id="binding">Binding mode: when the volume is made</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>volumeBindingMode</th><th>The volume is created…</th><th>Good to know</th></tr>
+      <tr><td><b>Immediate</b> (the default)</td><td>as soon as the PVC exists, before any Pod</td><td>The disk lands in a zone chosen without knowing where the Pod can run. The Pod must then follow the disk, and may be unschedulable.</td></tr>
+      <tr><td><b>WaitForFirstConsumer</b></td><td>when the first Pod that uses the claim is <b>scheduled</b></td><td>The disk is created where the Pod goes. Until then the PVC shows <code>Pending</code>: that is normal, not an error (lesson <a href="04-02-storage-hands-on.html">04-02</a>).</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do the claim and the volume find each other?</h4><p>Dynamic: the provisioner creates a PV with <code>claimRef</code> already pointing at the claim. Static: the PV controller looks for an <code>Available</code> PV with the same class, enough capacity and the wanted access modes, and binds the smallest that fits.
+      A 50Gi claim may bind to a 100Gi PV; the claim then shows 100Gi.</p></div>
+    <div class="card"><h4>Why can't my Pod just name the disk?</h4><p>It could (old in-line volume types did exactly that), but then the Pod YAML holds a cloud disk ID and works in one place only.
+      With a claim, the same Pod YAML runs on GKE, on AWS and on kind; only the class differs.</p></div>
+    <div class="card"><h4>Where does the data live when the Pod moves?</h4><p>Still on the external volume. The new Pod uses the same claim; the attach/detach controller detaches the disk from the old node and attaches it to the new one.
+      Only possible if the new node can reach the disk: same zone for a cloud disk, the same node for node-local storage.</p></div>
+    <div class="card"><h4>What stops me from deleting a claim in use?</h4><p><b>Storage Object in Use Protection.</b> A PVC used by a Pod, and a PV bound to a PVC, are not removed at once: the delete waits (status <code>Terminating</code>, finalizer <code>kubernetes.io/pvc-protection</code>) until nothing uses them.</p></div>
+    <div class="card"><h4>How do several Pods share data?</h4><p>One claim on storage that supports RWX (a file share: NFS, Filestore, EFS, CephFS), named by every Pod. Or no shared volume at all: an object store or a database reached over the network.</p></div>
+    <div class="card"><h4>What does a Deployment with a PVC do?</h4><p>All its replicas share <b>one</b> claim. With RWO storage that works only while they sit on one node. One volume <b>per replica</b> is a StatefulSet's job (lesson <a href="04-05-statefulset-theory.html">04-05</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What PVs and PVCs are NOT</strong>
+    Not a backup: a deleted claim with the <code>Delete</code> policy takes the data with it; backups are the storage system's job (snapshots) or a backup tool's. Not shared by default: most disks are RWO.
+    Not portable data: the claim YAML is portable, the bytes stay in one zone or on one node. Not a quota that is always enforced: whether a volume can grow past its size depends on the driver.
+    And a StorageClass is not a controller: it is a stored recipe.
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="hands-on">9. Hands-on: look at the storage layer of your cluster</h2>
+  <div class="book-vs"><b>The book; here</b> The book's storage examples run on Google Kubernetes Engine with the driver <code>pd.csi.storage.gke.io</code>. Here: a kind cluster, whose built-in provisioner is
+    Rancher's <b>local-path-provisioner</b> (name <code>rancher.io/local-path</code>). It is an external provisioner but <b>not a CSI driver</b>: each volume is a folder on one node, so there is no attach step, the size is not enforced, and the data cannot follow a Pod to another node.
+    The objects and the commands are the same.</div>
+  <pre class="code"><span class="pr">$ </span>kubectl api-resources --api-group=storage.k8s.io
+<span class="out">NAME                     SHORTNAMES   APIVERSION          NAMESPACED   KIND
+csidrivers                            storage.k8s.io/v1   false        CSIDriver
+csinodes                              storage.k8s.io/v1   false        CSINode
+csistoragecapacities                  storage.k8s.io/v1   true         CSIStorageCapacity
+storageclasses           sc           storage.k8s.io/v1   false        StorageClass
+volumeattachments                     storage.k8s.io/v1   false        VolumeAttachment
+…</span>
+<span class="pr">$ </span>kubectl api-resources | grep -E '^persistentvolume'
+<span class="out">persistentvolumeclaims   pvc          v1                  true         PersistentVolumeClaim
+persistentvolumes        pv           v1                  false        PersistentVolume</span>
+<span class="pr">$ </span>kubectl get sc
+<span class="out">NAME                 PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  2d</span>
+<span class="pr">$ </span>kubectl get csidrivers
+<span class="out">No resources found</span>
+<span class="pr">$ </span>kubectl get pods -n local-path-storage
+<span class="out">NAME                                      READY   STATUS    RESTARTS   AGE
+local-path-provisioner-7dc846544d-x2k8p   1/1     Running   0          2d</span></pre>
+  <p class="muted small">Example output from a kind cluster (shortened; your list of storage resources may be longer). PVs and PVCs are in the core group <code>v1</code>; classes and the CSI objects are in <code>storage.k8s.io</code>.
+    PVCs are namespaced; PVs and classes are not.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>api-resources --api-group=storage.k8s.io</td><td>only the resources of that API group</td><td>The columns: name, short name, group/version, namespaced or not, kind.</td></tr>
+      <tr><td>get sc</td><td>the classes of this cluster</td><td><code>(default)</code> marks the default class. Column by column in lesson <a href="04-02-storage-hands-on.html">04-02</a>.</td></tr>
+      <tr><td>get csidrivers</td><td>the CSI drivers registered in the cluster</td><td>Empty on kind. On GKE: <code>pd.csi.storage.gke.io</code> and others.</td></tr>
+      <tr><td>get pods -n local-path-storage</td><td>the provisioner itself: one Pod</td><td>On a cloud cluster look for <code>csi</code> Pods instead: a controller Deployment and a node DaemonSet.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A claim for a class that does not exist</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f mypvc-typo.yml          <span class="cm"># storageClassName: fats</span>
+<span class="pr">$ </span>kubectl get pvc mypvc
+<span class="out">NAME    STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+mypvc   Pending                                      fats           30s</span>
+<span class="pr">$ </span>kubectl describe pvc mypvc | tail -3
+<span class="out">Events:
+  Type     Reason              From                         Message
+  Warning  ProvisioningFailed  persistentvolume-controller  storageclass.storage.k8s.io "fats" not found</span></pre>
+    The API server accepts the claim: a class name is just a string. Nothing ever answers it, and a Pod using the claim stays <code>Pending</code> too (<code>pod has unbound immediate PersistentVolumeClaims</code>).
+    <b>Fix:</b> a claim's spec cannot be edited after creation (only its size may grow). Delete the claim, correct the name, apply again. Or create the class the claim asks for.
+    <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. No class named, and no default class</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl annotate sc standard storageclass.kubernetes.io/is-default-class=false --overwrite
+<span class="pr">$ </span>kubectl apply -f mypvc-noclass.yml       <span class="cm"># no storageClassName line at all</span>
+<span class="pr">$ </span>kubectl describe pvc mypvc | tail -3
+<span class="out">Events:
+  Type    Reason         From                         Message
+  Normal  FailedBinding  persistentvolume-controller  no persistent volumes available for this claim and no storage class is set</span></pre>
+    Without a class there is nobody to ask, so the claim waits for a hand-made PV that fits. <b>Fix:</b> put the annotation back to <code>true</code>.
+    Since Kubernetes 1.28 the waiting claim is then given the new default class by itself; on older clusters you delete and re-create it. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. <code>storageClassName: ""</code> is not "no line"</strong>
+    <p>An empty string means "I want <b>no</b> class": dynamic provisioning is switched off for this claim, the default class is not used, and only a hand-made PV without a class can bind. Leaving the line out means "give me the default".
+      <b>Fix:</b> delete the line (or name a class) unless you really bind to a static PV.</p>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who asks, who decides, who creates, who mounts. Each number is a step of <a href="#provision-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Three layers: storage <b>providers</b> ↔ the <b>CSI</b> plugin layer ↔ the Kubernetes <b>persistent volume subsystem</b>. CSI drivers are out-of-tree and run as Pods: a controller plugin (create, attach) and a node plugin on every node (mount).</li>
+      <li><b>PV</b> = one external volume as an object (cluster-wide). <b>PVC</b> = the request and the ticket (namespaced). <b>StorageClass</b> = the recipe: <code>provisioner</code> + <code>parameters</code>. One volume : one PV : one claim.</li>
+      <li>Dynamic provisioning: PVC → the class names the driver → the driver creates the disk → a PV appears → PVC and PV are bound → the disk is attached to the Pod's node → mounted into the container.</li>
+      <li>Access modes: <b>RWO</b> one node · <b>RWOP</b> one Pod · <b>ROX</b> read-only many · <b>RWX</b> read-write many (file storage). The book's RWM / ROM are RWX / ROX.</li>
+      <li>Reclaim policy: <code>Delete</code> (default for dynamic PVs: the disk goes with the claim) or <code>Retain</code> (kept, manual cleanup).</li>
+      <li><code>volumeBindingMode</code>: <code>Immediate</code> (default) or <code>WaitForFirstConsumer</code> (create where the Pod is scheduled).</li>
+      <li>No <code>storageClassName</code> = the default class. A wrong name or no default = <code>Pending</code>: read <code>kubectl describe pvc</code>.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/04-01_storage_theory/</code></strong>
+    You read your cluster's storage layer (classes, drivers, the provisioner Pod), then fill in the book's three-object file: a class <code>fast</code>, the claim <code>mypvc</code> and the Pod <code>mypod</code>, on kind's provisioner.
+    You follow the claim from <code>Pending</code> to <code>Bound</code>, find the PV it got, and then break it with a class name that does not exist.
+    <code>check.py</code> reads the class, the claim, the PV and the Pod.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 11: "Kubernetes storage", from "The big picture" to "Additional volume settings" (pages 160–168), and the chapter summary (page 175)</strong>
+    This lesson covers the theory half of the chapter; the hands-on half is lesson <a href="04-02-storage-hands-on.html">04-02</a>. Added here, beyond the book: the two halves of a CSI driver and their sidecars, who really does the provisioning (PV controller and external-provisioner),
+    attach and mount as separate steps, <code>ReadWriteOncePod</code>, PV phases, in-use protection, how a claim picks its class, and the three break-its.
+    Corrected against the Kubernetes documentation and labeled in place: the access-mode abbreviations and the meaning of RWO, "the SC controller", zone versus region, the quoted parameter, and what "immutable" covers.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 11 ·
+      <a href="https://kubernetes.io/docs/concepts/storage/persistent-volumes/">kubernetes.io: Persistent Volumes</a> (access modes and "ReadWriteOncePod: Stable since Kubernetes v1.29"; reclaim policies; phases; Storage Object in Use Protection; retroactive default StorageClass assignment "Stable since Kubernetes v1.28"; claims with class <code>""</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/storage/storage-classes/">kubernetes.io: Storage Classes</a> (default class annotation; reclaim policy defaults to <code>Delete</code>; volume binding mode, "when unset, Immediate mode is used by default"; allowed topologies; mount options) ·
+      <a href="https://kubernetes.io/docs/concepts/storage/dynamic-provisioning/">kubernetes.io: Dynamic Volume Provisioning</a> ·
+      <a href="https://kubernetes-csi.github.io/docs/">kubernetes-csi.github.io: CSI developer documentation</a> (sidecar containers, deploying a driver) ·
+      <a href="https://github.com/rancher/local-path-provisioner">local-path-provisioner README</a> (kind's provisioner).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../03-networking/03-07-dns-troubleshooting.html"><small>◀ Back</small>03-07 · DNS across Namespaces and troubleshooting</a>
+    <a class="next" href="04-02-storage-hands-on.html"><small>Next ▶</small>04-02 · Dynamic provisioning hands-on (kind; GKE optional)</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="04-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: dynamic provisioning, step by step (K8sLab.scene) ──
+     The book's file of page 166: Pod mypod, PVC mypvc (50Gi, class fast), StorageClass fast (pd.csi.storage.gke.io, pd-ssd; no binding mode = Immediate). */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const PV = "pvc-7f3c2a1e";
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (pvc, pv, disk, pod) => ({ pvc, pv, disk, pod });
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f mypod.yml")}
+pod/mypod created
+persistentvolumeclaim/mypvc created
+storageclass.storage.k8s.io/fast created
+${S("sys", "$ kubectl get pvc,pv")}
+NAME       STATUS    VOLUME   CAPACITY   STORAGECLASS
+mypvc      ${S("spec", "Pending")}                       fast
+${S("sys", "$ kubectl get pod mypod")}
+mypod      0/1     ${S("spec", "Pending")}`,
+      `${S("ctl", "PV controller")}  sees PVC mypvc, phase Pending
+  spec.storageClassName:  ${S("spec", "fast")}
+  reads StorageClass fast:
+    provisioner:        ${S("sys", "pd.csi.storage.gke.io")}
+    volumeBindingMode:  Immediate   ${S("sys", "(not written = the default)")}
+  marks the claim for that driver:
+    volume.kubernetes.io/storage-provisioner: pd.csi.storage.gke.io`,
+      `${S("sys", "external-provisioner (a sidecar in the driver's controller Pod)")}
+  watches PVCs marked for pd.csi.storage.gke.io
+  calls the driver:   ${S("sys", "CreateVolume")}  name ${PV}
+                      capacity 50Gi · parameters { type: pd-ssd }
+${S("sys", "driver → Google Cloud API")}
+  creates a persistent disk: ${S("ok", "50 GiB, pd-ssd, one zone")}`,
+      `${S("sys", "$ kubectl get pv")}
+NAME           CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS      CLAIM
+${PV}   50Gi       RWO            Delete           ${S("spec", "Available")}   default/mypvc
+${S("sys", `$ kubectl get pv ${PV} -o yaml   # the parts that matter`)}
+  csi:        { driver: pd.csi.storage.gke.io, volumeHandle: ${S("ok", "projects/…/disks/" + PV)} }
+  claimRef:   { namespace: default, name: mypvc }
+  persistentVolumeReclaimPolicy: Delete      ${S("sys", "# copied from the class")}`,
+      `${S("sys", "$ kubectl get pvc,pv")}
+NAME       STATUS   VOLUME         CAPACITY   ACCESS MODES   STORAGECLASS
+mypvc      ${S("ok", "Bound")}    ${PV}   50Gi       RWO            fast
+NAME           CAPACITY   RECLAIM POLICY   STATUS   CLAIM
+${PV}   50Gi       Delete           ${S("ok", "Bound")}    default/mypvc`,
+      `${S("sys", "scheduler")}  Pod mypod uses claim mypvc → PV ${PV}
+  the PV says where it can be used:
+    nodeAffinity: topology.gke.io/zone in [europe-west1-b]
+  nodes in that zone that fit:  1
+  ${S("ok", "binds mypod → that worker node")}`,
+      `${S("ctl", "attach/detach controller")}  the Pod is on the node, its volume is not
+  creates:  VolumeAttachment  { attacher: pd.csi.storage.gke.io, node, pv }
+${S("sys", "external-attacher → driver:")}  ControllerPublishVolume
+${S("sys", "driver → Google Cloud API:")}   attach the disk to the node's VM
+${S("sys", "$ kubectl get volumeattachment")}
+NAME        ATTACHER                PV             NODE     ATTACHED
+csi-9a41…   pd.csi.storage.gke.io   ${PV}   worker   ${S("ok", "true")}`,
+      `${S("sys", "kubelet → CSI node plugin, over a Unix socket")}
+  NodeStageVolume    format the device (ext4, first use only),
+                     mount it once for the node
+  NodePublishVolume  bind-mount it into the Pod's folder
+${S("sys", "kubelet → container runtime")}   start the container with that folder at /data
+${S("sys", "$ kubectl exec mypod -- df -h /data")}
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sdb         50G   24K   50G   1% ${S("ok", "/data")}`,
+      `${S("sys", "# mypvc.yml")}
+${S("bad", "  storageClassName: fats")}
+${S("sys", "$ kubectl get pvc mypvc")}
+mypvc   ${S("bad", "Pending")}                    fats
+${S("sys", "$ kubectl describe pvc mypvc | tail -1")}
+  Warning  ProvisioningFailed  persistentvolume-controller
+           ${S("bad", 'storageclass.storage.k8s.io "fats" not found')}
+${S("sys", "$ kubectl describe pod mypod | tail -1")}
+  Warning  FailedScheduling  … pod has unbound immediate PersistentVolumeClaims`,
+      `${S("sys", "$ kubectl delete pod mypod; kubectl delete pvc mypvc")}
+${S("sys", "# mypvc.yml")}
+${S("spec", "  storageClassName: fast")}
+${S("sys", "$ kubectl apply -f mypod.yml")}
+${S("sys", "$ kubectl get pvc mypvc")}
+mypvc   ${S("ok", "Bound")}    ${PV}   50Gi   RWO   fast
+${S("sys", "$ kubectl get pod mypod")}
+mypod   1/1     ${S("ok", "Running")}`,
+      `${S("sys", "$ kubectl delete pod mypod")}
+${S("sys", "$ kubectl delete pvc mypvc")}
+persistentvolumeclaim "mypvc" deleted
+${S("sys", "$ kubectl get pv")}
+${S("bad", "No resources found")}
+${S("sys", "the cloud console:")}  disk ${PV}  ${S("bad", "deleted")}
+${S("sys", "reclaim policy of the class: Delete (the default)")}`,
+      `${S("sys", "# a class for data you want to keep")}
+${S("spec", "reclaimPolicy: Retain")}
+${S("sys", "$ kubectl delete pvc mypvc")}
+${S("sys", "$ kubectl get pv")}
+NAME           CAPACITY   RECLAIM POLICY   STATUS     CLAIM
+${PV}   50Gi       Retain           ${S("ok", "Released")}   default/mypvc
+${S("sys", "the disk and the data are still there. Cleanup is yours:")}
+${S("sys", `$ kubectl delete pv ${PV}`)}      ${S("sys", "# then delete the disk in the cloud")}`,
+    ];
+    K8sLab.scene($("provision-scene"), {
+      id: "provision", label: "kubectl; a control plane with API server, PV controller and scheduler; the CSI driver's controller Pod; a worker node with kubelet, CSI node plugin and the Pod; the objects StorageClass, PVC and PV; and a cloud disk outside the cluster",
+      size: { w: 624, h: 770 }, narrow: { layout: "column", gap: 92 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "csic", "w1", "objs"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "pvctl", "sched"], narrow: { label: "Control plane" } },
+        { id: "csic", label: "CSI driver · controller", members: ["prov"], narrow: { label: "CSI controller Pod" } },
+        { id: "w1", label: "Worker node", members: ["kubelet", "csin", "pod"] },
+        { id: "objs", label: "Objects in the API", members: ["sc", "pvc", "pv"], narrow: { label: "API objects" } },
+      ],
+      nodes: [
+        { id: "kubectl", x: 336, y: 36, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you", labelAt: "right" },
+        { id: "api", x: 336, y: 174, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "pvctl", x: 206, y: 174, kind: "controller", icon: "controller", label: "PV controller", sub: "binds claims" },
+        { id: "sched", x: 466, y: 174, kind: "plumbing", icon: "scheduler", label: "Scheduler", sub: "picks the node" },
+        { id: "prov", x: 150, y: 372, kind: "plumbing", icon: "tool", label: "CSI controller", sub: "provisioner + attacher" },
+        { id: "kubelet", x: 300, y: 372, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "mounts volumes" },
+        { id: "csin", x: 420, y: 372, kind: "plumbing", icon: "tool", label: "CSI node plugin", sub: "formats, mounts" },
+        { id: "pod", x: 540, y: 372, kind: "workload", icon: "pod", label: "Pod", sub: "mypod · /data" },
+        { id: "sc", x: 150, y: 570, kind: "plumbing", icon: "knobs", label: "StorageClass", sub: "fast · pd-ssd" },
+        { id: "pvc", x: 300, y: 570, kind: "spec", icon: "doc", label: "PVC", sub: "mypvc · 50Gi · RWO" },
+        { id: "pv", x: 450, y: 570, kind: "actual", icon: "volume", label: "PV", sub: PV },
+        { id: "disk", x: 450, y: 722, kind: "actual", icon: "db", shape: "cylinder", label: "Cloud disk", sub: "outside the cluster", labelAt: "right" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-pvctl", from: "api", to: "pvctl", both: true },
+        { id: "api-sched", from: "api", to: "sched", both: true },
+        { id: "api-prov", from: "api", to: "prov", both: true },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "kubelet-csin", from: "kubelet", to: "csin" },
+        { id: "csin-pod", from: "csin", to: "pod" },
+        { id: "prov-disk", from: "prov", to: "disk", via: [[62, 372], [62, 722]], labelAt: 0.8, labelOffset: [0, -12], narrow: { labelOffset: [0, 0] } },
+        { id: "pod-pvc", from: "pod", to: "pvc", dashed: true, via: [[540, 474], [300, 474]], labelAt: 0.5, labelOffset: [0, -10] },
+        { id: "pvc-sc", from: "pvc", to: "sc", dashed: true, labelOffset: [0, -12] },
+        { id: "pvc-pv", from: "pvc", to: "pv", both: true, labelOffset: [0, -12] },
+        { id: "pv-disk", from: "pv", to: "disk", dashed: true, labelOffset: [34, 0] },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event: a controller or sidecar wakes up" },
+        call: { kind: "plumbing", label: "a call to the driver or the storage system" },
+        ok: { kind: "actual", label: "a result: the volume exists, is attached, is mounted" },
+      },
+      metrics: [
+        { id: "pvc", label: "PVC", kind: "spec" },
+        { id: "pv", label: "PV", kind: "actual" },
+        { id: "disk", label: "Disk" },
+        { id: "pod", label: "Pod" },
+      ],
+      detailTitle: "What the cluster says", detailClass: "wire",
+      state: { nodes: { pv: hide, disk: hide } },
+      steps: [
+        { name: "Apply", title: "You post a Pod, a claim and a class",
+          body: ["One file, three objects. The API server stores them.", "The claim <code>mypvc</code> asks for 50 GiB, read-write-once, from the class <code>fast</code>. It is <b>Pending</b>: no volume exists yet.", "The Pod names the claim, so it is Pending too: it cannot be scheduled before its volume is known."],
+          changes: [["+", "Pod <code>mypod</code>, PVC <code>mypvc</code>, StorageClass <code>fast</code>"]],
+          metrics: nums("Pending", "–", "–", "Pending"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "sc", "pvc", "pod"], nodes: { pvc: { badge: "Pending", badgeTone: "spec" }, pod: { badge: "Pending", badgeTone: "spec" } },
+            wires: { "pod-pvc": { label: "claimName: mypvc", narrow: { label: "" } }, "pvc-sc": { label: "class: fast", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, count: 3, period: 1.4 }] } },
+        { name: "Class", title: "The PV controller reads the claim's class",
+          body: ["The <b>PV controller</b> watches every claim. No free PV fits this one, so it looks at the class.", "<code>fast</code> names a provisioner: <code>pd.csi.storage.gke.io</code>. The controller notes that name on the claim. That is all a StorageClass does: it is a recipe that others read.", "The class has no <code>volumeBindingMode</code>, so the default applies: <b>Immediate</b>. Provisioning starts now, before the Pod has a node."],
+          tip: { label: "The other mode", html: "With <code>WaitForFirstConsumer</code> the order flips: the scheduler picks the Pod's node first (step 6), and only then is the disk created, in that node's zone. The claim sits in <code>Pending</code> until a Pod uses it." },
+          changes: [["~", "the claim is marked for the driver <code>pd.csi.storage.gke.io</code>"]],
+          metrics: nums("Pending", "–", "–", "Pending"), detail: DETAIL[1],
+          state: { focus: ["api", "pvctl", "pvc", "sc"], nodes: { pvc: { badge: "Pending", badgeTone: "spec" }, pvctl: { badge: "class fast → which driver?", badgeTone: "controller" } },
+            wires: { "pvc-sc": { label: "class: fast", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "api-pvctl", packet: "watch", once: true, period: 1.2 }, { wire: "-api-pvctl", packet: "obj", once: true, delay: 1.4, period: 1.2 }] } },
+        { name: "Create", title: "The driver creates the real disk",
+          body: ["The driver's controller Pod holds a helper, the <b>external-provisioner</b>. It watches for claims that carry its driver's name.", "It calls the driver: <code>CreateVolume</code>, 50 GiB, with the class's <code>parameters</code> passed on as they are (<code>type: pd-ssd</code>).", "The driver calls Google Cloud's API. A 50 GiB SSD persistent disk now exists, outside the cluster."],
+          changes: [["+", "a 50 GiB pd-ssd disk in Google Cloud"]],
+          metrics: nums("Pending", "–", "50 GiB", "Pending"), detail: DETAIL[2],
+          state: { focus: ["api", "prov", "sc", "pvc", "disk"], nodes: { disk: { hidden: false, badge: "created", badgeTone: "actual" }, pvc: { badge: "Pending", badgeTone: "spec" }, prov: { badge: "CreateVolume", badgeTone: "plumbing" } },
+            wires: { "prov-disk": { label: "cloud API", narrow: { label: "" } } },
+            cycle: 7, flows: [{ wire: "api-prov", packet: "watch", once: true, period: 1.2 }, { wire: "prov-disk", packet: "call", once: true, delay: 1.3, period: 1.8 }, { wire: "-prov-disk", packet: "ok", once: true, delay: 3.3, period: 1.6 }] } },
+        { name: "PV", title: "A PersistentVolume object appears",
+          body: ["The provisioner writes a <b>PV</b>: the disk, described for Kubernetes. Its name is <code>pvc-</code> plus the claim's UID.", "It holds the driver's ID for the disk (<code>volumeHandle</code>), the size, the access modes, the reclaim policy copied from the class, and <code>claimRef</code>: the claim it was made for.", "One disk, one PV. Never two PVs on one disk."],
+          changes: [["+", `PV <code>${PV}</code>, 50Gi, RWO, Delete`]],
+          metrics: nums("Pending", "Available", "50 GiB", "Pending"), detail: DETAIL[3],
+          state: { focus: ["prov", "api", "pv", "disk"], nodes: { disk: show, pv: { hidden: false, badge: "new", badgeTone: "actual" }, pvc: { badge: "Pending", badgeTone: "spec" } },
+            wires: { "pv-disk": { label: "volumeHandle", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "-api-prov", packet: "obj", once: true, period: 1.4 }] } },
+        { name: "Bind", title: "Claim and volume are bound",
+          body: ["The PV controller sees a PV that was made for this claim, and binds them: the claim's <code>spec.volumeName</code> points at the PV, the PV's <code>claimRef</code> at the claim.", "Both show <b>Bound</b>. The claim now reports the capacity it really got.", "From here on the claim is a ticket: whoever names it, gets this volume."],
+          changes: [["~", "PVC Pending → Bound"], ["~", "PV Available → Bound"]],
+          metrics: nums("Bound", "Bound", "50 GiB", "Pending"), detail: DETAIL[4],
+          state: { focus: ["pvctl", "api", "pvc", "pv"], nodes: { disk: show, pv: { hidden: false, badge: "Bound", badgeTone: "actual" }, pvc: { badge: "Bound", badgeTone: "actual" } },
+            wires: { "pvc-pv": { label: "bound 1 : 1" } },
+            cycle: 6, flows: [{ wire: "api-pvctl", packet: "watch", once: true, period: 1.2 }, { wire: "-api-pvctl", packet: "obj", once: true, delay: 1.4, period: 1.2 }] } },
+        { name: "Schedule", title: "The scheduler places the Pod where the disk can go",
+          body: ["Now the Pod can be scheduled. The scheduler reads the PV: a cloud disk lives in one zone, and the PV says so in its <code>nodeAffinity</code>.", "Only nodes in that zone are candidates. The scheduler binds the Pod to one of them.", "This is the weak spot of <code>Immediate</code>: the zone was chosen in step 3 without asking where the Pod fits. If no node in that zone has room, the Pod stays Pending."],
+          changes: [["~", "Pod: no node → the worker node"]],
+          metrics: nums("Bound", "Bound", "50 GiB", "Scheduled"), detail: DETAIL[5],
+          state: { focus: ["api", "sched", "kubelet", "pod", "pv"], nodes: { disk: show, pv: { hidden: false, badge: "Bound", badgeTone: "actual" }, pvc: { badge: "Bound", badgeTone: "actual" }, sched: { badge: "same zone as the disk", badgeTone: "plumbing" }, pod: { badge: "scheduled", badgeTone: "spec" } },
+            cycle: 6, flows: [{ wire: "api-sched", packet: "watch", once: true, period: 1 }, { wire: "-api-sched", packet: "obj", once: true, delay: 1.2, period: 1 }, { wire: "api-kubelet", packet: "watch", once: true, delay: 2.4, period: 1.2 }] } },
+        { name: "Attach", title: "The disk is attached to the node",
+          body: ["The disk exists and the Pod has a node, but the node cannot see the disk yet.", "The <b>attach/detach controller</b> (in the controller manager) writes a <code>VolumeAttachment</code> object. The driver's <b>external-attacher</b> sees it and asks the cloud to attach the disk to that node's VM.", "On the node a new block device appears, for example <code>/dev/sdb</code>."],
+          tip: { label: "Why RWO means one node", html: "A cloud disk attaches to one VM at a time. A second Pod on <b>another</b> node that names the same claim waits with a <code>Multi-Attach error</code> (lesson 04-02)." },
+          changes: [["+", "VolumeAttachment: this PV on this node"], ["~", "the disk is attached to the worker node's VM"]],
+          metrics: nums("Bound", "Bound", "attached", "Scheduled"), detail: DETAIL[6],
+          state: { focus: ["api", "prov", "disk", "kubelet"], nodes: { disk: { hidden: false, badge: "attached to the node", badgeTone: "actual" }, pv: show, pvc: { badge: "Bound", badgeTone: "actual" }, prov: { badge: "ControllerPublishVolume", badgeTone: "plumbing" } },
+            wires: { "prov-disk": { label: "attach", narrow: { label: "" } } },
+            cycle: 7, flows: [{ wire: "api-prov", packet: "watch", once: true, period: 1.2 }, { wire: "prov-disk", packet: "call", once: true, delay: 1.3, period: 1.8 }, { wire: "-prov-disk", packet: "ok", once: true, delay: 3.3, period: 1.6 }] } },
+        { name: "Mount", title: "The kubelet mounts it and the container starts",
+          body: ["The kubelet waits until the volume is attached, then calls the driver's <b>node plugin</b> on its own node.", "The node plugin formats the device on first use, mounts it, and bind-mounts it into the Pod's folder. The container runtime starts the container with that folder at <code>/data</code>.", "The app writes to <code>/data</code>. The bytes land on the cloud disk, not in the container."],
+          changes: [["~", "Pod Pending → Running"], ["+", "<code>/data</code> in the container = the 50 GiB disk"]],
+          metrics: nums("Bound", "Bound", "mounted", { value: "Running", tone: "" }), detail: DETAIL[7],
+          state: { focus: ["kubelet", "csin", "pod", "pvc", "pv", "disk"], nodes: { disk: { hidden: false, badge: "attached to the node", badgeTone: "actual" }, pv: show, pvc: { badge: "Bound", badgeTone: "actual" }, pod: { badge: "Running", badgeTone: "actual" } },
+            wires: { "pod-pvc": { label: "claimName: mypvc", narrow: { label: "" } }, "pvc-pv": { label: "bound 1 : 1" }, "pv-disk": { label: "volumeHandle", narrow: { label: "" } }, "csin-pod": { label: "/data", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "kubelet-csin", packet: "call", once: true, period: 1.2 }, { wire: "csin-pod", packet: "ok", once: true, delay: 1.3, period: 1.2 }] } },
+        { name: "Pending", tag: "problem", title: "Break it: a class name that does not exist",
+          body: ["Start again with a typo in the claim: <code>storageClassName: fats</code>.", "The API server accepts it: a class name is just a string. The PV controller finds no such class, so no driver is ever asked. The claim stays <b>Pending</b>, and so does the Pod.", "The same happens with <b>no</b> class name on a cluster that has no default class."],
+          tip: { label: "How to see it", html: "<code>kubectl describe pvc mypvc</code>: the Events at the bottom name the problem. <code>kubectl get pvc</code> alone only says <code>Pending</code>." },
+          changes: [["!", "PVC Pending: <code>storageclass.storage.k8s.io \"fats\" not found</code>"], ["!", "Pod Pending: unbound PersistentVolumeClaims"]],
+          metrics: nums({ value: "Pending", tone: "fail" }, "–", "–", { value: "Pending", tone: "fail" }), detail: DETAIL[8],
+          state: { focus: ["pvctl", "api", "pvc", "sc", "pod"], nodes: { pvc: { tone: "fail", badge: "class fats: not found", badgeTone: "fail", sub: "mypvc · class fats" }, pod: { badge: "Pending", badgeTone: "fail" }, pvctl: { badge: "no such class", badgeTone: "fail" } },
+            wires: { "pvc-sc": { tone: "fail", cut: true, label: "fats ≠ fast", narrow: { label: "" } } } } },
+        { name: "Rename", tag: "fix", title: "Fix: a new claim with the right class",
+          body: ["A claim's spec is immutable after creation (only the requested size may grow). So: delete the claim, correct the name, apply again.", "Now the chain of steps 2–8 runs: class → driver → disk → PV → bound → attached → mounted.", "On a cluster with no default class the fix is to mark one, or to name a class."],
+          changes: [["~", "<code>storageClassName: fats</code> → <code>fast</code>"], ["~", "PVC Bound · Pod Running"]],
+          metrics: nums("Bound", "Bound", "mounted", "Running"), detail: DETAIL[9],
+          state: { nodes: { disk: { hidden: false, badge: "attached to the node", badgeTone: "actual" }, pv: show, pvc: { badge: "Bound", badgeTone: "actual" }, pod: { badge: "Running", badgeTone: "actual" } },
+            wires: { "pvc-sc": { label: "class: fast", narrow: { label: "" } }, "pvc-pv": { label: "bound 1 : 1" } },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Deleted", tag: "problem", title: "Break it: delete the claim, lose the disk",
+          body: ["Someone tidies up: <code>kubectl delete pvc mypvc</code>.", "The class <code>fast</code> has no <code>reclaimPolicy</code>, so the default applies: <b>Delete</b>. The PV is removed and the driver deletes the cloud disk. The data is gone, and no command brings it back.", "The delete does wait while a Pod still uses the claim. Once that Pod is gone, it goes through."],
+          changes: [["-", "PVC <code>mypvc</code>"], ["-", `PV <code>${PV}</code>`], ["!", "the 50 GiB disk and everything on it"]],
+          metrics: nums("deleted", { value: "deleted", tone: "fail" }, { value: "deleted", tone: "fail" }, "deleted"), detail: DETAIL[10],
+          state: { focus: ["kubectl", "api", "prov", "pvc", "pv", "disk"], nodes: { disk: { hidden: false, tone: "fail", badge: "deleted with the claim", badgeTone: "fail" }, pv: { hidden: false, tone: "fail", badge: "deleted", badgeTone: "fail" }, pvc: { badge: "deleted", badgeTone: "fail" }, pod: hide },
+            wires: { "prov-disk": { label: "DeleteVolume", tone: "fail", narrow: { label: "" } }, "pvc-pv": { cut: true } },
+            flows: [{ wire: "prov-disk", packet: "call", count: 1, period: 2.4 }] } },
+        { name: "Retain", tag: "fix", title: "Fix: a class with reclaimPolicy: Retain",
+          body: ["For data that matters, use a class with <code>reclaimPolicy: Retain</code> (or patch the PV itself to Retain).", "Deleting the claim then leaves the PV, in the phase <b>Released</b>, and the disk untouched. Nothing new can bind to a Released PV: the old data is still on it.", "The price: cleanup is manual. Delete the PV, then the disk in the cloud, or it keeps costing money. And real safety is a backup: snapshots, not a policy."],
+          changes: [["~", "reclaim policy Delete → Retain"], ["~", "PV Bound → Released; the disk stays"]],
+          metrics: nums("deleted", "Released", "kept", "deleted"), detail: DETAIL[11],
+          state: { focus: ["sc", "pvc", "pv", "disk"], nodes: { disk: { hidden: false, badge: "kept", badgeTone: "actual" }, pv: { hidden: false, badge: "Released", badgeTone: "actual" }, pvc: { badge: "deleted", badgeTone: "plumbing" }, sc: { badge: "reclaimPolicy: Retain", badgeTone: "spec" }, pod: hide },
+            wires: { "pv-disk": { label: "volumeHandle", narrow: { label: "" } }, "pvc-pv": { cut: true } } } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "04-01");
+
+  /* ── 5. Which StorageClass does a claim get? A "👁 See it" explainer (figure kind "chain") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("class-rule"), {
+      says: `A claim is asked three things in order: did you <b>name</b> a class, did you say <b>"no class"</b>, and is there a <b>default</b>? The first one that answers decides who makes the volume.`,
+      readAloud: ["the class used is", { say: "the name in storage class name,", key: "named" }, "or, if it is the empty string,", { say: "no class at all,", key: "blank" }, "or, if the line is missing,",
+        { say: "the cluster's default class,", key: "deflt" }, "or else", { say: "nothing yet: the claim waits", key: "none" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "storageClassName: fast"), name: "a named class", key: "named", means: "<code>spec.storageClassName</code> on the PVC. Must be the exact name of a StorageClass.", example: "fast · premium-rwo · standard" },
+        { symbol: P("spec", 'storageClassName: ""'), name: "the empty string", key: "blank", means: "\"I want no class.\" Switches dynamic provisioning off for this claim.", example: "binding to a hand-made PV" },
+        { symbol: P("plumbing", "is-default-class"), name: "the default class", key: "deflt", means: "The StorageClass annotated <code>storageclass.kubernetes.io/is-default-class: \"true\"</code>.", example: "kind: standard · GKE: standard-rwo" },
+        { symbol: P("plumbing", "Pending"), name: "no class", key: "none", means: "Nobody to ask. The claim waits for a matching hand-made PV, or for a default class to appear.", example: "FailedBinding" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a missing line and an empty string are different. Missing = "the default, please". Empty = "none, and I mean it".`,
+      parts: [
+        { key: "named", fig: "named", means: "Your explicit choice. Production claims should always have it.", depends: "you" },
+        { key: "blank", fig: "blank", means: "Opt out of dynamic provisioning.", depends: "you" },
+        { key: "deflt", fig: "deflt", means: "The platform's fallback tier.", depends: "the cluster admin (or the installer)" },
+        { key: "none", fig: "none", means: "The claim stays Pending.", depends: "nothing above answered" },
+      ],
+      figureTitle: "Ask in order",
+      figure: { kind: "chain", label: "Which StorageClass a PersistentVolumeClaim gets: a named class, the empty string, the default class, or none",
+        data: () => ({ name: "fast", blank: "", def: "standard", known: "fast standard" }),
+        command: (d) => `kubectl apply -f mypvc.yml     # storageClassName: ${d.name ? d.name : d.blank ? '""' : "(line missing)"}`,
+        rows: [
+          { key: "named", label: "storageClassName: a name", kind: "spec", value: (d) => d.name, show: (d) => `class ${d.name}`, none: "not written" },
+          { key: "blank", label: 'storageClassName: ""', kind: "spec", value: (d) => d.blank, show: () => "no class: static PVs only", none: "not the empty string" },
+          { key: "deflt", label: "the default class", kind: "plumbing", value: (d) => d.def, show: (d) => `class ${d.def}`, none: "the cluster has none" },
+          { key: "none", label: "else", kind: "plumbing", value: () => "no class yet: Pending" },
+        ],
+        result: { key: "cls", label: "The claim gets", kind: "actual", value: (d, row, said) => (row.key === "blank" ? "no class: static PVs only" : row.key === "none" ? said : `class ${said}`),
+          why: (d, row) => ({ named: "the claim names it", blank: "an empty string switches dynamic provisioning off", deflt: "no name was written, so the default class is filled in", none: "no name and no default: it waits" })[row.key] },
+        check: (d) => (d.name && !d.known.split(" ").includes(d.name) ? { rows: ["named"], text: `class ${d.name}: not found → Pending`, why: `no StorageClass is called ${d.name}; the name is not checked when the claim is created` } : null),
+        note: "Checked from top to bottom when the claim is created. The first row that says something wins." },
+      steps: [
+        { stage: "named", title: "A name?", html: `The claim's <code>storageClassName</code>: <b>{named}</b>.` },
+        { stage: "blank", title: "An empty string?", html: `<b>{blank}</b>.` },
+        { stage: "deflt", title: "A default class?", html: `<b>{deflt}</b>.` },
+        { stage: "none", title: "Result", html: `The claim gets: <b>{cls}</b> ({cls.why}).` },
+      ],
+      whatIf: [
+        { label: "no storageClassName line", set: { name: "" }, step: 3, html: `Nothing named, so the default is filled in: <b>{cls}</b> (before: {cls.before}). Fine for a test; in production you would not know which tier you got.` },
+        { label: "a typo: fats", set: { name: "fats" }, step: 3, html: `<b>{cls}</b>. The API server stores the claim without complaint; only <code>kubectl describe pvc</code> shows why nothing happens. Scene step 9.` },
+        { label: 'storageClassName: ""', set: { name: "", blank: "yes" }, step: 3, html: `The default class is <b>not</b> used: <b>{cls}</b>. The claim binds only to a PV that also has no class.` },
+        { label: "no name, and no default class", set: { name: "", def: "" }, step: 3, html: `<b>{cls}</b>. When an admin later marks a default class, the waiting claim is given it (since Kubernetes 1.28).` },
+        { label: "two default classes", set: { name: "", def: "the newest default" }, step: 3, html: `Kubernetes allows it (for migrations) and uses <b>the most recently created</b> one. Confusing: keep one default.` },
+      ],
+      whatIfReset: "Back to the book's claim: storageClassName: fast",
+      whatIfHint: "Pick a claim. Watch which row answers.",
+      why: [
+        `<b>Why a default at all?</b> So a chart or a tutorial can say "give me 10Gi" and work on any cluster.`,
+        `<b>Why is the name not checked at creation?</b> The class may be created a minute later, by another team or another file in the same apply. The claim simply waits.`,
+        `<b>Why can't I fix the name with an edit?</b> The claim's spec is the contract the volume was (or will be) made for; only its size may change afterwards.`,
+      ],
+      again: [
+        { href: "#provision-2", label: "Scene, step 2", note: "the PV controller reads the class." },
+        { href: "#provision-9", label: "Scene, step 9", note: "a name that matches nothing." },
+        { href: "#break-it", label: "Break-its B and C", note: "no default class, and the empty string." },
+      ],
+    });
+  }
+
+  /* ── 7. Access modes: a "👁 See it" explainer (figure kind "html") ──
+     One volume, three Pods: A and B on node 1, C on node 2. The mode decides who may mount. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const RULES = {
+      RWO: { name: "ReadWriteOnce", a: [true, "read-write"], b: [true, "read-write: same node as A"], c: [false, "waits: Multi-Attach error, the volume is in use on node 1"], sum: "one node" },
+      RWOP: { name: "ReadWriteOncePod", a: [true, "read-write"], b: [false, "Pending: the claim is already used by Pod A"], c: [false, "Pending: the claim is already used by Pod A"], sum: "one Pod" },
+      ROX: { name: "ReadOnlyMany", a: [true, "read-only"], b: [true, "read-only"], c: [true, "read-only"], sum: "many nodes, nobody writes" },
+      RWX: { name: "ReadWriteMany", a: [true, "read-write"], b: [true, "read-write"], c: [true, "read-write"], sum: "many nodes" },
+    };
+    const model = (S) => {
+      const rule = RULES[S.mode], unsupported = S.storage === "block" && (S.mode === "RWX");
+      const pods = ["a", "b", "c"].map((k) => (unsupported ? [false, "never starts: no volume was made"] : rule[k]));
+      return { rule, unsupported, pods, ok: pods.filter((p) => p[0]).length };
+    };
+    K8sLab.explain($("mode-rule"), {
+      says: `An access mode says how many <b>nodes</b> (or, for RWOP, how many <b>Pods</b>) may mount one volume at the same time, and whether they may write.`,
+      readAloud: [
+        [{ say: "Read write once", key: "rwo" }, "means read-write by one node.", { say: "Read write once pod", key: "rwop" }, "means read-write by one Pod."],
+        [{ say: "Read only many", key: "rox" }, "means read-only by many nodes.", { say: "Read write many", key: "rwx" }, "means read-write by many nodes."],
+      ],
+      symbolsTitle: "The four modes",
+      symbols: [
+        { symbol: P("spec", "RWO"), name: "ReadWriteOnce", key: "rwo", means: "Mounted read-write by a single node. Several Pods on that node may use it.", example: "a cloud disk" },
+        { symbol: P("spec", "RWOP"), name: "ReadWriteOncePod", key: "rwop", means: "Mounted read-write by a single Pod in the whole cluster. CSI volumes; stable since 1.29.", example: "a database that must never have two writers" },
+        { symbol: P("spec", "ROX"), name: "ReadOnlyMany", key: "rox", means: "Mounted read-only by many nodes.", example: "shared reference data" },
+        { symbol: P("spec", "RWX"), name: "ReadWriteMany", key: "rwx", means: "Mounted read-write by many nodes. Needs storage that can do it.", example: "an NFS share (Filestore, EFS)" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "Once" and "Many" count <b>nodes</b>, not Pods. Only <code>ReadWriteOncePod</code> counts Pods.`,
+      parts: [
+        { key: "rwo", fig: "mode a b c", means: "The usual mode of block storage.", depends: "the disk attaches to one machine" },
+        { key: "rwop", fig: "mode a b c", means: "The strict one: a second Pod is refused by the scheduler.", depends: "a CSI driver" },
+        { key: "rox", fig: "mode a b c", means: "Everyone reads, nobody writes.", depends: "the storage and the driver" },
+        { key: "rwx", fig: "mode a b c", means: "Everyone reads and writes.", depends: "file or object storage" },
+      ],
+      figureTitle: "Three Pods, one claim",
+      figure: { kind: "html", label: "One volume and three Pods that name the same claim: Pod A and Pod B on node 1, Pod C on node 2. Who may mount it under each access mode",
+        data: () => ({ mode: "RWO", storage: "block" }), stages: ["mode", "a", "b", "c", "verdict"],
+        render: (S, shown, h) => {
+          const M = model(S), st = (k, ok) => (shown < k ? "off" : ok ? "win" : "bad");
+          return h.cmd(`accessModes: [${M.rule.name}]   # ${S.storage === "block" ? "block storage: a cloud disk" : "file storage: an NFS share"}`)
+            + h.row({ fig: "mode", at: 1, n: 1, label: `${S.mode}`, kind: "spec", state: shown < 1 ? "off" : M.unsupported ? "bad" : "win", value: M.unsupported ? "this storage cannot do it: the claim stays Pending" : `${M.rule.name}: ${M.rule.sum}` })
+            + h.row({ fig: "a", at: 2, n: 2, label: "Pod A · node 1", kind: "workload", state: st(2, M.pods[0][0]), value: h.esc(M.pods[0][1]) })
+            + h.row({ fig: "b", at: 3, n: 3, label: "Pod B · node 1", kind: "workload", state: st(3, M.pods[1][0]), value: h.esc(M.pods[1][1]) })
+            + h.row({ fig: "c", at: 4, n: 4, label: "Pod C · node 2", kind: "workload", state: st(4, M.pods[2][0]), value: h.esc(M.pods[2][1]) })
+            + (shown >= 5 ? h.out({ fig: "verdict", at: 5, tone: M.ok === 3 ? "" : M.ok === 0 ? "bad" : "plain", html: `<b>${M.ok} of 3</b> Pods use the volume`, note: M.unsupported ? "A block device attaches to one machine. Ask for RWO, or use a file-storage class." : `${M.rule.name} = ${M.rule.sum}.` }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { name: M.rule.name, sum: M.rule.sum, using: M.ok, "using.before": B.ok, b: M.pods[1][1], c: M.pods[2][1] }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "Pods using the volume", kind: "actual", value: M.ok, before: B ? B.ok : undefined }]; } },
+      steps: [
+        { stage: "mode", title: "The mode", html: `The claim asks for <b>{name}</b>: {sum}.` },
+        { stage: "a", title: "Pod A", html: `The first Pod, on node 1. The volume is attached to node 1 and mounted.` },
+        { stage: "b", title: "Pod B, same node", html: `A second Pod on the <b>same</b> node: {b}.` },
+        { stage: "c", title: "Pod C, other node", html: `A Pod on <b>another</b> node: {c}.` },
+        { stage: "verdict", title: "Result", html: `<b>{using}</b> of 3 Pods use the volume.` },
+      ],
+      whatIf: [
+        { label: "ReadWriteOncePod", set: { mode: "RWOP" }, step: 4, html: `Only Pod A. Pod B is refused although it sits on the same node: <b>{using}</b> Pod uses the volume (before: {using.before}). This is the mode for "never two writers".` },
+        { label: "ReadOnlyMany", set: { mode: "ROX", storage: "file" }, step: 4, html: `All three mount it, on both nodes, and nobody can write. <b>{using}</b> of 3.` },
+        { label: "ReadWriteMany on file storage", set: { mode: "RWX", storage: "file" }, step: 4, html: `All three read and write: <b>{using}</b> of 3. The storage (an NFS-style share) handles many clients; your app must still cope with concurrent writers.` },
+        { label: "ReadWriteMany on a cloud disk", set: { mode: "RWX", storage: "block" }, step: 4, html: `The driver cannot provision it: the claim stays Pending and <b>{using}</b> Pods start. "File and object storage usually support this mode, whereas block storage usually doesn't."` },
+      ],
+      whatIfReset: "Back to ReadWriteOnce on a cloud disk",
+      whatIfHint: "Pick a mode. A red row is a Pod that cannot use the volume.",
+      why: [
+        `<b>Why per node and not per Pod?</b> The oldest limit is physical: a block device attaches to one machine. Once it is there, the kernel can bind-mount it into any number of Pods on that machine.`,
+        `<b>Why add RWOP?</b> Because "one node" is not "one writer". Two Pods on one node could both open a database's files. RWOP lets the scheduler refuse the second Pod.`,
+        `<b>Why does the storage decide?</b> Kubernetes passes the wish on. Only the storage system can really let two machines write safely.`,
+      ],
+      again: [
+        { href: "#provision-7", label: "Scene, step 7", note: "attach: where \"one node\" comes from." },
+        { href: "04-02-storage-hands-on.html#break-it", label: "04-02: break-it A", note: "a Pod on the wrong node for its volume." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

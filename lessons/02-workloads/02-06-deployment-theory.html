@@ -1,0 +1,934 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-06 · Deployments and ReplicaSets: how they work</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A Deployment and a ReplicaSet OBJECT are desired state (orange); the two controllers that act on them are purple. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 168px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .nest { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); align-items: start; }
+    .nest pre.code { margin: 0; }
+    .nest pre.code .zd { color: var(--spec); } .nest pre.code .zr { color: var(--controller); } .nest pre.code .zp { color: var(--workload); } .nest pre.code .zc { color: var(--actual); }
+    .nest .lvl-d { --c: var(--spec); } .nest .lvl-r { --c: var(--controller); } .nest .lvl-p { --c: var(--workload); } .nest .lvl-c { --c: var(--actual); }
+    /* rows of small squares: one square = one Pod */
+    .pods-strip { display: grid; gap: 6px; margin: 10px 0; font-size: 13.5px; }
+    .pods-strip .ps-row { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 10px; align-items: center; }
+    .pods-strip .ps-row > span:first-child { font: 12px var(--mono); color: var(--text-dim); }
+    .sq { display: inline-block; width: 18px; height: 18px; border-radius: 4px; margin: 1px 3px 1px 0; border: 1.5px solid var(--workload);
+      background: color-mix(in srgb, var(--workload) 35%, transparent); vertical-align: middle; }
+    .sq.new { border-color: var(--actual); background: color-mix(in srgb, var(--actual) 40%, transparent); }
+    .sq.gone { border-style: dashed; border-color: var(--line); background: none; }
+    /* the label-selector figure of the explainer: plain HTML, wraps on a phone */
+    .hfig { display: grid; gap: 8px; padding: 10px; font-size: 13px; }
+    .hfig .sel { border: 1.5px solid var(--spec); border-radius: 8px; padding: 7px 10px; background: color-mix(in srgb, var(--spec) 9%, var(--bg-raised)); }
+    .hfig .sel b { font: 600 11px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--spec); display: block; margin-bottom: 3px; }
+    .hfig .req { display: inline-block; font: 12.5px var(--mono); border: 1px solid var(--spec); border-radius: 6px; padding: 1px 6px; margin: 2px 4px 2px 0; transition: opacity .25s; }
+    .hfig .req.off { opacity: .28; }
+    .hfig .req small { color: var(--text-dim); }
+    .hfig .podgrid { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+    .hfig .pcard { border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--bg-raised); transition: border-color .25s, opacity .25s, background .25s; min-width: 0; }
+    .hfig .pcard b { display: block; font: 600 12px var(--mono); overflow-wrap: anywhere; }
+    .hfig .pcard .lab { display: inline-block; font: 11.5px var(--mono); color: var(--text-dim); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; margin: 2px 3px 0 0; overflow-wrap: anywhere; }
+    .hfig .pcard .lab.hit { color: var(--text); border-color: var(--actual); }
+    .hfig .pcard .lab.miss { border-color: var(--line); text-decoration: line-through; }
+    .hfig .pcard .verdict { display: block; font: 11.5px var(--mono); margin-top: 3px; color: var(--text-dim); }
+    .hfig .pcard.in { border-color: var(--actual); background: color-mix(in srgb, var(--actual) 10%, var(--bg-raised)); }
+    .hfig .pcard.in .verdict { color: var(--actual); }
+    .hfig .pcard.out { opacity: .5; }
+    .hfig .pcard.fresh { border-style: dashed; border-color: var(--controller); }
+    .hfig .pcard.fresh .verdict { color: var(--controller); }
+    .hfig .pcard.doomed { border-color: var(--fail); } .hfig .pcard.doomed .verdict { color: var(--fail); }
+    .hfig .hf-out { border-radius: 8px; padding: 7px 10px; border: 1.5px solid var(--actual); background: color-mix(in srgb, var(--actual) 10%, var(--bg-raised)); }
+    .hfig .hf-out.bad { border-color: var(--fail); background: color-mix(in srgb, var(--fail) 12%, var(--bg-raised)); }
+    .hfig .hf-out.act { border-color: var(--controller); background: color-mix(in srgb, var(--controller) 12%, var(--bg-raised)); }
+    .hfig .hf-out code { overflow-wrap: anywhere; }
+    .hfig.ex-dim [data-fig]:not(.ex-glow) { opacity: .25; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 06 · ~45 min</span>
+  <h1>Deployments and ReplicaSets: how they work</h1>
+  <p class="lede">A Pod on its own dies and stays dead. A <b>Deployment</b> wraps the Pod and adds four things: <b>self-healing</b>, <b>scaling</b>, <b>rolling updates</b> and <b>rollbacks</b>.
+    It does that with a helper you rarely touch, the <b>ReplicaSet</b>, and with one idea: a loop that counts Pods by their <b>labels</b>.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods, containers</span>
+    <span class="chip c-spec">desired state: the Deployment and ReplicaSet objects</span>
+    <span class="chip c-actual">actual state: Running, Ready</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: the Deployment and ReplicaSet controllers</span>
+    <span class="chip c-plumbing">plumbing: API server, etcd, nodes</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 6, "Kubernetes Deployments", first part ("Deployment theory"), and the Deployment paragraphs of chapter 2. The hands-on with the book's <code>deploy.yml</code> is the next lesson; the rollout in detail is the one after.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="map">1. See it: what is inside what</h2>
+  <p>Four layers. Each one wraps the next. The YAML has the same layers, in the same order.</p>
+  <div class="card nest" data-anim>
+    <div class="anatomy" style="grid-template-columns: minmax(0, 1fr); margin: 0">
+      <div class="an-box lvl-d a" style="--i:0">
+        <b>Deployment</b>
+        <p>rollouts and rollbacks. The object you write and manage</p>
+        <div class="an-box lvl-r a" style="--i:1">
+          <b>ReplicaSet</b>
+          <p>self-healing and scaling: keeps the count of Pods. Made for you</p>
+          <div class="an-row">
+            <div class="an-box lvl-p a" style="--i:2"><b>Pod</b><p>own IP, shared by its containers</p>
+              <div class="an-box lvl-c a" style="--i:3"><b>container</b><p>your app</p></div></div>
+            <div class="an-box lvl-p a" style="--i:2"><b>Pod</b><p>an identical copy</p>
+              <div class="an-box lvl-c a" style="--i:3"><b>container</b><p>your app</p></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <pre class="code"><span class="zd">apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:</span>
+<span class="zr">  replicas: 2
+  selector:
+    matchLabels:
+      app: web</span>
+<span class="zr">  template:</span>
+<span class="zp">    metadata:
+      labels:
+        app: web
+    spec:</span>
+<span class="zc">      containers:
+      - name: web
+        image: registry.k8s.io/pause:3.10</span></pre>
+    <div class="btn-row" style="grid-column: 1 / -1"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <p class="muted small">Own drawing of the idea in the book's Figure 6.3. <span class="s-spec">Orange</span>: the Deployment. <span class="s-controller">Purple</span>: what the ReplicaSet gets (how many, which Pods, the template).
+    <span class="s-workload">Blue</span>: the Pod, written as a <b>template</b> inside the Deployment. <span class="s-actual">Green</span>: its container.
+    Posting this one file creates <b>one Deployment, one ReplicaSet and two identical Pods</b>.</p>
+
+  <div class="grid">
+    <div class="card"><h4>One Deployment = one kind of Pod</h4><p>Every Deployment manages one or more <b>identical</b> Pods: same template, same image. An app with a web front end and a shopping cart needs <b>two</b> Deployments.
+      The book's Figure 6.1: a <code>web</code> Deployment with 4 Pods and a <code>cart</code> Deployment with 2, both watched by the same Deployment controller.</p></div>
+    <div class="card"><h4>Change the number, get more Pods</h4><p>The book's Figure 6.2: the YAML says <code>replicas: 4</code>. Change it to <code>6</code> and post it again: Kubernetes adds two more identical Pods and manages all six.
+      You never start a Pod yourself.</p></div>
+    <div class="card"><h4>You manage the top layer only</h4><p>All changes go through the <b>Deployment</b>. Never edit or scale the ReplicaSet, and never patch its Pods:
+      the layer above puts your change back (<a href="#heal-10">scene, step 10</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="heal-flow">2. See it: a Deployment creates, heals, scales, updates and rolls back</h2>
+  <p>One Deployment named <code>web</code>, four replicas, two worker nodes. Thirteen steps: the normal life of a Deployment, and three things that go wrong.</p>
+  <div class="card">
+    <div id="heal-scene"></div>
+    <p class="muted small"><b>The book; here:</b> the book's theory section has figures and no cluster. Here the same story runs on a small Deployment of this course, <code>web</code> (4 replicas, as in the book's Figures 6.1 and 6.2),
+      on the course's two workers. The scheduler and the kubelets do their part in every step where Pods appear; they are not drawn (they are the story of <a href="../01-big-picture/01-02-architecture.html#apply-6">lesson 01-02, steps 6 to 9</a>).</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>One loop, four features</h4><p>Self-healing, scaling, rollouts and rollbacks are the <b>same</b> thing: a controller sees "desired ≠ observed" and creates or deletes Pods until they match.
+      Why the numbers differ (a crash, a dead node, you, an autoscaler) makes no difference to the loop.</p></div>
+    <div class="card"><h4>Two controllers, two jobs</h4><p>The <b>ReplicaSet controller</b> only counts Pods and fixes the count. The <b>Deployment controller</b> only creates ReplicaSets and sets their sizes.
+      Neither starts a container.</p></div>
+    <div class="card"><h4>Old ReplicaSets are the undo history</h4><p>After an update the old ReplicaSet stays, with 0 Pods and its full Pod template. Rolling back is just "old one up, new one down" (<a href="#heal-13">step 13</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>A bare Pod has no one watching it. Its node dies: the Pod is gone, nothing replaces it. Traffic doubles: you start more Pods by hand.
+      A new version: you delete and re-create Pods one by one, at night, hoping not to drop requests.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>To make "run <b>N healthy copies</b> of this, and change the version <b>without downtime</b>" something you <b>declare once</b>.
+      You write the app, put it in a container, describe the Pod, wrap the Pod in a Deployment and post it. The Deployment controller does the rest, forever.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Deployments are the most popular way to run <b>stateless</b> apps on Kubernetes: web servers, APIs, workers. One Deployment per microservice.
+      Even Kubernetes uses one for itself: the cluster DNS (<code>coredns</code> in <code>kube-system</code>).</p></div>
+  </div>
+  <div class="callout why">
+    <strong>What does a Deployment add to a Pod?</strong>
+    <b>Pod fails</b> → it is replaced with a new one. <b>Demand rises</b> → more identical Pods. <b>You update the app</b> → the old Pods are replaced by new ones, a few at a time.
+    <b>The update was bad</b> → back to the previous version with one command. The book lists them as: self-healing, scaling, rolling updates, versioned rollbacks.
+  </div>
+
+  <h3 id="family">The controllers that wrap Pods</h3>
+  <p>You almost never create Pods directly. You create a higher-level object, and its controller creates the Pods. All of these controllers run on the control plane as background watch loops that reconcile observed state with desired state.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Object</th><th>For</th><th>Its Pods are</th><th>Taught in</th></tr>
+      <tr><td>Deployment</td><td><b>stateless</b> apps: any copy can serve any request</td><td>identical and replaceable; random names</td><td>this lesson and the next two</td></tr>
+      <tr><td>StatefulSet</td><td><b>stateful</b> apps: databases, queues</td><td>numbered (<code>db-0</code>, <code>db-1</code>), each with its own storage</td><td><a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>, <a href="../04-state-and-config/04-06-statefulsets-hands-on.html">04-06</a></td></tr>
+      <tr><td>DaemonSet</td><td><b>node agents</b>: log shippers, network plugins</td><td>exactly one per node</td><td><a href="../07-beyond-the-book/07-05-daemonsets.html">07-05</a> (beyond the book)</td></tr>
+      <tr><td>Job, CronJob</td><td>work that <b>finishes</b>: a migration, a nightly report</td><td>run to completion, not restarted forever</td><td><a href="../07-beyond-the-book/07-04-jobs-cronjobs.html">07-04</a> (not in the book)</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="parts">4. The parts, one by one</h2>
+  <div class="pair">
+    <div class="card comp c-spec" id="deployment">
+      <h4>Deployment <code>apps/v1 · short name deploy</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An object that manages a set of identical, stateless Pods: it handles rollouts and rollbacks itself and gets self-healing and scaling from a ReplicaSet.</dd>
+        <dt>Why built</dt><dd>Changing an app's version without downtime, and going back when it goes wrong, is too error-prone by hand.</dd>
+        <dt>Where</dt><dd>A namespaced object in the <code>apps/v1</code> API. You keep its YAML in version control and post it to the API server.</dd>
+        <dt>How</dt><dd>It describes: the number of replicas, the Pod (images, ports), and how to do rolling updates. The <b>Deployment controller</b> creates one ReplicaSet per version of the Pod template and moves Pods between them.</dd>
+        <dt>Not for</dt><dd>Apps that need stable names or their own disks (StatefulSet), one-per-node agents (DaemonSet), or tasks that finish (Job). And it does not decide <b>how many</b> replicas you need: you do, or an autoscaler does.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-spec" id="replicaset">
+      <h4>ReplicaSet <code>apps/v1 · short name rs</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An object that says "keep N Pods that match this label selector, made from this template". It is what really provides <b>self-healing</b> and <b>scaling</b>.</dd>
+        <dt>Why built</dt><dd>So the hard part (keeping a count true) is one simple, reusable loop. Deployments reuse it instead of counting Pods themselves.</dd>
+        <dt>Where</dt><dd>Created and owned by a Deployment: one per version of the Pod template. Named <code>&lt;deployment&gt;-&lt;hash&gt;</code>.</dd>
+        <dt>How</dt><dd>The <b>ReplicaSet controller</b> counts the Pods that match the selector. Too few: it creates Pods from the template. Too many: it deletes some.</dd>
+        <dt>Not for</dt><dd>You. Do not create, edit or scale ReplicaSets yourself: configure them through the Deployment. A ReplicaSet knows nothing about versions or updates.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller" id="pattern">
+      <h4>The pattern: a resource + a controller</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>Kubernetes is built from pairs. A <b>resource</b> defines an object: its fields and what it can do. A <b>controller</b> manages objects of that kind.</dd>
+        <dt>Why built</dt><dd>So every feature works the same way: you store what you want, a loop makes it true. New features are new pairs.</dd>
+        <dt>Where</dt><dd>The Deployment resource lives in the <code>apps/v1</code> API. The Deployment controller runs on the control plane, inside <code>kube-controller-manager</code>, next to the ReplicaSet controller.</dd>
+        <dt>How</dt><dd>The controller <b>watches</b> its objects through the API server and <b>reconciles</b>: it compares observed state with desired state and acts on the difference.</dd>
+        <dt>Not for</dt><dd>Orders. Nobody tells a controller "start a Pod now". It reacts to what is stored.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="labels">
+      <h4>Labels and label selectors</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A <b>label</b> is a <code>key: value</code> tag in an object's metadata, used to group objects. A <b>label selector</b> is a query: "the objects whose labels look like this".</dd>
+        <dt>Why built</dt><dd>Pods come and go and get random names. A controller cannot keep a list of names. It keeps a <b>query</b> and runs it again and again.</dd>
+        <dt>Where</dt><dd>ReplicaSets and Deployments (which Pods are mine), Services (which Pods get traffic), <code>kubectl get -l</code>, NetworkPolicies, and more.</dd>
+        <dt>How</dt><dd>A Pod is selected when it has every label the selector asks for. Extra labels on the Pod do not matter. Only objects in the <b>same Namespace</b> are looked at.</dd>
+        <dt>Not for</dt><dd>Notes for humans or tools (that is an <b>annotation</b>: free text, not selectable). And not unique: many objects share a label. An object's identity is its name.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <h3 id="selectors">Label selectors: what selects what</h3>
+  <div class="formula wrap rule" id="selector-rule">
+    <span class="eq">a Pod is <span class="s-actual" data-sym="sel">selected</span> when it has <b>every</b> label in <span class="s-spec" data-sym="ml">matchLabels</span>
+      <b>and</b> passes <b>every</b> rule in <span class="s-spec" data-sym="me">matchExpressions</span></span>
+    <span class="eq"><span class="s-controller" data-sym="act">the ReplicaSet's action</span> = <span class="s-spec" data-sym="want">replicas</span> − <span class="s-actual" data-sym="sel">selected Pods</span>
+      &nbsp;(above 0: create that many · below 0: delete that many)</span>
+  </div>
+  <div class="pair">
+    <div>
+      <p class="code-label">a selector, both forms (Deployment, ReplicaSet)</p>
+      <pre class="code"><span class="k">selector</span>:
+  <span class="k">matchLabels</span>:            <span class="cm"># each line: the Pod must have exactly this label</span>
+    <span class="k">app</span>: web
+  <span class="k">matchExpressions</span>:       <span class="cm"># each item: a rule with an operator</span>
+  - <span class="k">key</span>: tier
+    <span class="k">operator</span>: In
+    <span class="k">values</span>: [frontend, backend]
+  - <span class="k">key</span>: track
+    <span class="k">operator</span>: DoesNotExist</pre>
+    </div>
+    <div class="table-scroll">
+      <table class="fields" style="min-width: 0">
+        <tr><th>operator</th><th>The Pod is selected when</th></tr>
+        <tr><td>In</td><td>it has the key, and its value is one of <code>values</code></td></tr>
+        <tr><td>NotIn</td><td>its value is none of <code>values</code> (a Pod without the key also passes)</td></tr>
+        <tr><td>Exists</td><td>it has the key, any value. No <code>values</code></td></tr>
+        <tr><td>DoesNotExist</td><td>it does not have the key. No <code>values</code></td></tr>
+      </table>
+      <p class="muted small"><code>matchLabels: {app: web}</code> is short for <code>{key: app, operator: In, values: [web]}</code>. All lines of both blocks are joined with <b>AND</b>; there is no OR between keys.
+        A <b>Service</b>'s <code>spec.selector</code> is the simple form only: a plain map of labels.</p>
+    </div>
+  </div>
+
+  <h3 id="reconcile">The ReplicaSet controller: one loop</h3>
+  <div class="grid">
+    <div class="card"><h4>Too few</h4><p>Desired state is 10 replicas, 8 are present. The controller creates 2. It does not matter why 2 are missing: a failure, or an autoscaler that just raised the number. Same loop.</p></div>
+    <div class="card"><h4>Too many</h4><p>Desired is 10, 12 match the selector. It deletes 2. That is scaling down. It is also what happens to a Pod you start by hand with <b>all</b> the selector's labels, the hash included: it is adopted, then it is one too many.</p></div>
+    <div class="card"><h4>No help needed</h4><p>The loop runs in the background on the control plane, all the time. Self-healing, scaling, rollouts and rollbacks all use this same reconciliation.</p></div>
+  </div>
+  <p class="muted small">Kubernetes can also change the numbers for you. The Horizontal Pod Autoscaler changes a Deployment's replica count; the Cluster Autoscaler adds nodes; the Vertical Pod Autoscaler changes CPU and memory.
+    They are lesson <a href="../07-beyond-the-book/07-03-autoscaling.html">07-03</a>. To the ReplicaSet controller, an autoscaler is just one more reason the desired number changed.</p>
+
+  <h3 id="rolling-idea">Rolling updates: the idea</h3>
+  <p>You run five replicas of version 1. To get to version 2 with <b>no downtime</b>, Kubernetes creates new Pods and terminates old Pods a few at a time, and repeats. Drawn here: one at a time (<code>maxSurge: 1</code>, <code>maxUnavailable: 0</code>).</p>
+  <div class="card" data-anim>
+    <div class="pods-strip">
+      <div class="ps-row a" style="--i:0"><span>start</span><span><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq"></i></span></div>
+      <div class="ps-row a" style="--i:1"><span>round 1</span><span><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq gone"></i><i class="sq new"></i></span></div>
+      <div class="ps-row a" style="--i:2"><span>round 2</span><span><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq new"></i><i class="sq new"></i></span></div>
+      <div class="ps-row a" style="--i:3"><span>round 3</span><span><i class="sq"></i><i class="sq"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i></span></div>
+      <div class="ps-row a" style="--i:4"><span>round 4</span><span><i class="sq"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i></span></div>
+      <div class="ps-row a" style="--i:5"><span>done</span><span><i class="sq gone"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq gone"></i><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i></span></div>
+    </div>
+    <p class="muted small"><i class="sq"></i> a Pod of version 1 (the old ReplicaSet) · <i class="sq new"></i> a Pod of version 2 (the new ReplicaSet) · <i class="sq gone"></i> terminated. Five Pods serve at every moment with these settings. With the defaults (25 % / 25 %) five replicas move faster: up to 2 extra Pods, and at least 4 serving. The math: <a href="02-08-rolling-updates.html">lesson 02-08</a>.</p>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>What happens behind it</h4><p>You edit the <b>same</b> Deployment YAML (a new image, say, to fix a vulnerability) and post it again. Desired state now says "5 Pods of the new version"; observed is "5 of the old".
+      To reconcile, the Deployment controller creates a <b>new ReplicaSet</b> for the new template and raises its count step by step while it lowers the old one's.</p></div>
+    <div class="card"><h4>Two rules for your app</h4><p>During a rollout, old and new Pods serve <b>at the same time</b>. That only works when services are <b>loosely coupled through APIs</b>,
+      and when each release is <b>backward and forward compatible</b>: old clients can talk to the new version and new clients to the old one.</p></div>
+    <div class="card"><h4>The car analogy</h4><p>A car's "API" is the steering wheel and the pedals. Keep those the same and you can re-map the engine, change the exhaust and fit bigger brakes:
+      the driver needs no new skills. Keep your service's API stable and you can replace what is behind it at any time.</p></div>
+  </div>
+
+  <h3 id="rollback-idea">Rollbacks: the same move, backwards</h3>
+  <div class="nest" data-anim>
+    <div class="an-box lvl-d a" style="--i:0"><b>After one update</b>
+      <div class="an-row">
+        <div class="an-box lvl-r"><b>ReplicaSet (version 1)</b><p>0 Pods. Its Pod template is kept</p></div>
+        <div class="an-box lvl-r"><b>ReplicaSet (version 2)</b><p><i class="sq new"></i><i class="sq new"></i><i class="sq new"></i> 3 Pods</p></div>
+      </div>
+    </div>
+    <div class="an-box lvl-d a" style="--i:1"><b>After a rollback</b>
+      <div class="an-row">
+        <div class="an-box lvl-r"><b>ReplicaSet (version 1)</b><p><i class="sq"></i><i class="sq"></i><i class="sq"></i> 3 Pods</p></div>
+        <div class="an-box lvl-r"><b>ReplicaSet (version 2)</b><p>0 Pods. Kept as well</p></div>
+      </div>
+    </div>
+  </div>
+  <p class="muted small">Own drawing of the book's Figures 6.4 and 6.5. A wound-down ReplicaSet manages no Pods, but its configuration still exists. A rollback is the opposite of a rollout: the old ReplicaSet winds up while the current one winds down.</p>
+  <div class="callout">
+    <strong>Fine-grained control</strong>
+    A Deployment lets you tune a rollout: insert <b>delays</b>, set the <b>pace</b> (how many Pods at a time), and <b>probe the health</b> of each new replica before going on.
+    The fields (<code>strategy</code>, <code>maxSurge</code>, <code>maxUnavailable</code>, <code>minReadySeconds</code>) are taught with their math in <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>; health probes are lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html">07-01</a>; which node a Pod lands on (affinity, taints, spread) is lesson <a href="../07-beyond-the-book/07-06-scheduling.html">07-06</a>.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>Why two layers and not one?</h4><p>Because an update needs <b>two counts at once</b>: "3 old, 2 new". One ReplicaSet per version gives exactly that, and each stays a trivial loop. The Deployment only moves the numbers.</p></div>
+    <div class="card"><h4>Where does the Pod's name come from?</h4><p><code>web-6b7f9c5d48-x8f9z</code> = Deployment name + a hash of the Pod template (that is the ReplicaSet's name) + 5 random characters. A replacement Pod gets a new name and a new IP.</p></div>
+    <div class="card"><h4>How does a Pod know its owner?</h4><p>Through <code>metadata.ownerReferences</code>: the Pod points at its ReplicaSet, the ReplicaSet at its Deployment. Delete the Deployment and the garbage collector deletes everything it owns.</p></div>
+    <div class="card"><h4>Why keep the YAML in version control?</h4><p>The file <b>is</b> the desired state. Every update is an edit of the same file. In Git you get history, review and an undo for free; tools that apply it for you (GitOps) are lesson <a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a Deployment is NOT for</strong>
+    Not for stateful apps: its Pods are interchangeable and share nothing. Not a load balancer: it does not send traffic (a Service does). Not an autoscaler: it keeps the number you give it.
+    Not a release pipeline: it will roll out a broken image as calmly as a good one, and it never rolls back by itself. And its ReplicaSets and Pods are not yours to edit.
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hands-on">6. Hands-on: watch the two controllers work</h2>
+  <div class="book-vs"><b>The book; here</b> The book's theory section has no commands; its first Deployment (<code>deploy.yml</code>, 10 replicas) is the next lesson.
+    Here you watch the theory on a small Deployment of this course, <code>web</code>, shaped like the book's Figure 6.1. Its Pods run <code>registry.k8s.io/pause:3.10</code>:
+    a tiny image that only sleeps and is already on every kind node, so nothing is downloaded. This lesson is about the controllers, not the app.</div>
+
+  <p class="code-label">web.yml (this course's file)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web
+  <span class="k">labels</span>:
+    <span class="k">app</span>: web
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 4
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: web
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: web
+        <span class="k">tier</span>: frontend
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: web
+        <span class="k">image</span>: registry.k8s.io/pause:3.10</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>apiVersion: apps/v1</td><td>the API group and version that define Deployments and ReplicaSets</td><td>none</td><td>Rejected. (<code>v1</code> alone is the core group: it has no Deployment.)</td></tr>
+      <tr><td>metadata.labels</td><td>labels on the <b>Deployment object itself</b>, for your own queries (<code>kubectl get deploy -l app=web</code>)</td><td>none</td><td>Nothing. They are not the Pods' labels and the selector ignores them.</td></tr>
+      <tr><td>spec.replicas</td><td>how many Pods. Copied into the ReplicaSet</td><td>1</td><td>You get one Pod.</td></tr>
+      <tr><td>spec.selector.matchLabels</td><td>which Pods belong to this Deployment. Copied into the ReplicaSet, which adds one more label to it (<code>pod-template-hash</code>)</td><td>none (required)</td><td>Rejected. It cannot be changed after creation.</td></tr>
+      <tr><td>spec.template</td><td>the Pod to stamp out. Everything under it is a normal Pod: metadata and spec, without a name</td><td>none (required)</td><td>Rejected.</td></tr>
+      <tr><td>template.metadata.labels</td><td>the labels every Pod gets. They must contain everything the selector asks for; more is fine (<code>tier: frontend</code>)</td><td>none</td><td>Rejected when the selector does not match them (<a href="#break-it">break-it C</a>).</td></tr>
+      <tr><td>containers[].image</td><td>the image each Pod runs. Changing it (or anything else under <code>template</code>) starts a rollout</td><td>none</td><td>Rejected.</td></tr>
+    </table>
+  </div>
+
+  <h3>Create it and read the chain</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f web.yml
+<span class="out">deployment.apps/web created</span>
+<span class="pr">$ </span>kubectl create deployment cart --image=registry.k8s.io/pause:3.10 --replicas=2     <span class="cm"># a second microservice, the quick way</span>
+<span class="out">deployment.apps/cart created</span>
+<span class="pr">$ </span>kubectl get deployments,replicasets,pods --show-labels
+<span class="out">NAME                   READY   UP-TO-DATE   AVAILABLE   AGE   LABELS
+deployment.apps/cart   2/2     2            2           20s   app=cart
+deployment.apps/web    4/4     4            4           40s   app=web
+
+NAME                              DESIRED   CURRENT   READY   AGE   LABELS
+replicaset.apps/cart-5c9d7b6f8d   2         2         2       20s   app=cart,pod-template-hash=5c9d7b6f8d
+replicaset.apps/web-6b7f9c5d48    4         4         4       40s   app=web,pod-template-hash=6b7f9c5d48,tier=frontend
+
+NAME                        READY   STATUS    RESTARTS   AGE   LABELS
+pod/cart-5c9d7b6f8d-7hk2m   1/1     Running   0          20s   app=cart,pod-template-hash=5c9d7b6f8d
+pod/cart-5c9d7b6f8d-b6tqn   1/1     Running   0          20s   app=cart,pod-template-hash=5c9d7b6f8d
+pod/web-6b7f9c5d48-4x9wz    1/1     Running   0          40s   app=web,pod-template-hash=6b7f9c5d48,tier=frontend
+pod/web-6b7f9c5d48-c8v5d    1/1     Running   0          40s   app=web,pod-template-hash=6b7f9c5d48,tier=frontend
+pod/web-6b7f9c5d48-dp2rj    1/1     Running   0          40s   app=web,pod-template-hash=6b7f9c5d48,tier=frontend
+pod/web-6b7f9c5d48-f9s4g    1/1     Running   0          40s   app=web,pod-template-hash=6b7f9c5d48,tier=frontend</span></pre>
+  <p class="muted small">Example output. Your hashes and name endings differ. Two Deployments, two ReplicaSets, six Pods: the book's Figure 6.1.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>create deployment … --image --replicas</td><td>the imperative way: kubectl writes the YAML for you, with the label and selector <code>app=&lt;name&gt;</code></td><td>1 replica</td><td>Fine for a quick test. No file means nothing in version control.</td></tr>
+      <tr><td>get deployments,replicasets,pods</td><td>several kinds in one command, comma-separated. Short: <code>deploy,rs,po</code></td><td></td><td></td></tr>
+      <tr><td>--show-labels</td><td>adds a LABELS column</td><td>off</td><td>The quickest way to see why a selector does or does not match.</td></tr>
+      <tr><td>pod-template-hash</td><td>a label the Deployment controller adds to the ReplicaSet, its selector and its Pods: a hash of the Pod template</td><td>always added</td><td>It ties each Pod to one version. Do not change it.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=web                    <span class="cm"># equality: label app is web</span>
+<span class="pr">$ </span>kubectl get pods -l 'app in (web,cart)'         <span class="cm"># set-based: web or cart</span>
+<span class="pr">$ </span>kubectl get pods -l app=web,tier=frontend       <span class="cm"># a comma means AND</span>
+<span class="pr">$ </span>kubectl get pods -l '!tier'                     <span class="cm"># Pods that have no label "tier" (the cart Pods)</span>
+<span class="pr">$ </span>kubectl get rs web-6b7f9c5d48 -o jsonpath='{.spec.selector.matchLabels}{"\n"}'
+<span class="out">{"app":"web","pod-template-hash":"6b7f9c5d48"}</span>
+<span class="pr">$ </span>kubectl get pod web-6b7f9c5d48-4x9wz -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}{"\n"}'
+<span class="out">ReplicaSet/web-6b7f9c5d48</span>
+<span class="pr">$ </span>kubectl get rs web-6b7f9c5d48 -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}{"\n"}'
+<span class="out">Deployment/web</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>-l, --selector</td><td>a label selector on the command line: only objects that match are listed</td><td>everything</td><td>You filter by eye.</td></tr>
+      <tr><td>= · != · in · notin · key · !key</td><td>the operators. <code>key</code> alone = the label exists; <code>!key</code> = it does not</td><td></td><td>Quote the selector when it has spaces, brackets or <code>!</code>.</td></tr>
+      <tr><td>.spec.selector.matchLabels</td><td>the ReplicaSet's own selector: the Deployment's, plus the hash</td><td></td><td></td></tr>
+      <tr><td>.metadata.ownerReferences</td><td>who owns this object. The chain Pod → ReplicaSet → Deployment</td><td>none on a bare Pod</td><td>A Pod without it is managed by nobody.</td></tr>
+    </table>
+  </div>
+
+  <h3>Self-healing and scaling</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=web --watch             <span class="cm"># terminal 1: leave it running (Ctrl+C to stop)</span>
+<span class="pr">$ </span>kubectl delete pod web-6b7f9c5d48-4x9wz         <span class="cm"># terminal 2: "a Pod fails"</span>
+<span class="out">pod "web-6b7f9c5d48-4x9wz" deleted</span>
+<span class="cm"># terminal 1 shows, within a second:</span>
+<span class="out">web-6b7f9c5d48-4x9wz   1/1   Terminating         0   3m
+web-6b7f9c5d48-gk7xl   0/1   Pending             0   0s
+web-6b7f9c5d48-gk7xl   0/1   ContainerCreating   0   0s
+web-6b7f9c5d48-gk7xl   1/1   Running             0   1s</span></pre>
+  <p>A new Pod, with a new name. Now scale, the declarative way: change <code>replicas: 4</code> to <code>replicas: 6</code> in <code>web.yml</code> and post the file again.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f web.yml
+<span class="out">deployment.apps/web configured</span>
+<span class="pr">$ </span>kubectl get rs -l app=web
+<span class="out">NAME             DESIRED   CURRENT   READY   AGE
+web-6b7f9c5d48   6         6         6       5m</span></pre>
+  <p class="muted small">Example output. The <b>same</b> ReplicaSet, now 6: the Pod template did not change, so there is no new hash and no rollout. Only a change under <code>spec.template</code> makes a new ReplicaSet.</p>
+
+  <h3>Where the controllers live</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl api-resources --api-group=apps
+<span class="out">NAME                  SHORTNAMES   APIVERSION   NAMESPACED   KIND
+controllerrevisions                apps/v1      true         ControllerRevision
+daemonsets            ds           apps/v1      true         DaemonSet
+deployments           deploy       apps/v1      true         Deployment
+replicasets           rs           apps/v1      true         ReplicaSet
+statefulsets          sts          apps/v1      true         StatefulSet</span>
+<span class="pr">$ </span>kubectl get pods -n kube-system -l component=kube-controller-manager
+<span class="out">NAME                                            READY   STATUS    RESTARTS   AGE
+kube-controller-manager-k8s-lab-control-plane   1/1     Running   0          2d</span></pre>
+  <p class="muted small">Example output. The <b>resources</b> are in the <code>apps/v1</code> API. The <b>controllers</b> (Deployment, ReplicaSet and dozens more) are loops inside that one Pod on the control plane.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A label that no longer matches</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl label pod web-6b7f9c5d48-c8v5d app=debug --overwrite
+<span class="out">pod/web-6b7f9c5d48-c8v5d labeled</span>
+<span class="pr">$ </span>kubectl get pods -L app                          <span class="cm"># -L adds a column for one label</span>
+<span class="out">NAME                   READY   STATUS    RESTARTS   AGE   APP
+web-6b7f9c5d48-c8v5d   1/1     Running   0          9m    debug
+web-6b7f9c5d48-n4w6b   1/1     Running   0          2s    web
+…</span></pre>
+    The Pod did not die. It just stopped matching the selector, so the ReplicaSet counted one too few and made a new one. The relabeled Pod runs on, owned by nobody: an <b>orphan</b>.
+    This is also a real debugging trick: take a sick Pod out of rotation without killing it. <b>Fix:</b> <code>kubectl delete pod web-6b7f9c5d48-c8v5d</code> when you are done with it (nothing will do it for you).
+  </div>
+  <div class="tryit">
+    <strong>B. Managing the ReplicaSet directly</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl scale rs web-6b7f9c5d48 --replicas=2
+<span class="out">replicaset.apps/web-6b7f9c5d48 scaled</span>
+<span class="pr">$ </span>kubectl get rs web-6b7f9c5d48
+<span class="out">NAME             DESIRED   CURRENT   READY   AGE
+web-6b7f9c5d48   6         6         6       12m</span></pre>
+    "scaled", and a moment later it is 6 again: the Deployment controller owns that number and put it back. Some Pods may have been deleted and re-created in between: an outage for nothing.
+    <b>Fix:</b> change the Deployment: edit <code>replicas</code> in <code>web.yml</code> and apply.
+  </div>
+  <div class="tryit">
+    <strong>C. The selector does not match the template's labels</strong>
+    <p>In a copy of the file, change the template's label to <code>app: wbe</code> (a typo), give the Deployment a new name, and apply.</p>
+    <pre class="code"><span class="out">The Deployment "web2" is invalid: spec.template.metadata.labels: Invalid value: map[string]string{"app":"wbe", "tier":"frontend"}: `selector` does not match template `labels`</span></pre>
+    The API server refuses: a Deployment whose own Pods would not match its selector would create Pods forever and never count one. Nothing was stored. <b>Fix:</b> make the two agree.
+  </div>
+  <div class="tryit">
+    <strong>D. Changing the selector later</strong>
+    <p>In <code>web.yml</code>, change <b>both</b> the selector and the template label to <code>app: shop</code>, and apply to the existing Deployment.</p>
+    <pre class="code"><span class="out">The Deployment "web" is invalid: spec.selector: Invalid value: v1.LabelSelector{MatchLabels:map[string]string{"app":"shop"}, MatchExpressions:[]v1.LabelSelectorRequirement(nil)}: field is immutable</span></pre>
+    <code>spec.selector</code> cannot be changed after creation: the existing Pods would be orphaned at once. <b>Fix:</b> put <code>app: web</code> back. To really change it: delete the Deployment and create it again.
+    <span class="muted small">Example output for C and D.</span>
+  </div>
+  <p>Clean up: <code>kubectl delete deployment web cart</code>. Both Deployments, both ReplicaSets and every Pod they own are deleted with them.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: what wraps what, who watches whom, and what the loops do when something changes. Each number is a step of <a href="#heal-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>You deploy Pods through higher-level controllers: <b>Deployments</b> (stateless), StatefulSets, DaemonSets. They run on the control plane as watch loops.</li>
+      <li>A <b>Deployment</b> adds self-healing, scaling, rolling updates and versioned rollbacks. One Deployment per microservice; all its Pods are identical.</li>
+      <li>Every part of Kubernetes is a <b>resource</b> (here: Deployment, in <code>apps/v1</code>) plus a <b>controller</b> that reconciles observed state with desired state.</li>
+      <li>Containers ⊂ Pods ⊂ <b>ReplicaSet</b> ⊂ Deployment. The ReplicaSet does the self-healing and scaling; the Deployment adds rollouts and rollbacks. Manage only the Deployment.</li>
+      <li>The ReplicaSet controller counts Pods by <b>label selector</b>: too few → create, too many → delete. 10 wanted, 8 there → 2 new, whatever the reason.</li>
+      <li>An update = edit the same YAML, post it again → a <b>new ReplicaSet</b> scales up while the old one scales down. Apps must be loosely coupled and backward/forward compatible.</li>
+      <li>Old ReplicaSets keep their configuration. A <b>rollback</b> winds the old one up and the current one down.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-06_deployment_theory/</code></strong>
+    You fill the gaps in <code>web.yml</code>, create <code>web</code> (4 Pods) and <code>cart</code> (2 Pods), follow the owner chain from a Pod up to its Deployment, kill a Pod and watch the replacement,
+    scale by editing the file, then relabel a Pod and scale a ReplicaSet behind the Deployment's back. <code>check.py</code> reads the Deployments, the ReplicaSets, the Pods' labels and their owners.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 6: "Kubernetes Deployments", Deployment theory (pages 70–78), and chapter 2 (page 25)</strong>
+    This lesson covers: Deployment theory, Deployments and Pods, Deployments and ReplicaSets, controllers and reconciliation, rolling updates with Deployments, rollbacks, the chapter summary;
+    chapter 2's "Deployments" paragraph; and the glossary entries Deployment, ReplicaSet, Label, Label selector.
+    The chapter's "It's all about the state" (desired state, declarative vs imperative) belongs to the declarative-model lesson, and "A quick word on scaling" (autoscalers) to the autoscaling lesson.
+    Added here, beyond the book: <code>matchExpressions</code> and its operators, <code>kubectl get -l</code>, owner references, Pod naming, Jobs in the controller table, and all of section 6.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 6 and ch 2 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/">kubernetes.io: Deployments</a> (selector is immutable, pod-template-hash, "do not manage ReplicaSets owned by a Deployment") ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/">kubernetes.io: ReplicaSet</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/">kubernetes.io: Labels and Selectors</a> (operators, syntax) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/">kubernetes.io: Owners and Dependents</a> ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/controller/">kubernetes.io: Controllers</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-05-namespaces.html"><small>◀ Back</small>02-05 · Namespaces</a>
+    <a class="next" href="02-07-deployments-scale.html"><small>Next ▶</small>02-07 · Create, inspect and scale a Deployment</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-06-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, el, esc } = K8sLab;
+
+  /* ── 2. the scene: one Deployment through its life (K8sLab.scene) ──
+     web: 4 replicas (the book's Figures 6.1 / 6.2), later 6. Two workers, as on the course's kind cluster. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (desired, ready, rsets, version = "v1") => ({ desired, ready, rsets, version });
+    const pods = (count, text) => ({ queue: count, queueText: text === undefined ? `${count} Running` : text });
+    const RS1 = "web-6b7f9c5d48", RS2 = "web-79d4c6b8f5";
+    const hide = { hidden: true }, show = { hidden: false };
+    const noObjects = { dep: hide, rs1: hide, rs2: hide };
+    const owns = { "dep-rs1": { label: "owns" } };
+    const DETAIL = [
+      `${S("sys", "# web.yml")}
+${S("spec", `kind: Deployment
+metadata: { name: web }
+spec:
+  replicas: 4
+  selector: { matchLabels: { app: web } }
+  template:            # the Pod
+    metadata: { labels: { app: web, tier: frontend } }
+    spec: { containers: [ … ] }`)}
+${S("sys", "$ kubectl apply -f web.yml")}
+deployment.apps/web created`,
+      `${S("ctl", "Deployment controller")}
+  wants:  a ReplicaSet for this Pod template
+  sees:   none
+  does:   creates one, owned by the Deployment
+
+${S("spec", `ReplicaSet ${RS1}
+  replicas: 4
+  selector: app=web, pod-template-hash=6b7f9c5d48`)}`,
+      `${S("ctl", "ReplicaSet controller")}
+  wants:  ${S("spec", "4 Pods")} matching its selector
+  sees:   ${S("ok", "0")}
+  does:   creates 4 Pods from the template
+
+${S("sys", "$ kubectl get pods -o wide")}
+${RS1}-4x9wz   Running   k8s-lab-worker
+${RS1}-c8v5d   Running   k8s-lab-worker2
+${RS1}-dp2rj   Running   k8s-lab-worker
+${RS1}-f9s4g   Running   k8s-lab-worker2`,
+      `${S("sys", "who owns whom (metadata.ownerReferences)")}
+${S("wl", `Pod ${RS1}-4x9wz`)}
+  → ${S("spec", `ReplicaSet ${RS1}`)}
+    → ${S("spec", "Deployment web")}
+
+${S("sys", "$ kubectl get deploy web")}
+NAME   READY   UP-TO-DATE   AVAILABLE
+web    ${S("ok", "4/4")}     4            4`,
+      `${S("sys", "$ kubectl get deploy web")}
+NAME   READY   UP-TO-DATE   AVAILABLE
+web    ${S("bad", "3/4")}     4            3
+
+${S("ctl", "ReplicaSet controller")}
+  wants:  ${S("spec", "4")}
+  sees:   ${S("bad", "3")}   one Pod is gone`,
+      `${S("ctl", "ReplicaSet controller")}
+  does:   creates 1 Pod
+
+${S("sys", "$ kubectl get pods")}
+${RS1}-c8v5d   Running   12m
+${RS1}-dp2rj   Running   12m
+${RS1}-f9s4g   Running   12m
+${S("ok", `${RS1}-gk7xl   Running   4s      new name, new IP`)}`,
+      `${S("sys", "# web.yml, one line changed")}
+${S("spec", "  replicas: 6")}          ${S("sys", "# was 4")}
+${S("sys", "$ kubectl apply -f web.yml")}
+deployment.apps/web configured
+
+${S("ctl", "Deployment controller")}   sets the ReplicaSet to 6
+${S("ctl", "ReplicaSet controller")}   wants 6, sees 4, creates 2
+${S("sys", "same ReplicaSet: the template did not change")}`,
+      `${S("sys", "$ kubectl get nodes")}
+k8s-lab-worker    Ready
+k8s-lab-worker2   ${S("bad", "NotReady")}        after 50 s of silence
+
+${S("sys", "$ kubectl get pods -o wide")}       5 minutes later
+${RS1}-c8v5d   ${S("bad", "Terminating")}   k8s-lab-worker2
+${RS1}-f9s4g   ${S("bad", "Terminating")}   k8s-lab-worker2
+${RS1}-j2m8c   ${S("bad", "Terminating")}   k8s-lab-worker2`,
+      `${S("ctl", "ReplicaSet controller")}
+  wants:  ${S("spec", "6")}
+  sees:   3 that still count
+  does:   creates 3 Pods
+
+${S("sys", "the scheduler has one Ready worker left")}
+${S("sys", "$ kubectl get deploy web")}
+web    ${S("ok", "6/6")}     6            6`,
+      `${S("sys", `$ kubectl scale rs ${RS1} --replicas=2`)}
+replicaset.apps/${RS1} scaled
+
+${S("ctl", "Deployment controller")}
+  wants:  its ReplicaSet at ${S("spec", "6")}
+  sees:   ${S("bad", "2")}
+  does:   sets it back to 6
+
+${S("sys", `$ kubectl get rs ${RS1}`)}
+${RS1}   6   6   6`,
+      `${S("sys", "change the owner, not the owned")}
+${S("sys", "# web.yml")}
+${S("spec", "  replicas: 6")}            ${S("sys", "# edit here, then")}
+${S("sys", "$ kubectl apply -f web.yml")}
+
+${S("sys", "quick, but not in the file:")}
+${S("sys", "$ kubectl scale deployment web --replicas=6")}`,
+      `${S("sys", "# web.yml: the Pod template changed")}
+${S("spec", "        image: registry.k8s.io/pause:3.9")}   ${S("sys", "# was 3.10")}
+
+${S("sys", "$ kubectl get rs")}
+NAME             DESIRED   CURRENT   READY
+${S("ok", `${RS2}   6         6         6`)}     ${S("sys", "new hash")}
+${RS1}   0         0         0     ${S("sys", "kept")}`,
+      `${S("sys", "$ kubectl rollout undo deployment web")}
+deployment.apps/web rolled back
+
+${S("sys", "$ kubectl get rs")}
+NAME             DESIRED   CURRENT   READY
+${RS2}   0         0         0
+${S("ok", `${RS1}   6         6         6`)}     ${S("sys", "the old one, back up")}`,
+    ];
+    K8sLab.scene($("heal-scene"), {
+      id: "heal", label: "A Deployment and its ReplicaSets stored on the control plane, the Deployment and ReplicaSet controllers, and Pods on two worker nodes",
+      size: { w: 624, h: 610 }, narrow: { layout: "column", gap: 92, collapse: true },
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w1", "w2"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["dc", "rsc", "api", "store"], narrow: { label: "Control plane" } },
+        { id: "store", label: "etcd: stored objects", kind: "plumbing", members: ["dep", "rs1", "rs2"], narrow: { label: "in etcd" } },
+        { id: "w1", label: "Worker 1", members: ["p1"] },
+        { id: "w2", label: "Worker 2", members: ["p2"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 46, y: 262, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "dc", x: 196, y: 118, kind: "controller", icon: "controller", label: "Deployment", sub: "controller", labelAt: "above", badgeAt: [76, 2], narrow: { badgeAt: [150, -26] } },
+        { id: "rsc", x: 336, y: 118, kind: "controller", icon: "loop", label: "ReplicaSet", sub: "controller", labelAt: "above", badgeAt: [84, 2], narrow: { badgeAt: [150, -26] } },
+        { id: "api", x: 196, y: 262, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "dep", x: 336, y: 262, kind: "spec", icon: "deployment", label: "Deployment", sub: "web" },
+        { id: "rs1", x: 446, y: 262, kind: "spec", icon: "replicaset", label: "ReplicaSet", sub: "…5d48 (v1)" },
+        { id: "rs2", x: 556, y: 262, kind: "spec", icon: "replicaset", label: "ReplicaSet", sub: "…b8f5 (v2)" },
+        { id: "p1", x: 336, y: 490, kind: "workload", icon: "pod", label: "Pods", sub: "app=web", queue: { kind: "workload", cols: 6, rows: 1 } },
+        { id: "p2", x: 516, y: 490, kind: "workload", icon: "pod", label: "Pods", sub: "app=web", queue: { kind: "workload", cols: 6, rows: 1 } },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-dc", from: "api", to: "dc", both: true },
+        { id: "api-rsc", from: "api", to: "rsc", both: true },
+        { id: "dep-rs1", from: "dep", to: "rs1", dashed: true, labelOffset: [0, -14] },
+        { id: "dep-rs2", from: "dep", to: "rs2", dashed: true, via: [[336, 318], [556, 318]], narrow: { via: [] } },
+        { id: "rs1-p1", from: "rs1", to: "p1", dashed: true },
+        { id: "rs1-p2", from: "rs1", to: "p2", dashed: true },
+        { id: "rs2-p1", from: "rs2", to: "p1", dashed: true },
+        { id: "rs2-p2", from: "rs2", to: "p2", dashed: true },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event: wakes a control loop" },
+        status: { kind: "actual", label: "status: what really happened" },
+      },
+      legend: [{ kind: "workload", label: "a Running Pod" }, { kind: "fail", label: "a Pod that is gone" }],
+      metrics: [
+        { id: "desired", label: "Desired", unit: "Pods", kind: "spec" },
+        { id: "ready", label: "Ready", unit: "Pods", kind: "actual" },
+        { id: "rsets", label: "ReplicaSets" },
+        { id: "version", label: "Template" },
+      ],
+      detailTitle: "What the controllers see and do", detailClass: "wire",
+      state: { nodes: { ...noObjects, p1: pods(0, "0 Pods"), p2: pods(0, "0 Pods") },
+        wires: { "dep-rs2": hide, "rs2-p1": hide, "rs2-p2": hide } },
+      steps: [
+        { name: "Apply", title: "You post one object: the Deployment",
+          body: ["<code>web.yml</code> says: 4 replicas of this Pod template, selected by the label <code>app: web</code>.", "The API server checks it and stores it in etcd. kubectl answers <code>created</code>.", "Nothing runs yet. One object exists: desired state."],
+          changes: [["+", "Deployment <code>web</code> in etcd"], ["~", "Desired – → 4 Pods"]],
+          metrics: nums(4, 0, 0), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "dep"], nodes: { dep: { hidden: false, badge: "replicas: 4", badgeTone: "spec" } },
+            flows: [{ wire: "k-api", packet: "obj", count: 2, period: 2.2 }] } },
+        { name: "Deployment", title: "The Deployment controller creates a ReplicaSet",
+          body: ["It watches Deployments. This one has no ReplicaSet for its Pod template, so it creates one.", "The name is the Deployment's name plus a <b>hash of the Pod template</b>. The same hash goes into the ReplicaSet's selector and into every Pod's labels as <code>pod-template-hash</code>.", "It creates no Pods. One job each."],
+          changes: [["+", "ReplicaSet <code>web-6b7f9c5d48</code>, owned by the Deployment"], ["~", "ReplicaSets 0 → 1"]],
+          metrics: nums(4, 0, 1), detail: DETAIL[1],
+          state: { focus: ["api", "dc", "dep", "rs1"], nodes: { dep: show, rs1: { hidden: false, badge: "replicas: 4", badgeTone: "spec" }, dc: { badge: "creates a ReplicaSet", badgeTone: "controller" } }, wires: owns,
+            cycle: 5, flows: [{ wire: "api-dc", packet: "watch", once: true, period: 1.3 }, { wire: "-api-dc", packet: "obj", once: true, delay: 1.5, period: 1.3 }] } },
+        { name: "ReplicaSet", title: "The ReplicaSet controller creates the Pods",
+          body: ["It watches ReplicaSets and Pods. Desired: 4 Pods that match the selector. Observed: 0. It creates 4 Pod objects from the template.", "The scheduler spreads them over the two workers; each kubelet starts its two.", "Each Pod's name is the ReplicaSet's name plus five random characters."],
+          changes: [["+", "4 Pods, 2 on each worker"], ["~", "Ready 0 → 4 Pods"]],
+          metrics: nums(4, 4, 1), detail: DETAIL[2],
+          state: { focus: ["api", "rsc", "rs1", "p1", "p2"], nodes: { dep: show, rs1: show, rsc: { badge: "wants 4, sees 0", badgeTone: "controller" }, p1: pods(2), p2: pods(2) }, wires: owns,
+            cycle: 5, flows: [{ wire: "api-rsc", packet: "watch", once: true, period: 1.3 }, { wire: "-api-rsc", packet: "obj", once: true, count: 4, spread: 0.5, delay: 1.5, period: 1.6 }] } },
+        { name: "Steady", tag: "idea", title: "Three layers, one chain of owners",
+          body: ["Deployment → ReplicaSet → Pods. Each Pod records its ReplicaSet as owner; the ReplicaSet records the Deployment.", "Observed equals desired, so both controllers do nothing. They keep watching.", "You manage the top of the chain only."],
+          metrics: nums(4, 4, 1), detail: DETAIL[3],
+          state: { nodes: { dep: show, rs1: show, rsc: { badge: "4 = 4 ✓", badgeTone: "actual" }, p1: pods(2), p2: pods(2) },
+            wires: { "dep-rs1": { label: "owns" }, "rs1-p1": { label: "owns" } },
+            flows: [{ wire: "api-rsc", packet: "watch", count: 1, period: 3 }, { wire: "api-dc", packet: "watch", count: 1, period: 3, phase: 0.5 }] } },
+        { name: "Pod dies", tag: "problem", title: "Break it: a Pod is gone",
+          body: ["A container crashes for good, someone deletes the Pod, the node runs out of memory. Whatever the reason: one Pod of four is gone.", "With a bare Pod this would be the end. The app would run on three legs until a human noticed.", "Here the ReplicaSet controller's count no longer adds up: wants 4, sees 3."],
+          changes: [["!", "Ready 4 → 3 Pods"]],
+          metrics: nums(4, { value: 3, tone: "fail" }, 1), detail: DETAIL[4],
+          state: { focus: ["api", "rsc", "rs1", "p1", "p2"], nodes: { dep: show, rs1: show, rsc: { badge: "wants 4, sees 3", badgeTone: "fail" }, p1: pods(2), p2: { queue: 1, queueText: "1 Running · 1 gone", badge: "a Pod died", badgeTone: "fail", tone: "fail" } }, wires: owns,
+            flows: [{ wire: "api-rsc", packet: "watch", count: 2, period: 2 }] } },
+        { name: "Heal", tag: "fix", title: "Fix: the ReplicaSet controller replaces it",
+          body: ["No one has to do anything. The controller creates one new Pod from the template.", "It is a <b>new</b> Pod: new name, new IP. The dead one is not repaired or restarted.", "That is <b>self-healing</b>. It comes from the ReplicaSet, not from the Deployment."],
+          changes: [["+", "1 new Pod"], ["~", "Ready 3 → 4 Pods"]],
+          metrics: nums(4, 4, 1), detail: DETAIL[5],
+          state: { focus: ["api", "rsc", "rs1", "p1", "p2"], nodes: { dep: show, rs1: show, rsc: { badge: "creates 1", badgeTone: "controller" }, p1: pods(2), p2: { ...pods(2), badge: "1 new", badgeTone: "actual" } }, wires: owns,
+            cycle: 5, flows: [{ wire: "-api-rsc", packet: "obj", once: true, period: 1.3 }, { wire: "rs1-p2", packet: "obj", once: true, delay: 1.4, period: 1.2 }] } },
+        { name: "Scale", title: "Scale: change one number",
+          body: ["You edit <code>replicas: 4</code> to <code>6</code> and apply. The Deployment controller copies the number into the ReplicaSet.", "The ReplicaSet controller: wants 6, sees 4, creates 2. Exactly the loop that just healed the app.", "No new ReplicaSet: the Pod template is the same, so the hash is the same."],
+          changes: [["~", "Desired 4 → 6 Pods"], ["+", "2 Pods"], ["~", "Ready 4 → 6 Pods"]],
+          metrics: nums(6, 6, 1), detail: DETAIL[6],
+          state: { focus: ["kubectl", "api", "dc", "rsc", "dep", "rs1", "p1", "p2"], nodes: { dep: { hidden: false, badge: "replicas: 6", badgeTone: "spec" }, rs1: { hidden: false, badge: "replicas: 6", badgeTone: "spec" }, p1: pods(3), p2: pods(3) }, wires: owns,
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-dc", packet: "watch", once: true, delay: 1.3, period: 1.1 }, { wire: "api-rsc", packet: "watch", once: true, delay: 2.6, period: 1.1 }, { wire: "-api-rsc", packet: "obj", once: true, count: 2, delay: 3.9, period: 1.2 }] } },
+        { name: "Node dies", tag: "problem", title: "Break it: a whole worker node goes down",
+          body: ["Worker 2 loses power. Its three Pods are gone with it.", "The control plane notices after 50 s without a heartbeat: the node turns <b>NotReady</b>. Five minutes later its Pods are marked for deletion.", "Until then the Deployment shows 3 of 6 Ready. Three Pods carry all the traffic: this is why you run more than one replica, on more than one node."],
+          changes: [["!", "Worker 2: NotReady"], ["!", "Ready 6 → 3 Pods"]],
+          metrics: nums(6, { value: 3, tone: "fail" }, 1), detail: DETAIL[7],
+          state: { focus: ["api", "rsc", "rs1", "p1", "p2"], groups: { w2: { tone: "fail", label: "Worker 2 · NotReady" } },
+            nodes: { dep: show, rs1: show, rsc: { badge: "wants 6, sees 3", badgeTone: "fail" }, p1: pods(3), p2: { queue: 3, queueKind: "fail", queueText: "3 gone", tone: "fail" } }, wires: { ...owns, "rs1-p2": { cut: true, tone: "fail" } },
+            flows: [{ wire: "api-rsc", packet: "watch", count: 2, period: 2 }] } },
+        { name: "Replace", tag: "fix", title: "Fix: three new Pods on the node that is left",
+          body: ["The ReplicaSet controller creates 3 Pods. The scheduler has one healthy worker, so all three land on worker 1.", "The app is back at 6 without anyone being paged.", "When worker 2 returns, nothing moves back by itself: the scheduler places new Pods only. The next rollout spreads them again."],
+          changes: [["+", "3 Pods on worker 1"], ["~", "Ready 3 → 6 Pods"]],
+          metrics: nums(6, 6, 1), detail: DETAIL[8],
+          state: { focus: ["api", "rsc", "rs1", "p1"], groups: { w2: { label: "Worker 2 · NotReady", dim: true } },
+            nodes: { dep: show, rs1: show, rsc: { badge: "creates 3", badgeTone: "controller" }, p1: { ...pods(6), badge: "3 new", badgeTone: "actual" }, p2: pods(0, "0 Pods") }, wires: { ...owns, "rs1-p2": hide },
+            cycle: 5, flows: [{ wire: "-api-rsc", packet: "obj", once: true, count: 3, spread: 0.5, period: 1.4 }, { wire: "rs1-p1", packet: "obj", once: true, count: 3, spread: 0.5, delay: 1.5, period: 1.3 }] } },
+        { name: "Hands off", tag: "problem", title: "Break it: you scale the ReplicaSet yourself",
+          body: ["You run <code>kubectl scale rs … --replicas=2</code>. kubectl says <code>scaled</code>.", "The Deployment controller watches its ReplicaSets. It sees 2 where it wants 6 and writes 6 back, within moments.", "In between, the ReplicaSet controller may already have deleted Pods. They are re-created: a small outage for nothing."],
+          changes: [["!", "ReplicaSet set to 2 by hand"], ["~", "set back to 6 by the Deployment controller"]],
+          metrics: nums(6, { value: 2, tone: "fail" }, 1), detail: DETAIL[9],
+          state: { focus: ["kubectl", "api", "dc", "dep", "rs1"], nodes: { dep: { hidden: false, badge: "replicas: 6", badgeTone: "spec" }, rs1: { hidden: false, badge: "2 → 6", badgeTone: "fail", tone: "fail" }, dc: { badge: "puts 6 back", badgeTone: "controller" }, p1: pods(6), p2: pods(0, "0 Pods") }, wires: { ...owns, "rs1-p2": hide },
+            cycle: 5, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.1 }, { wire: "api-dc", packet: "watch", once: true, delay: 1.2, period: 1.1 }, { wire: "-api-dc", packet: "obj", once: true, delay: 2.4, period: 1.1 }] } },
+        { name: "Owner", tag: "fix", title: "Fix: always change the Deployment",
+          body: ["The Deployment owns the ReplicaSet; the ReplicaSet owns the Pods. A change made lower down is undone by the layer above.", "Want another number? Edit <code>replicas</code> in the YAML and apply it.", "The same goes for images, labels and everything else: all management through the Deployment."],
+          changes: [["~", "Ready 2 → 6 Pods"]],
+          metrics: nums(6, 6, 1), detail: DETAIL[10],
+          state: { focus: ["kubectl", "api", "dep"], nodes: { dep: { hidden: false, badge: "edit here", badgeTone: "actual" }, rs1: show, p1: pods(6), p2: pods(0, "0 Pods") }, wires: { ...owns, "rs1-p2": hide },
+            flows: [{ wire: "k-api", packet: "obj", count: 2, period: 2.2 }] } },
+        { name: "Update", title: "Update: a new template means a new ReplicaSet",
+          body: ["You change something under <code>spec.template</code> (here: the image tag) and apply. New template, new hash.", "The Deployment controller creates a <b>second ReplicaSet</b> and moves the Pods over a few at a time: the new one scales up while the old one scales down.", "The old ReplicaSet stays, with 0 Pods and its template intact. The new Pods are scheduled fresh: both workers again."],
+          tip: { label: "Good to know", html: "The picture shows the end. The moves in between, and the fields that set their pace, are lesson <a href=\"02-08-rolling-updates.html\">02-08</a>." },
+          changes: [["+", "ReplicaSet <code>web-79d4c6b8f5</code>: 6 Pods"], ["~", "ReplicaSet <code>web-6b7f9c5d48</code>: 6 → 0 Pods, kept"], ["~", "ReplicaSets 1 → 2"]],
+          metrics: nums(6, 6, 2, "v2"), detail: DETAIL[11],
+          state: { focus: ["api", "dc", "dep", "rs1", "rs2", "p1", "p2"],
+            nodes: { dep: show, rs1: { hidden: false, badge: "0 Pods · kept", badgeTone: "plumbing" }, rs2: { hidden: false, badge: "replicas: 6", badgeTone: "spec" }, dc: { badge: "new up, old down", badgeTone: "controller" }, p1: { ...pods(3), sub: "v2" }, p2: { ...pods(3), sub: "v2" } },
+            wires: { "dep-rs1": { label: "owns" }, "dep-rs2": show, "rs2-p1": show, "rs2-p2": show, "rs1-p1": hide, "rs1-p2": hide },
+            flows: [{ wire: "api-dc", packet: "watch", count: 1, period: 2.6 }, { wire: "-api-dc", packet: "obj", count: 2, period: 2.6, phase: 0.4 }] } },
+        { name: "Roll back", title: "Roll back: the old ReplicaSet winds up again",
+          body: ["Version 2 misbehaves. <code>kubectl rollout undo deployment web</code>.", "The Deployment controller does the same dance in reverse: the old ReplicaSet scales up, the current one scales down.", "No image is rebuilt and no YAML is searched for: the old ReplicaSet still holds the complete old Pod template."],
+          changes: [["~", "ReplicaSet <code>web-6b7f9c5d48</code>: 0 → 6 Pods"], ["~", "ReplicaSet <code>web-79d4c6b8f5</code>: 6 → 0 Pods, kept"]],
+          metrics: nums(6, 6, 2, "v1"), detail: DETAIL[12],
+          state: { focus: ["kubectl", "api", "dc", "dep", "rs1", "rs2", "p1", "p2"],
+            nodes: { dep: show, rs1: { hidden: false, badge: "replicas: 6", badgeTone: "spec" }, rs2: { hidden: false, badge: "0 Pods · kept", badgeTone: "plumbing" }, dc: { badge: "old up, new down", badgeTone: "controller" }, p1: { ...pods(3), sub: "v1 again" }, p2: { ...pods(3), sub: "v1 again" } },
+            wires: { "dep-rs1": { label: "owns" }, "dep-rs2": show, "rs2-p1": hide, "rs2-p2": hide },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }, { wire: "api-dc", packet: "watch", count: 1, period: 2.6, phase: 0.4 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-06");
+
+  /* ── 4. label selectors: a "👁 See it" explainer with its own figure (plain HTML: a selector, Pod cards with their labels, the verdict) ──
+     A scenario = { who, reqs: [{ key, op, values, from }], pods: [{ name, labels, note }], want (replicas, or null for a Service), error }.
+     A what-if replaces parts of the base scenario. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const H1 = "6b7f9c", H2 = "5c9d7b";
+    const webPod = (n) => ({ name: `web-${H1}-${n}`, labels: { app: "web", tier: "frontend", "pod-template-hash": H1 } });
+    const cartPod = (n) => ({ name: `cart-${H2}-${n}`, labels: { app: "cart", tier: "backend", "pod-template-hash": H2 } });
+    const debugPod = { name: "debug", labels: { app: "web", track: "debug" }, note: "a bare Pod someone started by hand" };
+    const PODS = [webPod("a"), webPod("b"), webPod("c"), cartPod("a"), cartPod("b"), debugPod];
+    const reqApp = { key: "app", op: "=", values: ["web"], from: "matchLabels" }, reqHash = { key: "pod-template-hash", op: "=", values: [H1], from: "added by the Deployment controller" };
+    const BASE = { who: "ReplicaSet web-6b7f9c", reqs: [reqApp, reqHash], pods: PODS, want: 3, error: "" };
+    const passes = (labels, r) => (r.op === "=" || r.op === "In" ? r.values.includes(labels[r.key]) : r.op === "NotIn" ? !r.values.includes(labels[r.key]) : r.op === "Exists" ? r.key in labels : !(r.key in labels));
+    const reqText = (r) => (r.op === "=" ? `${r.key}=${r.values[0]}` : r.op === "Exists" ? `${r.key} Exists` : r.op === "DoesNotExist" ? `${r.key} DoesNotExist` : `${r.key} ${r.op} (${r.values.join(", ")})`);
+    const judge = (s, shown) => {
+      const reqs = s.reqs.slice(0, shown), selected = s.pods.filter((pod) => reqs.every((r) => passes(pod.labels, r)));
+      const diff = s.want === null ? 0 : s.want - selected.length;
+      const action = s.error ? "the API server rejects the object" : s.want === null ? `${s.query ? "kubectl lists" : "traffic goes to"} ${selected.length} Pods` : diff > 0 ? `creates ${diff}` : diff < 0 ? `deletes ${-diff}` : "nothing to do";
+      return { reqs, selected, diff, action };
+    };
+    const selectorFigure = (stageEl, figureSpec, ui) => {
+      const box = el("div", "hfig");
+      stageEl.append(box);
+      let S = BASE, shown = 0, glow = [];
+      function paint() {
+        const all = shown > S.reqs.length, count = Math.min(shown, S.reqs.length), verdict = judge(S, count), names = new Set(verdict.selected.map((pod) => pod.name));
+        const extra = !S.error && all && verdict.diff > 0 ? Array.from({ length: verdict.diff }, (unused, k) => ({ fresh: true, name: `${S.who.split(" ").pop()}-new${k + 1}`, labels: S.freshLabels || PODS[0].labels })) : [];
+        const doomed = !S.error && all && verdict.diff < 0 ? verdict.selected.slice(verdict.diff).map((pod) => pod.name) : [];
+        box.innerHTML = `<div class="sel" data-fig="ml me"><b>${esc(S.who)} · selector</b>${S.reqs.map((r, i) =>
+            `<span class="req${i >= count ? " off" : ""}">${esc(reqText(r))} <small>${esc(r.from || "")}</small></span>`).join("")}` +
+          `${S.want === null ? "" : `<span class="req${all ? "" : " off"}" data-fig="want">replicas: ${S.want}</span>`}</div>` +
+          `<div class="podgrid">${[...S.pods, ...extra].map((pod) => {
+            const isIn = !pod.fresh && count > 0 && names.has(pod.name), cls = pod.fresh ? "fresh" : S.error ? "out" : doomed.includes(pod.name) ? "in doomed" : count === 0 ? "" : isIn ? "in" : "out";
+            const labels = Object.entries(pod.labels).map(([key, value]) => {
+              const r = verdict.reqs.find((one) => one.key === key), state = pod.fresh || !r ? "" : passes(pod.labels, r) ? " hit" : " miss";
+              return `<span class="lab${state}">${esc(key)}=${esc(value)}</span>`;
+            }).join("");
+            const text = pod.fresh ? "+ created to reach the count" : S.error ? "never created" : doomed.includes(pod.name) ? "selected · one too many: deleted" : count === 0 ? (pod.note || "") : isIn ? "✓ selected" : "✗ not selected";
+            return `<div class="pcard ${cls}" data-fig="sel"><b>${esc(pod.name)}</b>${labels}<span class="verdict">${esc(text)}</span></div>`;
+          }).join("")}</div>` +
+          (S.error ? `<div class="hf-out bad" data-fig="act"><code>${esc(S.error)}</code></div>`
+            : all ? `<div class="hf-out${verdict.diff ? " act" : ""}" data-fig="act">selected: <b>${verdict.selected.length}</b>${S.want === null ? "" : ` · replicas: <b>${S.want}</b>`} → <b>${esc(verdict.action)}</b></div>` : "");
+        box.classList.toggle("ex-dim", glow.length > 0);
+        box.querySelectorAll("[data-fig]").forEach((node) => node.classList.toggle("ex-glow", node.dataset.fig.split(" ").some((name) => glow.includes(name))));
+        ui.calc.textContent = count === 0 ? "Six Pods in one Namespace. A selector is a query over their labels." : `${count} of ${S.reqs.length} selector line(s) applied: ${verdict.selected.length} Pod(s) pass.`;
+        ui.item.textContent = "A label that is not named in the selector never matters.";
+      }
+      paint();
+      return {
+        go(step) { shown = { pods: 0, r1: 1, r2: 2, count: 99 }[step.stage] ?? 99; paint(); return Promise.resolve(true); },
+        stop() {}, refresh: paint,
+        highlight(layers) { glow = layers; paint(); },
+        apply(set) { S = { ...BASE, ...(set || {}) }; paint(); },
+        values() {
+          const v = judge(S, S.reqs.length), first = judge(S, 1);
+          return { who: S.who, sel: String(v.selected.length), first: String(first.selected.length), want: S.want === null ? "–" : String(S.want), action: v.action, lines: String(S.reqs.length) };
+        },
+        results() { return []; },
+      };
+    };
+    const relabeled = PODS.map((pod, i) => (i === 1 ? { ...pod, labels: { ...pod.labels, app: "debug" } } : pod));
+    K8sLab.explain($("selector-rule"), {
+      says: `A selector is a list of conditions on labels. A Pod is selected only when it meets <b>all</b> of them. Controllers do not keep a list of Pod names: they run this query again and again, and act on the count.`,
+      readAloud: [
+        ["A Pod is", { say: "selected", key: "sel" }, "when it has every label in", { say: "match labels", key: "ml" }, "and passes every rule in", { say: "match expressions", key: "me" }],
+        [{ say: "The ReplicaSet's action", key: "act" }, "is", { say: "replicas", key: "want" }, "minus", { say: "the number of selected Pods", key: "sel" }],
+      ],
+      symbolsTitle: "Words and fields",
+      symbols: [
+        { symbol: P("plumbing", "label"), name: "label", say: "label", means: "A <code>key: value</code> tag in an object's <code>metadata.labels</code>. You choose both.", example: "app: web" },
+        { symbol: P("spec", "matchLabels"), name: "exact matches", say: "match labels", key: "ml", means: "A map. The Pod must have each of these labels with exactly this value.", example: "matchLabels: { app: web }" },
+        { symbol: P("spec", "matchExpressions"), name: "rules with operators", say: "match expressions", key: "me", means: "A list of <code>key</code>, <code>operator</code> (In, NotIn, Exists, DoesNotExist), <code>values</code>.", example: "{ key: tier, operator: In, values: [frontend, backend] }" },
+        { symbol: P("actual", "selected"), name: "the result", say: "selected", key: "sel", means: "The Pods, in the selector's own Namespace, that pass every line.", example: "3 Pods" },
+        { symbol: P("spec", "replicas"), name: "desired count", say: "replicas", key: "want", means: "How many selected Pods there should be.", example: "replicas: 3" },
+        { symbol: P("controller", "action"), name: "what the controller does", say: "action", key: "act", means: "Create or delete Pods until selected = replicas.", example: "3 − 2 = 1 → create 1" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> every line is joined with AND. A Pod may carry more labels than the selector names; a selector never looks at labels it does not name.`,
+      parts: [
+        { key: "ml", fig: "ml", means: "The simple form. What the book's <code>deploy.yml</code> uses.", depends: "what you write in <code>spec.selector</code>" },
+        { key: "me", fig: "me", means: "The expressive form: sets, exists, does-not-exist.", depends: "what you write; may be combined with matchLabels" },
+        { key: "sel", fig: "sel", means: "Recomputed every time a Pod or its labels change.", depends: "the selector and the Pods' labels <b>right now</b>" },
+        { key: "want", fig: "want", means: "The number in the ReplicaSet (set by the Deployment).", depends: "<code>spec.replicas</code>" },
+        { key: "act", fig: "act", means: "The gap the controller closes.", depends: "replicas − selected" },
+      ],
+      buildTitle: "How a selector is evaluated",
+      buildSteps: [
+        { math: `Pods + their ${P("plumbing", "labels")}`, caption: "Start with every Pod in the Namespace and the labels it carries.", step: 0 },
+        { math: `${P("spec", "app = web")}`, caption: "First line: keep the Pods whose label app is web. A bare Pod with that label passes too.", step: 1, key: "ml" },
+        { math: `AND ${P("spec", "pod-template-hash = 6b7f9c")}`, caption: "Second line, added for the ReplicaSet by the Deployment controller: only Pods of this exact template.", step: 2, key: "ml" },
+        { math: `${P("spec", "replicas")} − ${P("actual", "selected")} = 3 − 3 = 0`, caption: "The count is right: nothing to do.", step: 3, key: "act" },
+      ],
+      figureTitle: "Watch it select",
+      figure: selectorFigure,
+      steps: [
+        { stage: "pods", title: "Pods and labels", html: `Six Pods in one Namespace: three of <code>web</code>, two of <code>cart</code>, and one bare Pod called <code>debug</code> that someone gave the label <code>app=web</code>.` },
+        { stage: "r1", title: "First line", html: `The first selector line alone selects <b>{first}</b> Pods.` },
+        { stage: "r2", title: "Every line (AND)", html: `All {lines} line(s) together select <b class="s-actual">{sel}</b> Pods.` },
+        { stage: "count", title: "Count and act", html: `<b>{who}</b>: selected {sel}, replicas {want} → <b class="s-controller">{action}</b>.` },
+      ],
+      whatIf: [
+        { label: "a Pod's label is edited", set: { pods: relabeled }, step: 3,
+          html: `<code>kubectl label pod web-6b7f9c-b app=debug --overwrite</code>. That Pod no longer passes line 1: selected <b>{sel}</b>, replicas {want} → the controller <b>{action}</b>. The relabeled Pod keeps running, owned by nobody.` },
+        { label: "no pod-template-hash (old Kubernetes)", set: { who: "ReplicaSet web (old style)", reqs: [reqApp] }, step: 3,
+          html: `With only <code>app=web</code> the selector also takes the bare Pod <code>debug</code>: selected <b>{sel}</b>, replicas {want} → it <b>{action}</b>. Old versions seized Pods like this. The hash line is what prevents it today.` },
+        { label: "a Service with selector app=web", set: { who: "Service web-svc", reqs: [{ ...reqApp, from: "spec.selector" }], want: null }, step: 3,
+          html: `A Service has no hash line and no count: <b>{action}</b>, the <code>debug</code> Pod included. Any Pod that carries the label gets real traffic.` },
+        { label: "tier In (frontend, backend)", set: { who: "a query: kubectl get pods -l 'tier in (frontend,backend)'", reqs: [{ key: "tier", op: "In", values: ["frontend", "backend"], from: "matchExpressions" }], want: null, query: true }, step: 3,
+          html: `A set-based rule: the value may be any of the list. <b>{sel}</b> Pods pass; <code>debug</code> has no <code>tier</code> label, so it does not.` },
+        { label: "app=web AND track DoesNotExist", set: { who: "ReplicaSet (custom selector)", reqs: [reqApp, { key: "track", op: "DoesNotExist", values: [], from: "matchExpressions" }] }, step: 3,
+          html: `Two lines, AND: label <code>app</code> is web, and there is no label <code>track</code>. The bare Pod is excluded by the second line: selected <b>{sel}</b> → {action}.` },
+        { label: "typo in the template's labels", set: { who: "Deployment web (rejected)", pods: PODS.slice(3), error: "spec.template.metadata.labels: Invalid value: {\"app\":\"wbe\"}: `selector` does not match template `labels`" }, step: 3,
+          html: `The template says <code>app: wbe</code>, the selector says <code>app: web</code>. The Pods it would create could never be selected, so <b>{action}</b>. No Deployment, no ReplicaSet, no Pods.` },
+      ],
+      whatIfReset: "Back to the ReplicaSet of web",
+      whatIfHint: "Pick one. The selected Pods, the count and the controller's action change. The start: the ReplicaSet of the Deployment web, replicas 3.",
+      why: [
+        `<b>Why labels and not names?</b> Pods are replaced all the time and get random names. A query survives that; a list of names would be stale in minutes.`,
+        `<b>Why is the selector immutable on a Deployment?</b> Change it and every existing Pod would stop matching at once: orphans everywhere, and a full set of new Pods.`,
+        `<b>Why the extra hash label?</b> So two ReplicaSets of one Deployment (old and new version) never count each other's Pods, and never adopt a stranger's.`,
+      ],
+      again: [
+        { href: "#heal-3", label: "Scene, step 3", note: "the ReplicaSet controller counting by selector." },
+        { href: "#break-it", label: "Break-it A, C and D", note: "the three what-ifs above, on a real cluster." },
+        { href: "02-07-deployments-scale.html", label: "02-07 Create, inspect and scale", note: "the book's <code>deploy.yml</code> and the Service that selects the same label." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

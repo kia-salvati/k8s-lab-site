@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>00-03 · What a container really is: namespaces and cgroups</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: the container's processes and files are blue; the limits you set (memory.max, cpu.max) are orange
+       (desired state); the kernel, podman and the runtime are gray; the container's own network is teal. */
+    #anatomy + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); }
+    .an-box .where { font: 11.5px var(--mono); color: var(--text-dim); }
+    .ns td:first-child, .cg td:first-child { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="00-01-why-containers.html">00-01 Why containers</a>
+  <a href="00-02-images-registries.html">00-02 Images</a>
+  <a href="00-03-namespaces-cgroups.html">00-03 Namespaces + cgroups</a>
+  <a href="00-04-run-and-build.html">00-04 Run + build</a>
+  <a href="00-05-why-orchestration.html">00-05 Why orchestration</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 00 · Lesson 03 · ~55 min</span>
+  <h1>What a container really is: namespaces and cgroups</h1>
+  <p class="lede">The Linux kernel has no object called "container". It has <b>namespaces</b>, which decide what a process can <b>see</b>, and <b>cgroups</b>, which decide how much it may <b>use</b>.
+    A container is an ordinary process started with new namespaces and placed in a cgroup. Once you have seen that with your own eyes, Pods, resource limits and <code>OOMKilled</code> stop being magic.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the container's processes and files</span>
+    <span class="chip c-spec">desired state: the limits you set (memory.max, cpu.max)</span>
+    <span class="chip c-plumbing">plumbing: kernel, podman, runtime, host processes</span>
+    <span class="chip c-podnet">the container's own network</span>
+    <span class="chip c-actual">running, within budget</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">The book's glossary: a container is a "lightweight environment for running modern apps. Each container is a virtual operating system with its own process tree, filesystem, shared memory, and more.
+    One container runs one application process." Chapter 4 then says a Pod is "a collection of kernel namespaces" shared by its containers, and assumes you know what that means. This lesson is that knowledge.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="anatomy">1. See it: one kernel, two views</h2>
+  <p>Everything runs on the same kernel. What differs is the set of namespaces a process was started in, and the cgroup it is counted in.</p>
+  <div class="card" data-anim>
+    <div class="anatomy">
+      <div class="an-box a" style="--i:0"><b>Host</b> <span class="where">one Linux machine</span>
+        <div class="an-box c-plumbing a" style="--i:1"><b>Linux kernel</b> <span class="where">one, shared</span>
+          <p>keeps the tables: which process is in which namespaces and which cgroup</p>
+          <div class="an-row">
+            <div class="an-box c-plumbing a" style="--i:2"><b>Host namespaces</b><p>the default set every process starts in</p>
+              <div class="an-row">
+                <div class="an-box c-plumbing a" style="--i:3"><b>your shell</b><p>sees every process, the real network, the real <code>/</code></p></div>
+                <div class="an-box c-plumbing a" style="--i:4"><b>podman, crun</b><p>ask the kernel for the new namespaces</p></div>
+              </div>
+            </div>
+            <div class="an-box c-workload a" style="--i:5"><b>New namespaces = "the container"</b><p>pid · mnt · net · uts · ipc · user · cgroup</p>
+              <div class="an-row">
+                <div class="an-box c-workload a" style="--i:6"><b>app</b><p>PID 1 in here. Sees only itself, its own <code>/</code>, its own <code>eth0</code></p></div>
+              </div>
+            </div>
+          </div>
+          <div class="an-box c-spec a" style="--i:7"><b>cgroup of the container</b> <span class="where">/sys/fs/cgroup/…/libpod-&lt;id&gt;.scope</span>
+            <p>the budget: <code>memory.max</code> · <code>cpu.max</code> · <code>pids.max</code>. The kernel counts every page and every CPU microsecond against it</p></div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">Namespaces = what you can <b>see</b>. cgroups = what you can <b>use</b>. Two separate mechanisms; a container engine simply uses both at once.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="isolate-flow">2. See it: <code>podman run</code>, one wall at a time</h2>
+  <p>One command: <code>podman run -d --name web --memory 64m --cpus 0.5 …</code>. Watch the kernel build the container, then break its budget twice. Twelve steps.</p>
+  <div class="card">
+    <div id="isolate-scene"></div>
+    <p class="muted small">PIDs, inode numbers and usage values are examples. On a Kubernetes node the same steps happen with other names: kubelet → containerd → <code>runc</code>
+      (<a href="../01-big-picture/01-02-architecture.html#runtime">lesson 01-02</a>). The kernel calls are identical.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Nothing is emulated</h4><p>Each wall is a different <b>answer</b> from the same kernel. "List processes" returns a short list. "Open <code>/etc/passwd</code>" resolves inside another directory tree.</p></div>
+    <div class="card"><h4>Walls are per kind</h4><p>Seven kinds of namespace, each chosen separately. Share one, keep the others private: that is how two containers get one IP address in a Pod (<a href="#isolate-12">step 12</a>).</p></div>
+    <div class="card"><h4>The host sees everything</h4><p>From the host's namespaces a container is fully visible: its processes, its files, its cgroup counters. Isolation points one way.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Processes on one server could see and signal each other, fight over port 80, read each other's files, and one runaway job could eat all memory and take the machine down.
+      The only real wall was a separate (virtual) machine.</p></div>
+    <div class="card"><h4>Why they were built</h4><p><b>Namespaces</b> (added one kind at a time, from 2002 on) so many "private systems" can share one kernel. <b>cgroups</b> (Google, in the kernel since 2008) so a shared machine can be
+      divided fairly and a greedy process hurts only itself.</p></div>
+    <div class="card"><h4>Where you meet them</h4><p>Every container engine. systemd puts every service in its own cgroup. In Kubernetes: a Pod's shared network is a net namespace; <code>resources.limits</code> become <code>cpu.max</code> and <code>memory.max</code>;
+      <code>OOMKilled</code> and CPU throttling are cgroup events.</p></div>
+  </div>
+  <div class="callout why">
+    <strong>Why does this matter for Kubernetes?</strong>
+    Three things you will debug for the rest of this course are plain kernel facts from this page. A container killed with exit code <b>137</b>: it crossed <code>memory.max</code>.
+    An app that is slow but "only uses 50% CPU": it is throttled by <code>cpu.max</code>. Two containers in one Pod that reach each other on <code>localhost</code>: one shared net namespace.
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="namespaces">4. Namespaces: what a process can see</h2>
+  <div class="table-scroll">
+    <table class="fields ns" style="min-width: 680px">
+      <tr><th>Namespace</th><th>Gives the process its own…</th><th>So inside the container…</th><th>Without it</th></tr>
+      <tr><td>pid</td><td>process ID numbers and process tree</td><td>the app is PID 1 and <code>ps</code> shows only the container's processes</td><td>it could see and signal every process on the host</td></tr>
+      <tr><td>mnt</td><td>list of mounted filesystems, so its own <code>/</code></td><td><code>/</code> is the image's layers plus the writable layer (<a href="00-02-images-registries.html#layers">lesson 00-02</a>); volumes are extra mounts</td><td>it would see the host's files and libraries: dependency hell again</td></tr>
+      <tr><td>net</td><td>network stack: interfaces, IP addresses, routes, firewall rules, port numbers</td><td>it has its own <code>lo</code> and <code>eth0</code>, and can listen on port 80 even if the host or ten other containers do too</td><td>all apps would fight over the host's ports</td></tr>
+      <tr><td>uts</td><td>hostname and domain name</td><td><code>hostname</code> prints the container's name or ID</td><td>changing the hostname would rename the host</td></tr>
+      <tr><td>ipc</td><td>System V IPC objects and POSIX message queues (shared memory segments, semaphores)</td><td>its shared memory is invisible to other containers</td><td>apps could attach to each other's shared memory</td></tr>
+      <tr><td>user</td><td>user and group ID numbers, and capabilities</td><td>it can be <code>root</code> (uid 0) inside while being an unprivileged user outside</td><td>root in the container would be root on the host</td></tr>
+      <tr><td>cgroup</td><td>view of the cgroup tree</td><td><code>/sys/fs/cgroup</code> shows its own cgroup as the root</td><td>it could read the host's cgroup layout</td></tr>
+      <tr><td>time</td><td>offsets of the boot-time and monotonic clocks</td><td>rarely used; container engines leave it shared</td><td>nothing breaks</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Eight kinds exist today (<code>namespaces(7)</code>). The book's chapter 4 names five when it describes a Pod: <b>mnt, net, ipc, pid, uts</b>. It leaves out user, cgroup and time; they are not part of what a Pod shares.
+    The wall-clock time is <b>not</b> namespaced: a container cannot have its own date.</p>
+  <div class="grid">
+    <div class="card"><h4>How a namespace is made</h4><p>Three system calls. <code>clone()</code> starts a child in new namespaces. <code>unshare()</code> moves the calling process into new ones. <code>setns()</code> joins existing ones:
+      that is <code>podman exec</code> and <code>kubectl exec</code>.</p></div>
+    <div class="card"><h4>How you see one</h4><p>Each process has links in <code>/proc/&lt;pid&gt;/ns/</code>, one per kind, like <code>net:[4026533247]</code>. The number names the namespace.
+      <b>Same number = same namespace.</b> <code>lsns</code> lists them all.</p></div>
+    <div class="card"><h4>How long it lives</h4><p>As long as a process is in it (or something holds it open). When the last process exits, the kernel removes it. No daemon, no cleanup job.</p></div>
+  </div>
+  <div class="callout" id="user-ns">
+    <strong>The user namespace and rootless podman</strong>
+    Inside the container <code>id</code> prints <code>uid=0(root)</code>. On the host, the same process runs as <b>you</b>. A map translates:
+    <code>/proc/&lt;pid&gt;/uid_map</code> reads "container ID · host ID · how many". Container uid 0 → your uid; container uids 1–65536 → a range of otherwise unused host uids from <code>/etc/subuid</code>.
+    So a process that breaks out of the container arrives on the host as an ordinary user. This is why podman needs no <code>sudo</code> and no daemon.
+    <b>Kubernetes</b> today: containers share the node's user namespace unless the Pod sets <code>hostUsers: false</code>; "run as non-root" is otherwise a policy you set per Pod (Module 05).
+  </div>
+
+  <h3 id="capabilities">Preview: capabilities</h3>
+  <p>Even "root" in a container is not all-powerful. Linux splits root's power into about 40 <b>capabilities</b> (<code>CAP_NET_ADMIN</code> = configure the network, <code>CAP_SYS_ADMIN</code> = mount and much more, <code>CAP_SYS_TIME</code> = set the clock …).
+    A container engine gives a container's root only a short list.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>podman's default set (11)</th><th>Typical capabilities a container does not get</th></tr>
+      <tr><td><code>CHOWN</code> <code>DAC_OVERRIDE</code> <code>FOWNER</code> <code>FSETID</code> <code>KILL</code> <code>NET_BIND_SERVICE</code> <code>SETFCAP</code> <code>SETGID</code> <code>SETPCAP</code> <code>SETUID</code> <code>SYS_CHROOT</code></td>
+        <td><code>SYS_ADMIN</code> (mount, namespaces) · <code>NET_ADMIN</code> (interfaces, firewall) · <code>NET_RAW</code> (raw sockets, <code>ping</code>) · <code>SYS_MODULE</code> (kernel modules) · <code>SYS_TIME</code> · <code>SYS_PTRACE</code> · <code>SYS_BOOT</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small">The list is what <code>podman info</code> printed on the course's reference machine (podman 5.8, 2026-12-02); <code>/usr/share/containers/containers.conf</code> sets it. Docker's default also includes <code>NET_RAW</code>, <code>MKNOD</code>, <code>AUDIT_WRITE</code>.
+    Change it per container with <code>--cap-drop</code> / <code>--cap-add</code>. Two more filters sit beside capabilities: <b>seccomp</b> (a list of allowed system calls) and <b>SELinux</b> or AppArmor labels.
+    In Kubernetes all of these are fields of a container's <code>securityContext</code> (Module 05).</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="cgroups">5. cgroups: how much a process may use</h2>
+  <p>A <b>control group</b> is a named set of processes with counters and limits. On a modern system (cgroup <b>v2</b>) all cgroups form one tree, mounted at <code>/sys/fs/cgroup</code>.
+    Every directory is a cgroup; every file in it is a counter you read or a limit you write.</p>
+  <div class="table-scroll">
+    <table class="fields cg" style="min-width: 680px">
+      <tr><th>File</th><th>What it is</th><th>Default</th><th>podman flag</th><th>When the limit is hit</th></tr>
+      <tr><td>memory.max</td><td>hard memory limit, in bytes</td><td><code>max</code> (none)</td><td><code>--memory 64m</code></td><td>the kernel tries to reclaim; if it cannot, the <b>OOM killer</b> kills a process in the cgroup</td></tr>
+      <tr><td>memory.current</td><td>memory in use now, in bytes</td><td></td><td></td><td>(a counter)</td></tr>
+      <tr><td>memory.events</td><td>event counters: <code>max</code>, <code>oom</code>, <code>oom_kill</code> …</td><td>all 0</td><td></td><td><code>oom_kill</code> counts processes killed</td></tr>
+      <tr><td>memory.swap.max</td><td>how much swap the cgroup may use</td><td><code>max</code></td><td><code>--memory-swap</code> (memory + swap together)</td><td>no more swapping out</td></tr>
+      <tr><td>cpu.max</td><td>CPU time allowed per period: <code>quota period</code>, in microseconds</td><td><code>max 100000</code></td><td><code>--cpus 0.5</code></td><td>the cgroup is <b>throttled</b>: paused until the next period. Nothing is killed</td></tr>
+      <tr><td>cpu.stat</td><td>CPU counters: <code>usage_usec</code>, <code>nr_periods</code>, <code>nr_throttled</code>, <code>throttled_usec</code></td><td></td><td></td><td><code>nr_throttled</code> grows</td></tr>
+      <tr><td>cpu.weight</td><td>share of CPU <b>when there is a fight</b>: 1 to 10000</td><td><code>100</code></td><td><code>--cpu-shares</code></td><td>never a hard limit: only a ratio between busy neighbors</td></tr>
+      <tr><td>pids.max</td><td>how many processes and threads may exist</td><td><code>max</code>; podman sets <b>2048</b></td><td><code>--pids-limit</code></td><td><code>fork()</code> fails with "Resource temporarily unavailable"</td></tr>
+      <tr><td>cgroup.procs</td><td>the PIDs in this cgroup</td><td></td><td></td><td></td></tr>
+      <tr><td>cgroup.controllers</td><td>which controllers (cpu, memory, io, pids …) are available here</td><td></td><td></td><td>a controller that is not listed cannot be limited here</td></tr>
+    </table>
+  </div>
+
+  <h3 id="cpu-max">CPU: a quota per period</h3>
+  <div class="formula wrap rule" id="cpu-formula">
+    <span class="eq"><code>cpu.max</code> = "<span class="s-spec" data-sym="quota">quota</span> <span class="s-plumbing" data-sym="period">period</span>" &nbsp;(microseconds)</span>
+    <span class="eq"><span class="s-spec" data-sym="limit">CPU limit</span> = <span class="s-spec" data-sym="quota">quota</span> ÷ <span class="s-plumbing" data-sym="period">period</span></span>
+  </div>
+  <p><code>--cpus 0.5</code> writes <code>50000 100000</code>: in every 100 ms window, all processes of the cgroup together may run for 50 ms. When the 50 ms are spent, they wait for the next window.
+    <code>max 100000</code> means no quota.</p>
+
+  <h3 id="memory-max">Memory: a hard line</h3>
+  <div class="formula wrap rule" id="mem-formula">
+    <span class="eq"><code>memory.max</code> = <span class="s-spec" data-sym="limit">limit in MiB</span> × 1024 × 1024 &nbsp;(bytes)</span>
+    <span class="eq"><span class="s-workload" data-sym="want">memory the app touches</span> &gt; <code>memory.max</code>, and nothing can be reclaimed → <span class="s-fail" data-sym="kill">OOM kill</span>: SIGKILL, exit code 128 + 9 = 137</span>
+  </div>
+  <div class="callout warn">
+    <strong>CPU is compressible. Memory is not.</strong>
+    Too little CPU makes an app <b>slow</b>: the kernel can always make it wait. Too little memory makes it <b>dead</b>: a page that is in use cannot be taken away, so the only way out is to kill.
+    Kubernetes inherits this exactly: over a CPU limit = throttled, over a memory limit = <code>OOMKilled</code> and restarted (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">lesson 02-04</a>).
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book does not mention cgroup versions. Kubernetes moved to <b>cgroup v2</b> (stable since 1.25); cgroup v1, with one tree per controller and other file names
+    (<code>memory.limit_in_bytes</code>, <code>cpu.cfs_quota_us</code>), is <b>deprecated since Kubernetes 1.35</b>: by default the kubelet refuses to start on a cgroup v1 node (the kubelet setting <code>failCgroupV1: false</code> overrides that; removal will follow). Current distributions no longer boot with v1. This lesson teaches v2 only.
+    Check yours: <code>stat -fc %T /sys/fs/cgroup</code> prints <code>cgroup2fs</code>.</div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How is "one container runs one process" enforced?</h4><p>It is not. It is a convention (the book's glossary states it): one concern per container, so it can be scaled, restarted and logged on its own. A container may fork children; they share its namespaces and cgroup.</p></div>
+    <div class="card"><h4>Why is PID 1 special?</h4><p>In a pid namespace, PID 1 is "init": when it exits, the kernel kills every other process there and the container is over. And signals it has no handler for are ignored, which is why some containers take 10 seconds to stop.</p></div>
+    <div class="card"><h4>Where is the container's filesystem on the host?</h4><p>A normal directory: the overlay mount of its layers. From the host, <code>/proc/&lt;pid&gt;/root/</code> is a window into it.</p></div>
+    <div class="card"><h4>Does <code>free</code> inside a container show its limit?</h4><p>No. <code>/proc/meminfo</code> is not namespaced: it shows the host's memory. Old runtimes (Java 8, some Node versions) sized themselves from it and got OOM-killed. Modern runtimes read the cgroup files.</p></div>
+    <div class="card"><h4>What is NOT isolated?</h4><p>The kernel itself, its version and modules; the system clock; most of <code>/proc/sys</code>; the hardware. Anything not covered by a namespace is shared by definition.</p></div>
+    <div class="card"><h4>Who creates the namespaces: podman?</h4><p>podman prepares the image and a config file, then calls a small <b>OCI runtime</b> (<code>crun</code> on Fedora, <code>runc</code> elsewhere). That program makes the kernel calls, starts your process and exits. No daemon stays in between.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What namespaces and cgroups are NOT</strong>
+    Not a security guarantee on their own: they were built for resource sharing, and the kernel is one big shared attack surface (<a href="00-01-why-containers.html#ship-7">lesson 00-01, step 7</a>).
+    Not a reservation: a limit is a ceiling, not a promise that the memory is there. Not Kubernetes Namespaces: those are a way to group API objects
+    (<a href="../02-workloads/02-05-namespaces.html">lesson 02-05</a>) and have nothing to do with kernel namespaces but the name.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: build a container by hand, then read a real one</h2>
+  <div class="book-vs"><b>The book; here</b> The book stays above this layer: its first look inside a container is <code>kubectl exec</code> in chapter 4. Here you use the kernel's own tools on a Linux host:
+    <code>lsns</code> and <code>unshare</code> (package <code>util-linux</code>, installed on every distribution), <code>/proc</code>, <code>/sys/fs/cgroup</code>, and podman.</div>
+
+  <h3>Your shell's namespaces</h3>
+  <pre class="code"><span class="pr">$ </span>ls -l /proc/$$/ns
+<span class="out">lrwxrwxrwx. 1 you you 0 Dec  2 10:14 cgroup -&gt; 'cgroup:[4026531835]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 ipc -&gt; 'ipc:[4026531839]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 mnt -&gt; 'mnt:[4026531832]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 net -&gt; 'net:[4026531833]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 pid -&gt; 'pid:[4026531836]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 time -&gt; 'time:[4026531834]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 user -&gt; 'user:[4026531837]'
+lrwxrwxrwx. 1 you you 0 Dec  2 10:14 uts -&gt; 'uts:[4026531838]'</span>
+<span class="pr">$ </span>lsns
+<span class="out">        NS TYPE   NPROCS   PID USER COMMAND
+4026531832 mnt       209  2496 you  /usr/lib/systemd/systemd --user
+4026531833 net       156  2496 you  /usr/lib/systemd/systemd --user
+4026531836 pid       230  2496 you  /usr/lib/systemd/systemd --user
+…</span></pre>
+  <p class="muted small">Example output, shortened (two helper links, <code>pid_for_children</code> and <code>time_for_children</code>, are left out). <code>$$</code> is your shell's PID. The numbers around 4026531832–4026531840 are the <b>initial</b> namespaces every Linux system boots with.
+    Without <code>sudo</code>, <code>lsns</code> lists only namespaces of your own processes.</p>
+
+  <h3 id="unshare">A container by hand: <code>unshare</code></h3>
+  <pre class="code"><span class="pr">$ </span>unshare --user --map-root-user --pid --fork --mount-proc --uts --net bash
+<span class="pr"># </span>id
+<span class="out">uid=0(root) gid=0(root) groups=0(root),65534(nobody)</span>
+<span class="pr"># </span>ps -e
+<span class="out">    PID TTY          TIME CMD
+      1 pts/1    00:00:00 bash
+     12 pts/1    00:00:00 ps</span>
+<span class="pr"># </span>hostname box &amp;&amp; hostname
+<span class="out">box</span>
+<span class="pr"># </span>ip -brief addr
+<span class="out">lo               DOWN</span>
+<span class="pr"># </span>readlink /proc/$$/ns/pid /proc/$$/ns/net
+<span class="out">pid:[4026533311]
+net:[4026533313]</span>
+<span class="pr"># </span>exit</pre>
+  <p class="muted small">Example output. The prompt changes to <code>#</code> because you are uid 0 <b>in the new user namespace</b>. Open a second terminal while it runs: <code>hostname</code> there is unchanged, and
+    <code>ps -e | grep bash</code> shows this bash with its real, large PID. After <code>exit</code> the namespaces are gone.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>What breaks without it</th></tr>
+      <tr><td>--user</td><td>new user namespace</td><td>The other flags need root. An unprivileged user may create a user namespace, and inside it holds the capabilities to create the rest.</td></tr>
+      <tr><td>--map-root-user</td><td>writes the uid map: uid 0 inside = your uid outside</td><td>You would be <code>nobody</code> (65534) inside, with no rights.</td></tr>
+      <tr><td>--pid --fork</td><td>new pid namespace; <code>--fork</code> starts <code>bash</code> as a child, so it becomes PID 1 there</td><td>Without <code>--fork</code>, bash itself stays in the old pid namespace and only its children enter the new one; the first child becomes PID 1 and when it exits, bash cannot start anything more (<code>fork: Cannot allocate memory</code>).</td></tr>
+      <tr><td>--mount-proc</td><td>new mount namespace, with a fresh <code>/proc</code> mounted in it</td><td><code>ps</code> reads <code>/proc</code>: with the host's <code>/proc</code> it would still list every host process.</td></tr>
+      <tr><td>--uts</td><td>new hostname namespace</td><td><code>hostname box</code> would be refused (or, as real root, rename your machine).</td></tr>
+      <tr><td>--net</td><td>new, empty network namespace</td><td>You would share the host's interfaces and ports.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">What this "container" lacks: its own root filesystem (you still see the host's <code>/</code>; an engine mounts an image and switches root with <code>pivot_root</code>), a network connection, and a cgroup. podman adds those.</p>
+
+  <h3>The same, as podman does it</h3>
+  <pre class="code"><span class="pr">$ </span>podman run -d --name web --memory 64m --memory-swap 64m --cpus 0.5 docker.io/library/busybox:1.37 sleep 3600
+<span class="pr">$ </span>PID=$(podman inspect web --format '{{.State.Pid}}'); echo $PID
+<span class="out">48211</span>
+<span class="pr">$ </span>lsns -p $PID
+<span class="out">        NS TYPE   NPROCS   PID USER COMMAND
+4026531834 time      231  2496 you  /usr/lib/systemd/systemd --user
+4026532870 user        3 48190 you  /usr/bin/pasta …
+4026533239 cgroup      1 48211 you  sleep 3600
+4026533243 mnt         1 48211 you  sleep 3600
+4026533244 uts         1 48211 you  sleep 3600
+4026533245 ipc         1 48211 you  sleep 3600
+4026533246 pid         1 48211 you  sleep 3600
+4026533247 net         1 48211 you  sleep 3600</span>
+<span class="pr">$ </span>readlink /proc/$$/ns/net /proc/$PID/ns/net        <span class="cm"># your shell's, then the container's</span>
+<span class="out">net:[4026531833]
+net:[4026533247]</span>
+<span class="pr">$ </span>grep NSpid /proc/$PID/status                      <span class="cm"># its PID in each pid namespace, outermost first</span>
+<span class="out">NSpid:  48211   1</span>
+<span class="pr">$ </span>cat /proc/$PID/uid_map                            <span class="cm"># container uid · host uid · count</span>
+<span class="out">         0       1000          1
+         1     524288      65536</span></pre>
+  <p class="muted small">Example output; every number differs on your machine. Read it as: six namespaces were made for this container (cgroup, mnt, uts, ipc, pid, net); <code>time</code> is the host's; the <code>user</code> namespace
+    is the one rootless podman keeps for all your containers. A container started by root (or by containerd on a Kubernetes node) shows the host's user namespace instead.</p>
+
+  <h3>Its cgroup</h3>
+  <pre class="code"><span class="pr">$ </span>cat /proc/$PID/cgroup
+<span class="out">0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-3f1c0b6a9d2e….scope/container</span>
+<span class="pr">$ </span>CG=/sys/fs/cgroup$(podman inspect web --format '{{.State.CgroupPath}}'); echo $CG
+<span class="out">/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-3f1c0b6a9d2e….scope</span>
+<span class="pr">$ </span>cat $CG/memory.max $CG/cpu.max $CG/pids.max
+<span class="out">67108864
+50000 100000
+2048</span>
+<span class="pr">$ </span>cat $CG/memory.current $CG/memory.events
+<span class="out">397312
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+sock_throttled 0</span>
+<span class="pr">$ </span>podman stats --no-stream web
+<span class="out">ID            NAME  CPU %  MEM USAGE / LIMIT  MEM %  NET IO   BLOCK IO  PIDS  CPU TIME   AVG CPU %
+3f1c0b6a9d2e  web   0.00%  397.3kB / 67.11MB  0.59%  0B / 0B  0B / 0B   1     12.3ms     0.00%</span></pre>
+  <p class="muted small">Example output. The path shape is rootless podman on a systemd host: your user's slice, then one <code>libpod-&lt;container id&gt;.scope</code> per container (the process itself sits in a sub-cgroup named <code>container</code>).
+    As root, and on Kubernetes nodes, the tree differs (<code>machine.slice</code>, <code>kubepods.slice/…</code>); the files are the same. <code>podman stats</code> reads exactly these files.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>--memory 64m</td><td>writes <code>memory.max</code> = 64 × 1024² = 67108864</td><td>no limit</td><td>Units: <code>b</code>, <code>k</code>, <code>m</code>, <code>g</code>, all binary (<code>m</code> = MiB).</td></tr>
+      <tr><td>--memory-swap 64m</td><td>memory <b>plus</b> swap together. Equal to <code>--memory</code> = no swap for this container</td><td>twice <code>--memory</code></td><td>With swap allowed, an app over its limit first gets slow (swapping), then is killed. Kubernetes nodes usually run without swap.</td></tr>
+      <tr><td>--cpus 0.5</td><td>writes <code>cpu.max</code> = <code>50000 100000</code></td><td>no limit</td><td>Rootless: needs the <code>cpu</code> controller delegated to your user (<code>cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/cgroup.controllers</code> lists it). Fedora does that; if yours does not, podman says so.</td></tr>
+      <tr><td>--pids-limit N</td><td>writes <code>pids.max</code></td><td>2048</td><td>Stops a fork bomb inside one container.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. OOM-killed by <code>memory.max</code> (the scene's step 8)</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --name hungry --memory 64m --memory-swap 64m docker.io/library/python:3.13-alpine \
+    python3 -c "data = b'x' * 200_000_000; print('survived')"
+<span class="pr">$ </span>echo $?
+<span class="out">137</span>
+<span class="pr">$ </span>podman inspect hungry --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}'
+<span class="out">OOMKilled=true ExitCode=137</span>
+<span class="pr">$ </span>journalctl -k --since "2 minutes ago" | grep -i "out of memory"
+<span class="out">kernel: Memory cgroup out of memory: Killed process 51877 (python3) total-vm:211604kB, anon-rss:63512kB, …</span></pre>
+    The program asked for 200 MB with a 64 MiB budget. Nothing printed: SIGKILL cannot be caught, so there is no stack trace and no log line from the app. The only witnesses are the exit code, podman's record and the kernel log.
+    <b>Fix:</b> give it what it needs, or make it need less.
+    <pre class="code"><span class="pr">$ </span>podman rm hungry
+<span class="pr">$ </span>podman run --rm --memory 256m --memory-swap 256m docker.io/library/python:3.13-alpine \
+    python3 -c "data = b'x' * 200_000_000; print('survived')"
+<span class="out">survived</span></pre>
+    Example output. In Kubernetes this exact event reads <code>Last State: Terminated · Reason: OOMKilled · Exit Code: 137</code> in <code>kubectl describe pod</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. Throttled by <code>cpu.max</code> (step 10)</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --rm docker.io/library/busybox:1.37 sh -c 'time sh -c "i=0; while [ \$i -lt 3000000 ]; do i=\$((i+1)); done"'
+<span class="out">real    0m 4.10s
+user    0m 4.08s</span>
+<span class="pr">$ </span>podman run --rm --cpus 0.5 docker.io/library/busybox:1.37 sh -c 'time sh -c "i=0; while [ \$i -lt 3000000 ]; do i=\$((i+1)); done"; grep throttled /sys/fs/cgroup/cpu.stat'
+<span class="out">real    0m 8.21s
+user    0m 4.09s
+nr_throttled 82
+throttled_usec 4093127</span></pre>
+    The same work (<code>user</code>: about 4 s of CPU) took twice as long on the clock (<code>real</code>): half of every 100 ms window the loop stood still. Nothing failed; it was just slow.
+    <span class="muted small">If <code>nr_throttled</code> prints 0: the counters belong to the cgroup that holds the limit. With crun the process sits in a sub-cgroup (<code>container</code>) of the scope that has <code>cpu.max</code>. Read the scope's file on the host while the container runs (give it a <code>--name</code>): <code>cat /sys/fs/cgroup$(podman inspect --format '{{.State.CgroupPath}}' &lt;name&gt;)/cpu.stat</code>.</span>
+    <b>Fix:</b> raise <code>--cpus</code>, or accept the speed. Example output; your times differ, the 2 : 1 ratio does not.
+  </div>
+  <div class="tryit">
+    <strong>C. Out of PIDs</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --rm --pids-limit 10 docker.io/library/busybox:1.37 sh -c 'for i in $(seq 1 20); do sleep 30 &amp; done; wait'
+<span class="out">sh: can't fork: Resource temporarily unavailable</span></pre>
+    <code>pids.max</code> = 10: the shell plus nine sleeps fit; the next <code>fork()</code> is refused. The container is contained: your host does not notice. <b>Fix:</b> a limit that matches the app (a thread counts as a PID here: a JVM needs hundreds).
+  </div>
+  <div class="tryit">
+    <strong>D. Preview of a Pod: two containers, one network namespace (step 12)</strong>
+    <pre class="code"><span class="pr">$ </span>podman run -d --name side --network container:web docker.io/library/busybox:1.37 sleep 3600
+<span class="pr">$ </span>SIDE=$(podman inspect side --format '{{.State.Pid}}')
+<span class="pr">$ </span>readlink /proc/$PID/ns/net /proc/$SIDE/ns/net     <span class="cm"># the same number twice</span>
+<span class="pr">$ </span>readlink /proc/$PID/ns/pid /proc/$SIDE/ns/pid     <span class="cm"># two different numbers</span>
+<span class="pr">$ </span>podman rm -f side web</pre>
+    <code>side</code> joined <code>web</code>'s network namespace instead of getting its own: one IP address, one <code>localhost</code>, one set of ports. Their process lists and filesystems stay separate.
+    That is the core of a Kubernetes Pod (<a href="../02-workloads/02-01-pod-theory.html#namespaces">lesson 02-01</a>).
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: host ⊃ kernel ⊃ namespaces ⊃ processes, and the cgroup that holds the budget. Screenshot it or print it.
+    Each number is a step of <a href="#isolate-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A <b>container</b> = normal process(es) + new <b>namespaces</b> (what they see) + a <b>cgroup</b> (what they may use). The kernel has no "container" object.</li>
+      <li>Namespaces: <b>pid</b> (process tree, PID 1), <b>mnt</b> (own <code>/</code>), <b>net</b> (own interfaces, IPs, ports), <b>uts</b> (hostname), <b>ipc</b> (shared memory), <b>user</b> (uid map: root inside, you outside), <b>cgroup</b>, <b>time</b>.</li>
+      <li>See them: <code>/proc/&lt;pid&gt;/ns/*</code> and <code>lsns</code>. Same inode number = same namespace. Make them: <code>unshare</code>. Join them: <code>setns</code> (<code>podman exec</code>).</li>
+      <li>cgroup v2: one tree at <code>/sys/fs/cgroup</code>. <code>memory.max</code> in bytes, <code>cpu.max</code> = "quota period" in µs, <code>pids.max</code>.</li>
+      <li>CPU limit = quota ÷ period. Over it: <b>throttled</b> (slow, alive). Over <code>memory.max</code>: <b>OOM-killed</b>, exit code 137, <code>OOMKilled: true</code>.</li>
+      <li>Capabilities split root's power; a container gets a short list. Rootless podman adds a user namespace on top.</li>
+      <li>Share a namespace between containers and you have the idea of a <b>Pod</b>: one net namespace = one IP.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/00-03_namespaces_cgroups/</code></strong>
+    You build a container by hand with <code>unshare</code>, then start a podman container with a memory and a CPU limit and find its namespaces and its cgroup files on the host.
+    You get one container OOM-killed and join a second container to the first one's network namespace. <code>check.py</code> reads podman, <code>/proc</code> and <code>/sys/fs/cgroup</code> (read-only):
+    namespace inodes differ where they should and match where they should, <code>memory.max</code> and <code>cpu.max</code> hold the right numbers, and <code>OOMKilled</code> is <code>true</code>.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book: assumed knowledge (glossary, page 292; used by chapter 4, pages 38–39)</strong>
+    Chapter 4 explains Pods as shared kernel namespaces, chapters 4 and 16 use resource limits, and chapter 16 talks about capabilities and non-root containers; all assume this lesson.
+    Covered here is the book's glossary row: a container is a lightweight "virtual OS" with its own process tree, filesystem and shared memory, and one container runs one application process (taught here as a convention, not a kernel rule).
+    Added here, beyond the book: every namespace kind, the system calls, the user namespace and rootless mode, capabilities, the cgroup v2 files, the CPU quota math, the OOM killer, and all of section 7.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, Terminology, ch 4 ·
+      <a href="https://man7.org/linux/man-pages/man7/namespaces.7.html">man7.org: namespaces(7)</a> ·
+      <a href="https://man7.org/linux/man-pages/man7/pid_namespaces.7.html">pid_namespaces(7)</a> (PID 1, signals) ·
+      <a href="https://man7.org/linux/man-pages/man7/user_namespaces.7.html">user_namespaces(7)</a> (uid maps) ·
+      <a href="https://man7.org/linux/man-pages/man7/capabilities.7.html">capabilities(7)</a> ·
+      <a href="https://man7.org/linux/man-pages/man1/unshare.1.html">unshare(1)</a> · <a href="https://man7.org/linux/man-pages/man8/lsns.8.html">lsns(8)</a> ·
+      <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">kernel.org: Control Group v2</a> (<code>cpu.max</code>, <code>memory.max</code>, <code>memory.events</code>, <code>pids.max</code>, defaults) ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html">docs.podman.io: podman-run</a> (<code>--memory</code>, <code>--memory-swap</code>, <code>--cpus</code>, <code>--pids-limit</code>, <code>--network container:</code>) ·
+      <a href="https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md">podman: rootless tutorial</a> (subuid, cgroup delegation) ·
+      <a href="https://github.com/opencontainers/runtime-spec/blob/main/config-linux.md">OCI runtime spec: Linux configuration</a> (namespaces, cgroups in <code>config.json</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/cgroups/">kubernetes.io: About cgroup v2</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/">kubernetes.io: User Namespaces</a> (<code>hostUsers</code>).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="00-02-images-registries.html"><small>◀ Back</small>00-02 · Images, layers and registries</a>
+    <a class="next" href="00-04-run-and-build.html"><small>Next ▶</small>00-04 · Run and build containers with podman</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="00-03-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, num } = K8sLab;
+
+  /* ── 2. podman run, one wall at a time: a stepped system scene (K8sLab.scene) ──
+     The command: podman run -d --name web --memory 64m --cpus 0.5 <image>. PIDs and inode numbers are examples. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const LIMIT = 64, CPUS = 0.5;
+    const mem = (mib, limit = LIMIT) => ({ bar: Math.min(1, mib / limit), barText: `${mib} of ${limit} MiB` });
+    const cpu = (used, limit = CPUS) => ({ bar: Math.min(1, used / limit), barText: `${num(used, 2)} of ${num(limit, 2)} CPU` });
+    const m = (ns, pid, memory, cpus) => ({ ns, pid, memory, cpus });
+    const show = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: false }]));
+    const ctrLabel = (list) => ({ ctrns: { label: `New namespaces: ${list}`, narrow: { label: `ns: ${list}` } } });
+    const ALL = "pid mnt net uts ipc user";
+
+    K8sLab.scene($("isolate-scene"), {
+      id: "isolate", label: "A host with one Linux kernel: your shell, podman and crun in the host namespaces; the container's process, root filesystem and network interface in new namespaces; and a cgroup with a memory and a CPU limit",
+      size: { w: 624, h: 720 }, narrow: { layout: "column", gap: 90, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "host", label: "Host · one Linux machine", members: ["kernel"], narrow: { label: "Host" } },
+        { id: "kernel", label: "One Linux kernel, shared by everything below", kind: "plumbing", members: ["hostns", "ctrns", "pod2", "cg"], narrow: { label: "One Linux kernel" } },
+        { id: "hostns", label: "Host namespaces", members: ["you", "podman", "crun"] },
+        { id: "ctrns", label: "New namespaces = the container", kind: "workload", members: ["app", "rootfs", "eth"], narrow: { label: "The container" } },
+        { id: "pod2", label: "Container 2", kind: "workload", members: ["side"] },
+        { id: "cg", label: "cgroup of the container: its budget", members: ["memc", "cpuc"], narrow: { label: "cgroup: its budget" } },
+      ],
+      nodes: [
+        { id: "you", x: 140, y: 190, kind: "plumbing", icon: "user", label: "Your shell", sub: "PID 4242" },
+        { id: "podman", x: 270, y: 190, kind: "plumbing", icon: "tool", label: "podman", sub: "prepares image + config" },
+        { id: "crun", x: 400, y: 190, kind: "plumbing", icon: "runtime", label: "crun", sub: "OCI runtime" },
+        { id: "app", x: 140, y: 410, kind: "workload", icon: "container", label: "app", sub: "the process", badgeAt: [0, -52] },
+        { id: "rootfs", x: 270, y: 410, kind: "workload", icon: "image", label: "Own /", sub: "image layers" },
+        { id: "eth", x: 400, y: 410, kind: "podnet", icon: "proxy", label: "Own eth0", sub: "own IP + ports" },
+        { id: "side", x: 530, y: 410, kind: "workload", icon: "container", label: "sidecar", sub: "own pid, own /" },
+        { id: "memc", x: 190, y: 610, kind: "spec", icon: "memory", label: "memory.max", sub: "67108864 bytes", bar: { label: "memory", kind: "workload", w: 110 } },
+        { id: "cpuc", x: 390, y: 610, kind: "spec", icon: "clock", label: "cpu.max", sub: "50000 100000", bar: { label: "CPU", kind: "workload", w: 110 } },
+      ],
+      wires: [
+        { id: "you-podman", from: "you", to: "podman" },
+        { id: "podman-crun", from: "podman", to: "crun" },
+        { id: "crun-app", from: "crun", to: "app", via: [[400, 300], [140, 300]], labelAt: 0.5, labelOffset: [0, -12] },
+        { id: "app-rootfs", from: "app", to: "rootfs" },
+        { id: "rootfs-eth", from: "rootfs", to: "eth", arrow: false, dashed: true },
+        { id: "side-eth", from: "side", to: "eth" },
+        { id: "app-mem", from: "app", to: "memc", labelAt: 0.5, labelOffset: [-40, 0] },
+        { id: "app-cpu", from: "app", to: "cpuc", via: [[140, 520], [390, 520]] },
+      ],
+      packets: { sys: { kind: "plumbing", label: "system calls: clone, unshare, mount, write a cgroup file" }, use: { kind: "workload", label: "memory pages and CPU time, counted by the cgroup" }, net: { kind: "podnet", label: "network traffic" } },
+      legend: [{ kind: "workload", label: "used, of the limit", shape: "bar" }],
+      metrics: [
+        { id: "ns", label: "New namespaces" },
+        { id: "pid", label: "PID in / out" },
+        { id: "memory", label: "Memory", unit: "MiB", kind: "actual" },
+        { id: "cpus", label: "CPU", kind: "actual" },
+      ],
+      detailTitle: "What you can check", detailClass: "wire",
+      state: { nodes: { app: { hidden: true }, rootfs: { hidden: true }, eth: { hidden: true }, side: { hidden: true }, memc: { hidden: true }, cpuc: { hidden: true } }, wires: { "rootfs-eth": { hidden: true } } },
+      steps: [
+        { name: "Host", title: "One kernel, and every process sees everything",
+          body: ["Before any container: every process on the machine is in the <b>same</b> set of namespaces, the ones the system booted with.", "Your shell can list all processes, sees the real network interfaces and the real root directory.", "Each of those views is a namespace. A process can be given a new one, of each kind separately."],
+          changes: [["~", "all processes share the host's namespaces"]],
+          metrics: m(0, "–", "–", "–"),
+          detail: `${S("sys", "$ readlink /proc/$$/ns/pid /proc/$$/ns/net /proc/$$/ns/mnt")}\npid:[4026531836]\nnet:[4026531833]\nmnt:[4026531832]\n\n${S("sys", "$ ps -e | wc -l")}\n231          ${S("sys", "← every process on the machine")}`,
+          state: { focus: ["you"] } },
+        { name: "Run", title: "podman run: prepare, then ask the runtime",
+          body: ["<code>podman run -d --name web --memory 64m --cpus 0.5 …</code>", "podman stacks the image's layers into a root filesystem and writes a <code>config.json</code>: which program to start, which namespaces to create, which cgroup limits to set.", "It hands both to <b>crun</b>, the OCI runtime. Only crun talks to the kernel about containers."],
+          tip: { label: "On a Kubernetes node", html: "kubelet → containerd → runc. Same config format (the OCI runtime spec), same kernel calls." },
+          changes: [["+", "root filesystem from the image"], ["+", "config.json: namespaces + limits"]],
+          metrics: m(0, "–", "–", "–"),
+          detail: `${S("sys", "config.json (OCI runtime spec), shortened")}\n"process": { "args": ["sleep", "3600"] },\n"linux": {\n  "namespaces": [ {"type":"pid"}, {"type":"mount"}, {"type":"network"},\n                  {"type":"uts"}, {"type":"ipc"}, {"type":"cgroup"} ],\n  ${S("spec", '"resources": { "memory": {"limit": 67108864},')}\n  ${S("spec", '               "cpu": {"quota": 50000, "period": 100000} } }')}`,
+          state: { focus: ["you", "podman", "crun"], flows: [{ path: ["you-podman", "podman-crun"], packet: "sys", count: 2, period: 2.4 }] } },
+        { name: "pid", title: "A new pid namespace: the app is PID 1",
+          body: ["crun calls <code>clone()</code> with flags for new namespaces. The child process is the container's first process.", "In the new <b>pid</b> namespace it has PID <b>1</b> and sees no other process. On the host the same process has an ordinary PID, here 48211.", "When PID 1 exits, the kernel ends every process left in that namespace: the container is over."],
+          changes: [["+", "pid namespace"], ["~", "one process, two PIDs: 1 inside, 48211 outside"]],
+          metrics: m(1, "1 / 48211", "–", "–"),
+          detail: `${S("sys", "$ podman exec web ps")}           ${S("sys", "# inside")}\nPID   USER     COMMAND\n    1 root     sleep 3600\n\n${S("sys", "$ grep NSpid /proc/48211/status")}   ${S("sys", "# from the host")}\nNSpid:  48211   ${S("wl", "1")}`,
+          state: { focus: ["crun", "app"], groups: ctrLabel("pid"), nodes: { ...show("app"), app: { hidden: false, sub: "PID 1 here", badge: "host PID 48211" } },
+            wires: { "crun-app": { label: "clone(CLONE_NEWPID …)" } }, flows: [{ wire: "crun-app", packet: "sys", count: 2, period: 2.2 }] } },
+        { name: "mnt", title: "A new mount namespace: its own /",
+          body: ["In its own <b>mnt</b> namespace the process gets its own table of mounts.", "crun mounts the image's layer stack there and switches the root to it (<code>pivot_root</code>). <code>/</code> is now the image; the host's files are out of reach.", "Volumes, later, are simply more mounts in this table."],
+          changes: [["+", "mnt namespace"], ["+", "<code>/</code> = image layers + writable layer"]],
+          metrics: m(2, "1 / 48211", "–", "–"),
+          detail: `${S("sys", "$ podman exec web cat /etc/os-release")}     ${S("sys", "# the image's files")}\n${S("wl", "(busybox has none; alpine would say Alpine Linux)")}\n\n${S("sys", "$ ls /proc/48211/root/")}                    ${S("sys", "# the host looking in")}\nbin  dev  etc  home  proc  root  sys  tmp  usr  var`,
+          state: { focus: ["app", "rootfs"], groups: ctrLabel("pid mnt"), nodes: { ...show("app", "rootfs"), app: { hidden: false, sub: "PID 1 here" } }, flows: [{ wire: "app-rootfs", packet: "use", count: 2, period: 2.2 }] } },
+        { name: "net uts ipc", title: "Own network, own hostname, own shared memory",
+          body: ["<b>net</b>: a private network stack with its own loopback and <code>eth0</code>, its own IP address and its own port numbers. Port 80 in here is not port 80 on the host.", "<b>uts</b>: its own hostname (the container ID, unless you set one). <b>ipc</b>: its own shared-memory segments and semaphores.", "How traffic gets in from outside (port mapping) is lesson 00-04."],
+          changes: [["+", "net, uts, ipc namespaces"], ["+", "own <code>eth0</code>, own port space"]],
+          metrics: m(5, "1 / 48211", "–", "–"),
+          detail: `${S("sys", "$ readlink /proc/$$/ns/net /proc/48211/ns/net")}\nnet:[4026531833]         ${S("sys", "← your shell")}\n${S("pod", "net:[4026533247]")}         ${S("sys", "← the container: a different number")}\n\n${S("sys", "$ podman exec web hostname")}\n3f1c0b6a9d2e`,
+          state: { focus: ["app", "eth", "rootfs"], groups: ctrLabel("pid mnt net uts ipc"), nodes: { ...show("app", "rootfs", "eth"), app: { hidden: false, sub: "PID 1 here" } }, wires: { "rootfs-eth": { hidden: false } } } },
+        { name: "user", title: "The user namespace: root inside, you outside",
+          body: ["Rootless podman starts the container in a <b>user</b> namespace with a uid map: uid 0 inside is <b>your</b> uid outside.", "The process believes it is root and may do root things <b>to its own namespaces</b>. To the host it is an unprivileged user.", "Even inside, root is trimmed: it holds only a short list of <b>capabilities</b>."],
+          tip: { label: "How to see it", html: "<code>cat /proc/&lt;pid&gt;/uid_map</code> and <code>grep Cap /proc/&lt;pid&gt;/status</code>." },
+          changes: [["+", "user namespace (+ a cgroup namespace)"], ["~", "uid 0 inside = your uid outside"]],
+          metrics: m(7, "1 / 48211", "–", "–"),
+          detail: `${S("sys", "$ podman exec web id -u")}\n0\n${S("sys", "$ ps -o user= -p 48211")}\nyou\n\n${S("sys", "$ cat /proc/48211/uid_map")}      ${S("sys", "inside · outside · count")}\n         0       1000          1\n         1     524288      65536`,
+          state: { focus: ["app"], groups: { ctrns: { label: `New namespaces: ${ALL} cgroup`, lit: true, narrow: { label: "ns: all 7" } } }, nodes: { ...show("app", "rootfs", "eth"), app: { hidden: false, sub: "PID 1 · uid 0 here", badge: "host: uid 1000" } }, wires: { "rootfs-eth": { hidden: false } } } },
+        { name: "cgroup", tag: "idea", title: "The cgroup: a budget the kernel enforces",
+          body: ["Namespaces limit what the process <b>sees</b>. They do not stop it from using all the RAM and every CPU.", "So the process is also put in its own <b>cgroup</b>. Your flags became two files: <code>memory.max</code> = 67108864 (64 MiB) and <code>cpu.max</code> = 50000 100000 (half a CPU).", "The kernel charges every memory page and every microsecond of CPU to this cgroup, including children the app forks."],
+          changes: [["+", "cgroup <code>libpod-&lt;id&gt;.scope</code>"], ["+", "memory.max 64 MiB · cpu.max 0.5 CPU · pids.max 2048"]],
+          metrics: m(7, "1 / 48211", "20 / 64", "0.2 / 0.5"),
+          detail: `${S("sys", "$ CG=/sys/fs/cgroup$(podman inspect web --format '{{.State.CgroupPath}}')")}\n${S("sys", "$ cat $CG/memory.max $CG/cpu.max $CG/pids.max")}\n${S("spec", "67108864")}\n${S("spec", "50000 100000")}\n2048\n${S("sys", "$ cat $CG/memory.current")}\n${S("ok", "20971520")}`,
+          state: { focus: ["app", "memc", "cpuc"], groups: { ...ctrLabel(ALL), cg: { lit: true } }, nodes: { ...show("app", "rootfs", "eth", "memc", "cpuc"), app: { hidden: false, sub: "PID 1 here" }, memc: { hidden: false, ...mem(20) }, cpuc: { hidden: false, ...cpu(0.2) } },
+            wires: { "rootfs-eth": { hidden: false }, "app-mem": { label: "charged" } }, flows: [{ wire: "app-mem", packet: "use", count: 2, period: 2 }, { wire: "app-cpu", packet: "use", count: 2, period: 2, phase: 0.5 }] } },
+        { name: "OOM", tag: "problem", title: "Break it: the app wants more than memory.max",
+          body: ["A request makes the app load a 200 MB file into memory. At 64 MiB the cgroup is full.", "The kernel first tries to reclaim pages (drop caches, swap). There is nothing to reclaim, so its <b>OOM killer</b> sends SIGKILL to a process in the cgroup.", "No warning, no stack trace: the process cannot catch SIGKILL. It was PID 1, so the container is gone. Exit code <b>137</b> = 128 + signal 9."],
+          tip: { label: "How to see it", html: "<code>podman inspect web --format '{{.State.OOMKilled}}'</code> → <code>true</code>. The kernel log says <code>Memory cgroup out of memory: Killed process …</code>." },
+          changes: [["!", "memory 64 of 64 MiB: limit hit"], ["!", "OOM kill: exit code 137"], ["-", "the container's process"]],
+          metrics: m(7, "killed", { value: "64 / 64", tone: "fail" }, "0 / 0.5"),
+          detail: `${S("sys", "$ cat $CG/memory.events")}\nmax 37\noom 1\n${S("bad", "oom_kill 1")}\n\n${S("sys", "$ podman inspect web --format '{{.State.OOMKilled}} {{.State.ExitCode}}'")}\n${S("bad", "true 137")}\n\n${S("sys", "$ journalctl -k | tail -1")}\n${S("bad", "Memory cgroup out of memory: Killed process 48211 (python3)")}`,
+          state: { focus: ["app", "memc"], groups: { ...ctrLabel(ALL), cg: { tone: "fail", label: "cgroup · memory.max reached", narrow: { label: "cgroup · full" } } },
+            nodes: { ...show("app", "rootfs", "eth", "memc", "cpuc"), app: { hidden: false, tone: "fail", sub: "wants 200 MB", badge: "SIGKILL · exit 137", badgeTone: "fail" }, memc: { hidden: false, tone: "fail", ...mem(64), badge: "OOM", badgeTone: "fail" }, cpuc: { hidden: false, ...cpu(0) } },
+            wires: { "rootfs-eth": { hidden: false }, "app-mem": { tone: "fail", label: "over the limit" } } } },
+        { name: "More RAM", tag: "fix", title: "Fix: a limit that matches what the app needs",
+          body: ["Measure first: how much does the app really use at its peak? Then set the limit above that: here <code>--memory 256m</code>.", "A new container starts; a limit cannot bring the dead one back. In Kubernetes the kubelet restarts an OOM-killed container by itself, and it will be killed again until you change the limit or the app.", "The other fix is in the code: stream the file instead of loading it whole."],
+          changes: [["~", "memory.max 64 → 256 MiB"], ["+", "a new container: running"]],
+          metrics: m(7, "1 / 51020", "212 / 256", "0.2 / 0.5"),
+          detail: `${S("sys", "$ podman rm web")}\n${S("sys", "$ podman run -d --name web")} ${S("spec", "--memory 256m")} ${S("sys", "--cpus 0.5 …")}\n${S("sys", "$ cat $CG/memory.max")}\n${S("spec", "268435456")}\n${S("sys", "$ cat $CG/memory.events | grep oom_kill")}\n${S("ok", "oom_kill 0")}`,
+          state: { focus: ["app", "memc"], groups: ctrLabel(ALL), nodes: { ...show("app", "rootfs", "eth", "memc", "cpuc"), app: { hidden: false, sub: "PID 1 here", badge: "running", badgeTone: "actual" }, memc: { hidden: false, sub: "268435456 bytes", ...mem(212, 256) }, cpuc: { hidden: false, ...cpu(0.2) } },
+            wires: { "rootfs-eth": { hidden: false } }, flows: [{ wire: "app-mem", packet: "use", count: 3, period: 2 }] } },
+        { name: "Throttle", tag: "problem", title: "Break it: the app wants 2 CPUs and has half of one",
+          body: ["Traffic rises; the app's threads could use 2 full CPUs. <code>cpu.max</code> allows 50 ms of CPU time per 100 ms window.", "After 50 ms the kernel <b>freezes</b> the cgroup's threads until the next window. Nothing is killed and nothing is logged.", "What you notice: requests take four times as long, while dashboards say \"CPU 50%\". The truth is in <code>cpu.stat</code>."],
+          tip: { label: "How to see it", html: "<code>nr_throttled</code> and <code>throttled_usec</code> in the cgroup's <code>cpu.stat</code> keep growing." },
+          changes: [["!", "wants 2 CPU, gets 0.5: throttled 75% of the time"], ["~", "nothing killed: only slow"]],
+          metrics: m(7, "1 / 51020", "212 / 256", { value: "0.5 / 0.5", tone: "fail" }),
+          detail: `${S("sys", "$ cat $CG/cpu.max")}\n${S("spec", "50000 100000")}\n${S("sys", "$ grep -E 'nr_|throttled' $CG/cpu.stat")}\nnr_periods 600\n${S("bad", "nr_throttled 598")}\n${S("bad", "throttled_usec 89700000")}`,
+          state: { focus: ["app", "cpuc"], groups: { ...ctrLabel(ALL), cg: { tone: "fail", label: "cgroup · cpu.max reached", narrow: { label: "cgroup · throttled" } } },
+            nodes: { ...show("app", "rootfs", "eth", "memc", "cpuc"), app: { hidden: false, sub: "wants 2 CPUs", badge: "slow", badgeTone: "fail" }, memc: { hidden: false, sub: "268435456 bytes", ...mem(212, 256) }, cpuc: { hidden: false, tone: "fail", ...cpu(0.5), badge: "throttled", badgeTone: "fail" } },
+            wires: { "rootfs-eth": { hidden: false }, "app-cpu": { tone: "fail" } }, flows: [{ wire: "app-cpu", packet: "use", count: 6, period: 4, spread: 0.3 }] } },
+        { name: "More CPU", tag: "fix", title: "Fix: raise the quota, or accept the speed",
+          body: ["<code>--cpus 2</code> writes <code>200000 100000</code>: 200 ms of CPU time per 100 ms window, enough for two threads at full speed.", "CPU is <b>compressible</b>: too little only slows the app down. Memory is not: too little kills it. Plan limits with that difference in mind.", "Many teams set a memory limit always and a CPU limit only where one app must not crowd out others."],
+          changes: [["~", "cpu.max 50000 → 200000 per 100000"], ["~", "throttling stops"]],
+          metrics: m(7, "1 / 51020", "212 / 256", "1.9 / 2"),
+          detail: `${S("sys", "$ podman update --cpus 2 web")}        ${S("sys", "# a cgroup limit can change while it runs")}\n${S("sys", "$ cat $CG/cpu.max")}\n${S("spec", "200000 100000")}\n${S("sys", "$ grep nr_throttled $CG/cpu.stat")}\n${S("ok", "nr_throttled 598")}                   ${S("sys", "← stopped growing")}`,
+          state: { focus: ["app", "cpuc"], groups: ctrLabel(ALL), nodes: { ...show("app", "rootfs", "eth", "memc", "cpuc"), app: { hidden: false, sub: "PID 1 here", badge: "full speed", badgeTone: "actual" }, memc: { hidden: false, sub: "268435456 bytes", ...mem(212, 256) }, cpuc: { hidden: false, sub: "200000 100000", ...cpu(1.9, 2) } },
+            wires: { "rootfs-eth": { hidden: false } }, flows: [{ wire: "app-cpu", packet: "use", count: 5, period: 2 }] } },
+        { name: "Pod", tag: "idea", title: "Share one namespace and you have a Pod",
+          body: ["A second container starts with <code>--network container:web</code>. It gets its own pid and mnt namespaces, but <b>joins</b> the first one's net namespace.", "Both now have the same IP address and reach each other on <code>localhost</code>. They cannot both listen on the same port.", "This is what a Kubernetes <b>Pod</b> is: containers that share the net, ipc and uts namespaces. Lesson 02-01 starts here."],
+          tip: { label: "How to see it", html: "<code>readlink /proc/&lt;pid&gt;/ns/net</code> prints the <b>same</b> number for both containers; <code>…/ns/pid</code> prints two different ones." },
+          changes: [["+", "container 2: own pid + mnt, <b>shared</b> net"], ["~", "one IP, one localhost for both"]],
+          metrics: m("7 + 4", "1 / 51020", "212 / 256", "0.2 / 2"),
+          detail: `${S("sys", "$ readlink /proc/51020/ns/net /proc/51377/ns/net")}\n${S("pod", "net:[4026533247]")}\n${S("pod", "net:[4026533247]")}      ${S("ok", "← the same namespace")}\n${S("sys", "$ readlink /proc/51020/ns/pid /proc/51377/ns/pid")}\npid:[4026533246]\npid:[4026533502]      ${S("sys", "← two process trees")}`,
+          state: { focus: ["app", "eth", "side"], groups: { ...ctrLabel(ALL), pod2: { label: "Container 2", lit: true } }, nodes: { ...show("app", "rootfs", "eth", "memc", "cpuc", "side"), app: { hidden: false, sub: "PID 1 here" }, eth: { hidden: false, badge: "shared by both", badgeTone: "actual" }, side: { hidden: false, badge: "PID 1 too" }, memc: { hidden: false, sub: "268435456 bytes", ...mem(212, 256) }, cpuc: { hidden: false, sub: "200000 100000", ...cpu(0.2, 2) } },
+            wires: { "rootfs-eth": { hidden: false } }, flows: [{ wire: "side-eth", packet: "net", count: 2, period: 2 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 00-03-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "00-03");
+
+  /* ── 5a. cpu.max: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("cpu-formula"), {
+      says: `The kernel cuts time into equal windows (the <b>period</b>). In each window, all processes of the cgroup together may run for at most the <b>quota</b>. Quota ÷ period is how many CPUs' worth of work that is.`,
+      readAloud: [
+        ["the file cpu.max holds", { say: "the quota", key: "quota" }, "and", { say: "the period", key: "period" }, "in microseconds"],
+        [{ say: "the CPU limit", key: "limit" }, "equals", { say: "the quota", key: "quota" }, "divided by", { say: "the period", key: "period" }],
+      ],
+      symbolsTitle: "Symbols and words",
+      symbols: [
+        { symbol: P("spec", "quota"), name: "quota", key: "quota", means: "CPU time the cgroup may use per window, summed over all its threads and all CPUs. The word max = no limit.", example: "50000 µs = 50 ms" },
+        { symbol: P("plumbing", "period"), name: "period", key: "period", means: "Length of one window. The default, and what podman and Kubernetes use.", example: "100000 µs = 100 ms" },
+        { symbol: P("spec", "CPU limit"), name: "CPUs", key: "limit", means: "How many CPUs of work fit in the quota. Can be above 1: quota 200000 = two CPUs flat out.", example: "0.5" },
+        { symbol: "µs", name: "microsecond", say: "microseconds", means: "A millionth of a second. 1000 µs = 1 ms.", example: "100000 µs = 0.1 s" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> <code>--cpus N</code> writes quota = N × 100000. Kubernetes <code>limits.cpu: 500m</code> writes the same file: 500m = 0.5 CPU = <code>50000 100000</code>.`,
+      parts: [
+        { key: "quota", fig: "quota", means: "The number you set (through <code>--cpus</code>).", depends: "your flag" },
+        { key: "period", fig: "period", means: "The window. Leave it alone.", depends: "a default" },
+        { key: "limit", fig: "limit gets wait", means: "The ceiling on the cgroup's CPU use.", depends: "quota and period" },
+      ],
+      buildTitle: "How the numbers are built",
+      buildSteps: [
+        { math: `--cpus 0.5 → ${P("spec", "quota")} = 0.5 × 100000 = 50000`, caption: "podman turns CPUs into microseconds per window.", step: 0, key: "quota" },
+        { math: `${P("spec", "limit")} = 50000 ÷ 100000 = 0.5 CPU`, caption: "Half of every window.", step: 2, key: "limit" },
+        { math: `wants 2, gets min(2, 0.5) = 0.5`, caption: "The app can use at most the limit.", step: 4 },
+        { math: `waiting = 1 − 0.5 ÷ 2 = 75%`, caption: "The share of its wanted run time that it spends frozen.", step: 5 },
+      ],
+      figure: { kind: "ladder", label: "From the quota and the period in cpu.max to the CPU limit, what the app gets, and how much of the time it is throttled", digits: 2,
+        data: () => ({ quota: 50000, period: 100000, want: 2 }),
+        rows: [
+          { key: "quota", label: "quota µs", kind: "spec", unit: "us", digits: 0, calc: (d) => d.quota, full: (d) => Math.max(d.quota, d.period * 2) },
+          { key: "period", label: "period µs", kind: "plumbing", unit: "us", digits: 0, calc: (d) => d.period },
+          { key: "limit", label: "CPU limit", kind: "spec", unit: "cpu", total: true, calc: (d) => d.quota / d.period, how: (d, v, t) => `${t(d.quota)} ÷ ${t(d.period)}`, full: (d) => Math.max(2, d.want, d.quota / d.period) },
+          { key: "want", label: "app wants", kind: "workload", unit: "cpu", calc: (d) => d.want },
+          { key: "gets", label: "app gets", kind: "actual", unit: "cpu", calc: (d, v) => Math.min(d.want, v.limit), how: (d, v, t) => `min(${t(d.want)}, ${t(v.limit)})` },
+          { key: "wait", label: "throttled %", kind: "fail", calc: (d, v) => (1 - v.gets / d.want) * 100, digits: 0, full: () => 100, how: (d, v, t) => `(1 − ${t(v.gets)} ÷ ${t(d.want)}) × 100` },
+        ],
+        results: [{ token: "limit", label: "CPU limit", kind: "spec" }, { token: "wait", label: "throttled %", kind: "fail", digits: 0 }] },
+      steps: [
+        { stage: "quota", title: "The quota", html: `<code>cpu.max</code> starts with <b>{quota|0}</b>: microseconds of CPU time per window.` },
+        { stage: "period", title: "The period", html: `Then <b>{period|0}</b>: the window is {period|0} µs = 100 ms long.` },
+        { stage: "limit", title: "The limit in CPUs", html: `{quota|0} ÷ {period|0} = <b class="s-spec">{limit} CPU</b>.` },
+        { stage: "want", title: "What the app wants", html: `Its threads could keep <b>{want} CPUs</b> busy.` },
+        { stage: "gets", title: "What it gets", html: `The smaller of the two: <b class="s-actual">{gets} CPU</b>.` },
+        { stage: "wait", title: "Throttled", html: `It stands still for <b>{wait|0}%</b> of the time it wanted to run. Slow, never killed.` },
+      ],
+      whatIf: [
+        { label: "--cpus 2", set: { quota: 200000 }, step: 5, html: `<code>cpu.max</code> = <code>200000 100000</code>: limit <b>{limit} CPU</b> (before: {limit.before}). The app gets {gets}; throttled <b>{wait|0}%</b> (before: {wait.before|0}%).` },
+        { label: "--cpus 0.25", set: { quota: 25000 }, step: 5, html: `Limit <b>{limit} CPU</b>: 25 ms per window. Throttled <b>{wait|0}%</b> of the wanted time (before: {wait.before|0}%).` },
+        { label: "The app only wants 0.3 CPU", set: { want: 0.3 }, step: 5, html: `It wants {want}, the limit is {limit}: it gets all of <b>{gets}</b> and is throttled <b>{wait|0}%</b>. A limit above the need costs nothing.` },
+        { label: "Kubernetes limits.cpu: 500m", set: { quota: 50000 }, step: 2, html: `500m = 0.5 CPU. The kubelet writes the same <code>{quota|0} {period|0}</code> into the container's cgroup: limit <b>{limit} CPU</b>. Same file, same math.` },
+        { label: "A 4-thread app wants 4 CPUs", set: { want: 4 }, step: 5, html: `Four threads burn the 50 ms quota in 12.5 ms of wall time, then all four wait 87.5 ms: throttled <b>{wait|0}%</b>. More threads do not help under a quota.` },
+      ],
+      whatIfReset: "Back to --cpus 0.5, wants 2",
+      whatIfHint: "Pick one. The bars and the two results change.",
+      why: [
+        `<b>Why a quota per window, and not "50% of one core"?</b> The quota is time, summed over every thread on every core. It works the same on a 2-core laptop and a 96-core server.`,
+        `<b>Why throttle instead of kill?</b> CPU time can always be handed out later. Waiting is safe.`,
+        `<b>What about no limit?</b> <code>max 100000</code>: the cgroup takes what it wants; under contention <code>cpu.weight</code> decides who gets how much.`,
+      ],
+      again: [
+        { href: "#isolate-10", label: "Scene, step 10", note: "the throttled app." },
+        { href: "../02-workloads/02-03-pod-manifests.html#units-formula", label: "02-03 Pod manifests", note: "the unit <code>m</code> (millicores) in <code>resources</code>." },
+      ],
+    });
+  }
+
+  /* ── 5b. memory.max and the OOM killer: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const MIB = 1024 * 1024;
+    K8sLab.explain($("mem-formula"), {
+      says: `The limit is a number of <b>bytes</b> in one file. The kernel counts the cgroup's memory against it. When the count reaches the limit and nothing can be freed, a process in the cgroup is killed.`,
+      readAloud: [
+        ["memory.max equals", { say: "the limit in mebibytes", key: "limit" }, "times 1024 times 1024"],
+        ["when", { say: "the memory the app touches", key: "want" }, "is more than memory.max, and nothing can be reclaimed, there is", { say: "an OOM kill", key: "kill" }],
+      ],
+      symbolsTitle: "Symbols and words",
+      symbols: [
+        { symbol: P("spec", "limit"), name: "the limit you set", key: "limit", means: "<code>--memory 64m</code>. podman's m and g are binary: MiB and GiB.", example: "64 MiB" },
+        { symbol: "× 1024 × 1024", name: "MiB to bytes", say: "times 1024 times 1024", means: "1 MiB = 1024 KiB = 1048576 bytes.", example: "64 × 1048576 = 67108864" },
+        { symbol: P("workload", "touches"), name: "memory in use", key: "want", means: "Pages the app has really written to (plus page cache for its files). Reserving address space does not count.", example: "200 MB" },
+        { symbol: P("fail", "OOM kill"), name: "out-of-memory kill", key: "kill", means: "The kernel sends SIGKILL (signal 9). The process cannot catch it or clean up.", example: "exit code 137" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> exit code = 128 + signal number. 137 = killed by signal 9. 143 = terminated by signal 15 (a normal <code>podman stop</code>).`,
+      parts: [
+        { key: "limit", fig: "limit bytes", means: "The ceiling.", depends: "your flag" },
+        { key: "want", fig: "want over", means: "What the app needs at its peak.", depends: "the app and its load" },
+        { key: "kill", fig: "dead code", means: "What happens above the ceiling.", depends: "want > limit" },
+      ],
+      figure: { kind: "ladder", label: "From the memory limit in MiB to bytes, the app's demand, how far over it is, whether it is killed and its exit code", digits: 0,
+        data: () => ({ limit: 64, want: 191 }),
+        rows: [
+          { key: "limit", label: "limit MiB", kind: "spec", unit: "mib", calc: (d) => d.limit, full: (d) => Math.max(d.limit, d.want) },
+          { key: "bytes", label: "memory.max", kind: "spec", calc: (d) => d.limit * MIB, how: (d, v, t) => `${t(d.limit)} × 1024 × 1024`, format: (value) => String(Math.round(value)) },
+          { key: "want", label: "app touches", kind: "workload", unit: "mib", total: true, calc: (d) => d.want },
+          { key: "over", label: "over by MiB", kind: "fail", unit: "mib", calc: (d) => Math.max(0, d.want - d.limit), how: (d, v, t) => `max(0, ${t(d.want)} − ${t(d.limit)})` },
+          { key: "dead", label: "OOM-killed?", kind: "fail", calc: (d, v) => (v.over > 0 ? 1 : 0), full: () => 1, format: (value) => (value >= 0.5 ? "yes" : "no"), how: (d, v, t) => `${t(d.want)} ${d.want > d.limit ? "&gt;" : "≤"} ${t(d.limit)}` },
+          { key: "code", label: "exit code", kind: "plumbing", calc: (d, v) => (v.dead ? 137 : 0), full: () => 137, how: (d, v) => (v.dead ? "128 + 9 (SIGKILL)" : "the app's own: 0") },
+        ],
+        results: [{ token: "dead", label: "OOM-killed", kind: "fail" }, { token: "code", label: "exit code", kind: "plumbing", format: false }] },
+      steps: [
+        { stage: "limit", title: "The limit", html: `<code>--memory {limit}m</code>.` },
+        { stage: "bytes", title: "In the file", html: `<code>memory.max</code> = {limit} × 1024 × 1024 = <b class="s-spec">{bytes.text}</b> bytes.` },
+        { stage: "want", title: "What the app touches", html: `200,000,000 bytes of data = about <b>{want} MiB</b>.` },
+        { stage: "over", title: "Over the limit by", html: `<b>{over} MiB</b>. There is no "a little over": the first page past the limit triggers it.` },
+        { stage: "dead", title: "Killed?", html: `OOM-killed: <b>{dead.text}</b>.` },
+        { stage: "code", title: "Exit code", html: `<b>{code}</b>. That number, and <code>OOMKilled: true</code>, are all the app leaves behind.` },
+      ],
+      whatIf: [
+        { label: "--memory 256m", set: { limit: 256 }, step: 5, html: `<code>memory.max</code> = <b>{bytes.text}</b>. The app touches {want} MiB: over by {over}. OOM-killed: <b>{dead.text}</b> (before: {dead.before.text}); exit code {code}.` },
+        { label: "The app streams: 20 MiB", set: { want: 20 }, step: 5, html: `Fixing the app instead of the limit: {want} MiB under a {limit} MiB limit. OOM-killed: <b>{dead.text}</b>; exit code {code}.` },
+        { label: "Just 1 MiB over", set: { want: 65 }, step: 5, html: `{want} against {limit}: over by {over} MiB. OOM-killed: <b>{dead.text}</b>. The limit is a wall, not a suggestion.` },
+        { label: "Kubernetes limits.memory: 64Mi", set: { limit: 64 }, step: 1, html: `<code>64Mi</code> is the same 64 × 1024² = <b>{bytes.text}</b> bytes, written by the kubelet into the same file. (<code>64M</code>, without the i, would be 64,000,000.)` },
+      ],
+      whatIfReset: "Back to 64 MiB, 200 MB of data",
+      whatIfHint: "Pick one. Watch the verdict and the exit code.",
+      why: [
+        `<b>Why kill, and not just refuse the allocation?</b> Linux hands out memory lazily: the "allocation" succeeded long ago, and the page is only needed now, in the middle of some instruction. There is nobody left to return an error to.`,
+        `<b>Why the whole container?</b> The victim is usually the biggest process in the cgroup. In a one-process container that is PID 1, and when PID 1 dies the container ends.`,
+        `<b>Why no log line from the app?</b> SIGKILL cannot be caught. Look at the exit code, the engine's record and the kernel log.`,
+      ],
+      again: [
+        { href: "#isolate-8", label: "Scene, step 8", note: "the kill." },
+        { href: "../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies", label: "02-04 Pod lifecycle", note: "what Kubernetes does next: restart, with a growing delay." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

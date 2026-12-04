@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>00-05 · Microservices and why we need an orchestrator</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: the six microservices are blue (your workload); the orchestrator is purple (it changes state to match
+       what you declared); hosts, you and SSH are gray; users' traffic is pink. Red only where something is down. */
+    #anatomy + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); }
+    .mono-vs { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
+    .mono-vs .anatomy { margin: 0; grid-template-columns: minmax(0, 1fr); }
+    .mono-vs h4 { margin: 0 0 6px; }
+    .jobs td:first-child { font-weight: 700; white-space: nowrap; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    /* Phone: keep the cheat sheet's 340-unit pictures at 1 : 1 (the same page-local rule as the other modules' last lessons) */
+    @media (max-width: 600px) { #cheat-sheet-figure { padding: 6px 2px; } #cheat-sheet-figure .op-grid .one-picture { padding: 6px 3px; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="00-01-why-containers.html">00-01 Why containers</a>
+  <a href="00-02-images-registries.html">00-02 Images</a>
+  <a href="00-03-namespaces-cgroups.html">00-03 Namespaces + cgroups</a>
+  <a href="00-04-run-and-build.html">00-04 Run + build</a>
+  <a href="00-05-why-orchestration.html">00-05 Why orchestration</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 00 · Lesson 05 · ~40 min</span>
+  <h1>Microservices and why we need an orchestrator</h1>
+  <p class="lede">You can now build and run a container. Real applications are <b>many</b> containers on <b>several</b> machines, and they must stay up at 3 am.
+    This lesson runs such an app by hand until it hurts, and names each pain. The list of pains is the job description of an <b>orchestrator</b>. The rest of the course is about one: Kubernetes.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the microservices, as containers</span>
+    <span class="chip c-controller">the orchestrator: watches, and changes state to match what you asked for</span>
+    <span class="chip c-plumbing">plumbing: hosts, you and your SSH session</span>
+    <span class="chip c-extnet">users' traffic</span>
+    <span class="chip c-actual">running, healthy</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 1, "Important Kubernetes background": the paragraphs on <b>orchestration</b> and <b>microservices</b>, with its six-part e-commerce example, and the glossary entries "Microservices" and "Orchestrator".
+    The book states what an orchestrator does; here you first feel what is missing without one.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="anatomy">1. See it: one big app, or six small ones</h2>
+  <p>The book's example: an online shop with six features. Two ways to build it.</p>
+  <div class="card" data-anim>
+    <div class="mono-vs">
+      <div>
+        <h4>Monolith</h4>
+        <div class="anatomy">
+          <div class="an-box c-workload a" style="--i:0"><b>shop</b> <span class="muted small">one program, one release, one team's worth of merge conflicts</span>
+            <div class="an-row">
+              <div class="an-box a" style="--i:1"><b>web front-end</b></div>
+              <div class="an-box a" style="--i:1"><b>catalog</b></div>
+              <div class="an-box a" style="--i:1"><b>shopping cart</b></div>
+            </div>
+            <div class="an-row">
+              <div class="an-box a" style="--i:2"><b>authentication</b></div>
+              <div class="an-box a" style="--i:2"><b>logging</b></div>
+              <div class="an-box a" style="--i:2"><b>store</b></div>
+            </div>
+            <p>Features call each other as functions, in one process. Scale = copy the whole thing. A bug in one can crash all.</p>
+          </div>
+        </div>
+      </div>
+      <div>
+        <h4>Microservices</h4>
+        <div class="anatomy">
+          <div class="an-box a" style="--i:3"><b>shop</b> <span class="muted small">six small apps that talk over the network (APIs)</span>
+            <div class="an-row">
+              <div class="an-box c-workload a" style="--i:4"><b>web front-end</b><p>container × 3</p></div>
+              <div class="an-box c-workload a" style="--i:5"><b>catalog</b><p>container × 2</p></div>
+              <div class="an-box c-workload a" style="--i:6"><b>shopping cart</b><p>container × 2</p></div>
+            </div>
+            <div class="an-row">
+              <div class="an-box c-workload a" style="--i:7"><b>authentication</b><p>container × 2</p></div>
+              <div class="an-box c-workload a" style="--i:8"><b>logging</b><p>container × 1</p></div>
+              <div class="an-box c-workload a" style="--i:9"><b>store</b><p>container × 1</p></div>
+            </div>
+            <p>Each has its own image, its own team, its own release day, its own number of copies.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">The book: "Consider an e-commerce app with the following six features: web front-end, catalog, shopping cart, authentication, logging, store.
+      To make this a microservices app, you design, develop, deploy, and manage each feature as its own small application." The copy counts (× 3, × 2 …) are an example.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="byhand-flow">2. See it: running the shop by hand</h2>
+  <p>Six services, two servers, you and an SSH session. Four things go wrong; each time, look at what would have had to exist to save you. Eleven steps.</p>
+  <div class="card">
+    <div id="byhand-scene"></div>
+    <p class="muted small">Which service calls which is made up for the picture (the book only names the six). "Done by hand" counts the commands you had to type, as a rough tally.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The containers were never the problem</h4><p>Each <code>podman run</code> worked. What failed was everything <b>between</b> and <b>around</b> them: where they run, who restarts them, how they find each other, how they are replaced.</p></div>
+    <div class="card"><h4>Every fix needed a watcher</h4><p>Restart, reschedule, re-route, roll out: each needs something that is <b>always on</b>, sees the real state, and acts without being asked.</p></div>
+    <div class="card"><h4>The watcher must outlive a host</h4><p>A helper on the same machine dies with the machine. The thing that manages many hosts has to stand outside any one of them.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Teams that moved to containers around 2014 got fast, clean packaging and then drowned in operations: shell scripts that SSH into hosts, a spreadsheet of which port is whose,
+      a pager for every crashed process. Every company wrote its own half-finished scheduler.</p></div>
+    <div class="card"><h4>Why orchestrators were built</h4><p>To take the list of manual jobs (place, start, watch, restart, move, scale, connect, update) and give it to software that does them <b>continuously</b>, the same way for every app.</p></div>
+    <div class="card"><h4>Where you meet them</h4><p>Kubernetes is, in the book's words, "the de facto orchestrator of microservices apps based on containers". Others exist (HashiCorp Nomad, Docker Swarm, the clouds' own services such as Amazon ECS); the ideas are the same.</p></div>
+  </div>
+  <div class="book-vs"><b>The book</b> "An orchestrator is a system or platform that deploys applications and dynamically responds to changes. For example, Kubernetes can: deploy applications, scale them up and down based on demand,
+    self-heal them when things break, perform zero-downtime rolling updates and rollbacks, lots more. The best part is that it does all of this without you having to get involved."
+    Steps 6, 8, 10 and 11 of the scene are that sentence, one clause at a time. <a href="../01-big-picture/01-01-primer.html#what-it-does">Lesson 01-01</a> shows the same four jobs done by Kubernetes.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="parts">4. Microservices and the orchestrator, part by part</h2>
+  <div class="pair">
+    <div class="card comp c-workload" id="microservices">
+      <h4>Microservices <code>a design pattern</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An application built from many small, specialized, independent parts that work together. Each part (a <b>microservice</b>) is its own small application; the parts communicate through APIs over the network.</dd>
+        <dt>Why built</dt><dd>So each part can have its own small team and its own release cycle, and be scaled and updated independently: three more copies of the web front-end on a sale day, without touching the catalog.</dd>
+        <dt>Where</dt><dd>Most large web applications built in the last decade. The most common pattern: <b>one microservice per container</b>; scaling a part = adding or removing containers of it.</dd>
+        <dt>How</dt><dd>Each service has its own image and its own data. A call that used to be a function call is now an HTTP or gRPC request to another service's name.</dd>
+        <dt>Not for</dt><dd>Small apps and small teams: you trade one program for a distributed system, with network failures, versioned APIs and 6 things to deploy instead of 1. A well-built monolith is a fine place to start.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller" id="orchestrator">
+      <h4>Orchestrator <code>Kubernetes · Nomad · Swarm</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>Software that deploys and manages applications across a group of machines, and dynamically responds to changes: more load, a dead host, a new version.</dd>
+        <dt>Why built</dt><dd>A person cannot place, watch and replace hundreds of containers by hand, and should not be woken to restart one.</dd>
+        <dt>Where</dt><dd>It runs on its own machines (in Kubernetes: the control plane) plus a small agent on every host that runs containers.</dd>
+        <dt>How</dt><dd>You <b>declare</b> what you want ("3 copies of web, version 2"). It compares that with what is running, again and again, and acts on every difference. You do not tell it which host or which step.</dd>
+        <dt>Not for</dt><dd>Building images, writing your app, or deciding your architecture. It also does not make a broken app healthy: it will restart a crashing container forever.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields" style="min-width: 560px">
+      <tr><th></th><th>Microservices give you</th><th>and charge you</th></tr>
+      <tr><td><b>Teams</b></td><td>a small team owns one service end to end</td><td>the teams must agree on APIs and keep old versions working</td></tr>
+      <tr><td><b>Releases</b></td><td>each service ships when it is ready</td><td>many deployments a day, across many services: impossible by hand</td></tr>
+      <tr><td><b>Scaling</b></td><td>add containers only where the load is</td><td>something must place them and spread traffic over them</td></tr>
+      <tr><td><b>Failures</b></td><td>a crash in logging need not stop checkout</td><td>every call can now fail or be slow: timeouts, retries, health checks</td></tr>
+      <tr><td><b>Technology</b></td><td>each service picks its language and libraries (its own image)</td><td>more kinds of things to patch</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The left column is the book's list ("their own small development teams and their own release cycles … scale and update each one independently"). The right column is why the same paragraph is followed by Kubernetes.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="jobs">5. The job description of an orchestrator</h2>
+  <div class="table-scroll">
+    <table class="fields jobs" style="min-width: 720px">
+      <tr><th>Job</th><th>By hand, with podman on a few hosts</th><th>What breaks</th><th>In Kubernetes</th></tr>
+      <tr><td>Placement</td><td>you choose a host with enough free RAM and SSH there</td><td>a full host; two copies of a service on the same host</td><td>the <b>scheduler</b> picks a node for every Pod (<a href="../01-big-picture/01-02-architecture.html#scheduler">01-02</a>)</td></tr>
+      <tr><td>Restart</td><td><code>--restart on-failure</code>, or you</td><td>a crashed container stays down</td><td>the <b>kubelet</b> restarts containers per the Pod's <code>restartPolicy</code> (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">02-04</a>)</td></tr>
+      <tr><td>Reschedule</td><td>you notice the dead host and start everything elsewhere</td><td>all containers of that host are gone, restart policy included</td><td><b>controllers</b> create replacement Pods on healthy nodes (<a href="../02-workloads/02-06-deployment-theory.html">02-06</a>)</td></tr>
+      <tr><td>Scale</td><td>more <code>podman run</code> commands, new host ports each</td><td>forgotten copies, port clashes</td><td><code>replicas: 5</code> (<a href="../02-workloads/02-07-deployments-scale.html">02-07</a>)</td></tr>
+      <tr><td>Discovery</td><td>IPs and ports in config files</td><td>a moved container has a new address; callers still use the old one</td><td>a <b>Service</b>: one stable name and address for a group of Pods (Module 03)</td></tr>
+      <tr><td>Rollout</td><td>stop old, start new, hope</td><td>a gap with no service; a bad version is live everywhere at once</td><td><b>rolling updates</b> and rollbacks (<a href="../02-workloads/02-08-rolling-updates.html">02-08</a>)</td></tr>
+      <tr><td>Configuration</td><td><code>-e</code> flags in shell history, files copied to hosts</td><td>hosts that differ; secrets in scripts</td><td>ConfigMaps and Secrets (Module 04)</td></tr>
+      <tr><td>Fair shares</td><td><code>--memory</code>, <code>--cpus</code> per container, sized by guess</td><td>one service starves the others</td><td><code>resources</code> requests and limits, enforced by cgroups (<a href="../02-workloads/02-03-pod-manifests.html#pod-yml">02-03</a>)</td></tr>
+    </table>
+  </div>
+
+  <h3 id="who-restarts">A container died. Who brings it back?</h3>
+  <div class="formula wrap rule" id="heal-formula">
+    <span class="eq">a failed container comes back only if <span class="s-controller" data-sym="watch">something is watching it</span> that <span class="s-actual" data-sym="alive">is itself still alive</span></span>
+  </div>
+  <p>That one condition explains why a restart policy is enough for a crashed process and useless for a dead host.</p>
+
+  <h3 id="toil">How much typing is "by hand"?</h3>
+  <div class="formula wrap rule" id="toil-formula">
+    <span class="eq"><span class="s-fail" data-sym="toil">manual steps per week</span> = <span class="s-workload" data-sym="svc">services</span> × <span class="s-workload" data-sym="rep">copies of each</span> × <span class="s-spec" data-sym="rel">releases per week</span> × <span class="s-plumbing" data-sym="per">steps per container</span></span>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does an orchestrator know what I want?</h4><p>You write it down as <b>desired state</b> ("3 of this image, reachable under this name") and hand it over. It does not run your commands; it keeps your description true. That model is <a href="../01-big-picture/01-03-declarative-model.html">lesson 01-03</a>.</p></div>
+    <div class="card"><h4>Why not a shell script with a loop?</h4><p>That is how every home-made orchestrator starts. Then it needs to survive its own host dying, handle two admins at once, remember state, and roll back. Finished, it is a small Kubernetes.</p></div>
+    <div class="card"><h4>Where does the orchestrator run?</h4><p>Not on the machines it must be able to lose. Kubernetes splits itself: a <b>control plane</b> that decides, on its own nodes, and an agent on every worker (<a href="../01-big-picture/01-02-architecture.html">lesson 01-02</a>).</p></div>
+    <div class="card"><h4>Do I need microservices to use Kubernetes?</h4><p>No. A monolith in one container gains the same restarts, rollouts and scaling. Microservices just make doing without an orchestrator impossible sooner.</p></div>
+    <div class="card"><h4>Is one host with podman ever enough?</h4><p>Yes: a small internal tool, a home server, a CI job. podman with systemd units restarts containers and starts them at boot. The line is crossed when you need more than one host or zero-downtime changes.</p></div>
+    <div class="card"><h4>What is an orchestrator NOT?</h4><p>Not a platform that knows your app: it needs health checks from you to tell "running" from "working". Not free: it is a distributed system you must run, or pay a cloud to run.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: three services by hand, and the four pains</h2>
+  <div class="book-vs"><b>The book; here</b> The book describes the six-service shop in words and goes straight to Kubernetes. Here you run three of the services as plain podman containers on one machine first
+    (the image is <code>localhost/lab-web:1.0</code> from <a href="00-04-run-and-build.html">lesson 00-04</a>, started three times under three names), so the pains are yours before the cure is.</div>
+
+  <h3>A private network, three containers</h3>
+  <pre class="code"><span class="pr">$ </span>podman network create lab-shop
+<span class="pr">$ </span>podman run -d --name catalog --network lab-shop -e GREETING=catalog localhost/lab-web:1.0
+<span class="pr">$ </span>podman run -d --name cart    --network lab-shop -e GREETING=cart    localhost/lab-web:1.0
+<span class="pr">$ </span>podman run -d --name web     --network lab-shop -e GREETING=web -p 8080:8000 localhost/lab-web:1.0
+<span class="pr">$ </span>podman ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}'
+<span class="out">catalog  Up 9 seconds
+cart     Up 6 seconds
+web      Up 3 seconds   0.0.0.0:8080-&gt;8000/tcp</span>
+<span class="pr">$ </span>podman exec web curl -s http://cart:8000          <span class="cm"># one service calls another, by name</span>
+<span class="out">cart · request 1 · served by 5e1b0c7d3f29 as uid 10001</span>
+<span class="pr">$ </span>curl -s localhost:8080                            <span class="cm"># a user, from outside</span>
+<span class="out">web · request 1 · served by a07c44d1e9b3 as uid 10001</span></pre>
+  <p class="muted small">Example output. Three commands, three sets of flags to get right, in an order you chose. Already you are the scheduler.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>network create lab-shop</td><td>a private network of your own. Containers on it get an IP there and can reach each other</td><td>without <code>--network</code>, a rootless container has its own isolated network and no way to another container</td><td>On a network you created, podman runs a small DNS server: every container can be reached by its <b>name</b>.</td></tr>
+      <tr><td>--network lab-shop</td><td>attaches the container to that network</td><td></td><td>Only <code>web</code> publishes a port. <code>cart</code> and <code>catalog</code> are reachable from inside the network only: exactly how internal services should be.</td></tr>
+      <tr><td>http://cart:8000</td><td>name → the container's IP, by podman's DNS; port 8000 = the <b>container</b> port, no mapping involved</td><td></td><td>This is service discovery in its smallest form. It works on <b>one</b> host only.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A crash, and nobody home (the scene's step 3)</strong>
+    <pre class="code"><span class="pr">$ </span>podman exec web curl -s http://cart:8000/crash     <span class="cm"># the lab app exits with code 1 on this path</span>
+<span class="pr">$ </span>podman ps -a --filter name=cart --format '{{.Names}} {{.Status}}'
+<span class="out">cart Exited (1) 4 seconds ago</span>
+<span class="pr">$ </span>podman exec web curl -s -m 3 http://cart:8000      <span class="cm"># the shop's checkout is now broken, until you act</span>
+<span class="out">curl: (6) Could not resolve host: cart</span></pre>
+    Nothing was watching. (Your curl may say "Connection refused" or time out instead: either way, no cart.) <b>Fix:</b> a restart policy: a watcher on the same host.
+    <pre class="code"><span class="pr">$ </span>podman rm cart
+<span class="pr">$ </span>podman run -d --name cart --network lab-shop -e GREETING=cart --restart on-failure:5 localhost/lab-web:1.0
+<span class="pr">$ </span>podman exec web curl -s http://cart:8000/crash; sleep 3
+<span class="pr">$ </span>podman inspect cart --format '{{.State.Status}} restarts={{.RestartCount}}'
+<span class="out">running restarts=1</span></pre>
+    <div class="table-scroll"><table class="fields">
+      <tr><th>--restart value</th><th>Restarts when</th><th>Good to know</th></tr>
+      <tr><td><code>no</code> (default)</td><td>never</td><td></td></tr>
+      <tr><td><code>on-failure[:N]</code></td><td>the process exits with a non-zero code; at most N times</td><td>A clean exit (0) is left alone.</td></tr>
+      <tr><td><code>always</code></td><td>the process exits, whatever the code</td><td>Also brings containers back after a reboot, if the <code>podman-restart</code> systemd service is enabled.</td></tr>
+      <tr><td><code>unless-stopped</code></td><td>like <code>always</code>, but not if you stopped it yourself</td><td></td></tr>
+    </table></div>
+    Example output. Kubernetes has the same idea with other words (<code>Always</code>, <code>OnFailure</code>, <code>Never</code>), plus a growing delay between attempts: <a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">lesson 02-04</a>.
+  </div>
+  <div class="tryit">
+    <strong>B. The host dies (step 5): read, do not do</strong>
+    <p>Imagine the power cable of this machine pulled. <code>web</code>, <code>cart</code>, <code>catalog</code>, their restart policies and podman itself are gone in the same instant. Nothing here can react, because everything that could was on the dead host.
+      You can see the shape of it safely: <code>podman stop web cart catalog</code> is what the outside world would observe. Then start them again.</p>
+    <b>Fix:</b> there is none on one machine. It takes a second host and a watcher that lives somewhere else: the first real argument for an orchestrator's separate control plane.
+  </div>
+  <div class="tryit">
+    <strong>C. Discovery: it moved, and its name went with it (step 7)</strong>
+    <pre class="code"><span class="pr">$ </span>podman rm -f catalog
+<span class="pr">$ </span>podman run -d --name catalog-b --network lab-shop -e GREETING=catalog localhost/lab-web:1.0   <span class="cm"># "rescheduled", under a new name and IP</span>
+<span class="pr">$ </span>podman exec web curl -s -m 3 http://catalog:8000
+<span class="out">curl: (6) Could not resolve host: catalog</span></pre>
+    The replacement is healthy, and nobody can find it: callers know the old name and address. <b>Fix:</b> a stable name that is <b>not</b> the container's own.
+    <pre class="code"><span class="pr">$ </span>podman rm -f catalog-b
+<span class="pr">$ </span>podman run -d --name catalog-b --network lab-shop --network-alias catalog -e GREETING=catalog localhost/lab-web:1.0
+<span class="pr">$ </span>podman exec web curl -s http://catalog:8000
+<span class="out">catalog · request 1 · served by 77c0d9a1b2e4 as uid 10001</span></pre>
+    <code>--network-alias catalog</code> gives the container a second DNS name on that network. Any future replacement started with the same alias is found under <code>catalog</code>.
+    A Kubernetes <b>Service</b> is this idea done properly: one name and one virtual IP for however many healthy copies exist right now, on any node.
+  </div>
+  <div class="tryit">
+    <strong>D. A rollout with a hole in it (step 9)</strong>
+    <pre class="code"><span class="cm"># terminal 2: one request every 0.2 s; prints the HTTP status (000 = no answer)</span>
+<span class="pr">$ </span>while true; do curl -s -o /dev/null -m 1 -w '%{http_code} ' localhost:8080; sleep 0.2; done
+<span class="cm"># terminal 1: "release" a new version of web</span>
+<span class="pr">$ </span>podman rm -f web &amp;&amp; podman run -d --name web --network lab-shop -e GREETING="web v2" -p 8080:8000 localhost/lab-web:1.0
+<span class="out">200 200 200 000 000 000 000 200 200 …</span></pre>
+    Between "old one stopped" and "new one listening", users got nothing. With one copy and one port you cannot avoid it. <b>Fix by hand:</b> start v2 next to v1 on another port, check it, switch a proxy over, stop v1; for every copy; and the reverse to roll back.
+    That procedure, automated and paced, is a <b>rolling update</b> (<a href="../02-workloads/02-08-rolling-updates.html">lesson 02-08</a>). Example output.
+  </div>
+  <pre class="code"><span class="cm"># clean up</span>
+<span class="pr">$ </span>podman rm -f web cart catalog-b &amp;&amp; podman network rm lab-shop</pre>
+
+  <!-- ─────────────────────────────── cheat sheet -->
+  <h2 id="cheat-sheet">Cheat sheet</h2>
+  <p>Module 00 on one page: the pictures of all five lessons. Each number opens the step of that lesson's scene. Print it and pin it up.</p>
+  <div id="cheat-sheet-figure"></div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: six microservices on hosts, the four things that break by hand, and the orchestrator that takes them over. Screenshot it or print it.
+    Each number is a step of <a href="#byhand-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Microservices</b>: an app made of many small, specialized, independent parts that communicate via APIs. The book's shop: web front-end, catalog, shopping cart, authentication, logging, store = 6.</li>
+      <li>Benefits: each service has its own small team and release cycle, and is scaled and updated on its own. Usual pattern: <b>one microservice per container</b>; scale = add or remove containers.</li>
+      <li>The cost: many containers on many hosts. By hand you are the scheduler, the pager, the phone book and the release engineer.</li>
+      <li>Four pains: a <b>crash</b> (fix: something restarts it), a <b>dead host</b> (fix: something elsewhere reschedules), <b>discovery</b> (fix: a stable name), <b>rollouts</b> (fix: replace gradually, roll back).</li>
+      <li>A failed container comes back only if a watcher that is still alive is watching it. A restart policy dies with its host.</li>
+      <li><b>Orchestrator</b>: a system that deploys applications and dynamically responds to changes: deploy, scale, self-heal, zero-downtime rolling updates and rollbacks, without you getting involved. Kubernetes is the de facto one.</li>
+      <li>You declare the desired state; it keeps it true. Next: how.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/00-05_why_orchestration/</code></strong>
+    You run three services of the shop as podman containers on one private network and meet each pain yourself: a crashed container that stays down until you give it a restart policy,
+    a "moved" service that callers cannot find until it gets a stable name, and a release with a gap. <code>check.py</code> reads podman's records: the network, the three running containers, the restart policy and restart count, and the alias.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 1: "Kubernetes primer" (pages 3–5), and the glossary (page 295)</strong>
+    This lesson covers the book's rows: an orchestrator is a system that deploys apps and dynamically responds to changes; microservices are many small, specialized, independent parts forming one app;
+    the six-microservice e-commerce example; their benefits (own small team, own release cycle, scale and update independently); the pattern of one microservice per container, scaled by adding and removing containers;
+    and the glossary entries "Microservices" (features as small apps communicating via APIs) and "Orchestrator" (deploys and manages microservice apps; Kubernetes is the de facto one).
+    Chapters 2, 6, 7 and 10 assume you see <b>why</b> scheduling, self-healing, rollouts and service discovery exist: this lesson.
+    Added here, beyond the book: the monolith for contrast, the costs of microservices, the job-description table, the two rules in section 5, and all of section 7.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 1, Terminology ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html">docs.podman.io: podman-run</a> (<code>--restart</code> policies, <code>--network</code>, <code>--network-alias</code>) ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-network-create.1.html">docs.podman.io: podman-network-create</a> (DNS on user-defined networks) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/">kubernetes.io: Overview</a> (what Kubernetes provides, and what it is not) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy">kubernetes.io: Pod lifecycle, restart policy</a> ·
+      <a href="https://martinfowler.com/articles/microservices.html">martinfowler.com: Microservices</a> (Lewis and Fowler, 2014: the pattern and its costs).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="00-04-run-and-build.html"><small>◀ Back</small>00-04 · Run and build containers with podman</a>
+    <a class="next" href="../01-big-picture/01-01-primer.html"><small>Next ▶</small>01-01 · Kubernetes primer</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="00-01-picture.js"></script>
+<script src="00-02-picture.js"></script>
+<script src="00-03-picture.js"></script>
+<script src="00-04-picture.js"></script>
+<script src="00-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, num } = K8sLab;
+
+  /* ── 2. Running the shop by hand: a stepped system scene (K8sLab.scene) ──
+     The book's six microservices on two hosts; a third host and an orchestrator join later. Who calls whom is made up. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const m = (ctrs, hosts, hand, shop) => ({ ctrs, hosts, hand, shop });
+    const H1 = ["web", "cart", "catalog"], H2 = ["auth", "logging", "store"];
+    const dead = (ids, badge = "gone") => Object.fromEntries(ids.map((id) => [id, { tone: "fail", badge, badgeTone: "fail" }]));
+    const calls = [{ wire: "users-web", packet: "req", count: 2, period: 2.4 }, { wire: "web-cart", packet: "req", count: 1, period: 2.4, phase: 0.3 }, { wire: "cart-catalog", packet: "req", count: 1, period: 2.4, phase: 0.6 },
+      { wire: "web-auth", packet: "req", count: 1, period: 2.4, phase: 0.2 }];
+    const onH3 = { moved: { hidden: false } };
+
+    K8sLab.scene($("byhand-scene"), {
+      id: "byhand", label: "The six microservices of a shop on two hosts, run by hand over SSH; later a third host and an orchestrator that restarts, reschedules, connects and updates the containers",
+      size: { w: 624, h: 660 }, narrow: { layout: "column", gap: 88, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "h1", label: "Host 1", members: H1 },
+        { id: "h2", label: "Host 2", members: H2 },
+        { id: "h3", label: "Host 3", members: ["moved"] },
+      ],
+      nodes: [
+        { id: "users", x: 60, y: 140, kind: "extnet", icon: "client", label: "Users", sub: "customers", labelAt: "above" },
+        { id: "ops", x: 566, y: 140, kind: "plumbing", icon: "user", label: "You", sub: "SSH + podman run" },
+        { id: "web", x: 190, y: 140, kind: "workload", icon: "container", label: "web front-end", sub: "port 8080" },
+        { id: "cart", x: 310, y: 140, kind: "workload", icon: "container", label: "shopping cart", sub: "port 8081" },
+        { id: "catalog", x: 430, y: 140, kind: "workload", icon: "container", label: "catalog", sub: "port 8082" },
+        { id: "auth", x: 190, y: 350, kind: "workload", icon: "container", label: "authentication", sub: "port 8080" },
+        { id: "logging", x: 310, y: 350, kind: "workload", icon: "container", label: "logging", sub: "port 8081" },
+        { id: "store", x: 430, y: 350, kind: "workload", icon: "container", label: "store", sub: "port 8082" },
+        { id: "moved", x: 310, y: 550, kind: "workload", icon: "container", label: "web · cart · catalog", sub: "started again here", queue: { kind: "workload", cols: 4, rows: 1 } },
+        { id: "orch", x: 560, y: 550, kind: "controller", icon: "loop", label: "Orchestrator", sub: "on its own machines" },
+      ],
+      wires: [
+        { id: "users-web", from: "users", to: "web", both: true },
+        { id: "web-cart", from: "web", to: "cart", labelOffset: [0, -14] },
+        { id: "cart-catalog", from: "cart", to: "catalog", labelOffset: [0, -14] },
+        { id: "web-auth", from: "web", to: "auth" },
+        { id: "cart-logging", from: "cart", to: "logging" },
+        { id: "catalog-store", from: "catalog", to: "store" },
+        { id: "ops-catalog", from: "ops", to: "catalog", dashed: true },
+        { id: "ops-store", from: "ops", to: "store", dashed: true },
+        { id: "users-moved", from: "users", to: "moved", both: true, via: [[60, 550]] },
+        { id: "moved-auth", from: "moved", to: "store" },
+        { id: "orch-moved", from: "orch", to: "moved", both: true },
+        { id: "orch-store", from: "orch", to: "store", both: true },
+      ],
+      packets: { req: { kind: "extnet", label: "a request (user → web → the other services)" }, ssh: { kind: "plumbing", label: "you, typing commands on a host" }, act: { kind: "controller", label: "the orchestrator watching and acting" } },
+      legend: [{ kind: "workload", label: "copies of a service", shape: "square" }],
+      metrics: [
+        { id: "ctrs", label: "Containers", kind: "actual" },
+        { id: "hosts", label: "Hosts up" },
+        { id: "hand", label: "Done by hand", unit: "cmds" },
+        { id: "shop", label: "The shop" },
+      ],
+      detailTitle: "What it looks like", detailClass: "wire",
+      state: { nodes: { moved: { hidden: true }, orch: { hidden: true } }, wires: { "users-moved": { hidden: true }, "moved-auth": { hidden: true } } },
+      steps: [
+        { name: "Six", title: "One shop, six microservices",
+          body: ["The book's e-commerce app: <b>web front-end, catalog, shopping cart, authentication, logging, store</b>. Each feature is its own small application.", "They work together over the network: the web front-end calls the cart, the cart calls the catalog, everyone writes to logging.", "The usual pattern: <b>one microservice per container</b>. Six images, six containers, here spread over two hosts."],
+          tip: { label: "The book", html: "\"We call each of these small apps a microservice, meaning this app will have six microservices.\"" },
+          changes: [["+", "6 microservices, 6 containers"], ["+", "2 hosts"]],
+          metrics: m(6, 2, 6, "open"),
+          detail: `${S("sys", "host1$")} podman run -d --name web     -p 8080:8000 shop/web:1.4\n${S("sys", "host1$")} podman run -d --name cart    -p 8081:8000 shop/cart:2.0\n${S("sys", "host1$")} podman run -d --name catalog -p 8082:8000 shop/catalog:1.1\n${S("sys", "host2$")} podman run -d --name auth    -p 8080:8000 shop/auth:3.2\n${S("sys", "host2$")} podman run -d --name logging -p 8081:8000 shop/logging:1.0\n${S("sys", "host2$")} podman run -d --name store   -p 8082:8000 shop/store:1.7`,
+          state: { flows: [...calls, { wire: "ops-catalog", packet: "ssh", count: 1, period: 3 }, { wire: "ops-store", packet: "ssh", count: 1, period: 3, phase: 0.5 }] } },
+        { name: "Scale", title: "Own team, own release, own scale: by adding containers",
+          body: ["Each microservice has its own small team and its own release cycle. And each scales on its own: a sale starts, so the web front-end goes from 1 to 3 copies.", "\"Scaling any part of the app is as simple as adding or removing containers\", says the book. Adding them is: pick a host with room, pick free host ports, type two more commands.", "<b>You</b> are the scheduler, and the list of who-runs-where lives in your head."],
+          changes: [["~", "web 1 → 3 copies"], ["~", "containers 6 → 8"], ["+", "2 more commands, 2 more ports to remember"]],
+          metrics: m(8, 2, 8, "open"),
+          detail: `${S("sys", "host1$")} free -h          ${S("sys", "# is there room? you check")}\n${S("sys", "host1$")} podman run -d --name web-2 -p 8083:8000 shop/web:1.4\n${S("sys", "host2$")} podman run -d --name web-3 -p 8083:8000 shop/web:1.4\n\n${S("sys", "notes.txt")}\nweb    host1:8080  host1:8083  host2:8083\ncart   host1:8081\n…`,
+          state: { focus: ["users", "web", "ops", "auth"], nodes: { web: { badge: "× 2 here", badgeTone: "actual" }, auth: { badge: "+ web-3" } }, flows: [...calls, { wire: "ops-catalog", packet: "ssh", count: 2, period: 2 }, { wire: "ops-store", packet: "ssh", count: 2, period: 2, phase: 0.5 }] } },
+        { name: "Crash", tag: "problem", title: "Break it: the cart crashes at 3 am",
+          body: ["A bug in the shopping cart: its process exits. The container is now <code>Exited (1)</code>.", "Nothing notices. Customers can browse but not buy, until a human sees an alert, logs in and types <code>podman start cart</code>.", "The software knew how to start it. Nobody had told any software to <b>keep</b> it started."],
+          changes: [["!", "cart: Exited (1)"], ["!", "checkout down until someone wakes up"]],
+          metrics: m({ value: 7, tone: "fail" }, 2, 8, { value: "no checkout", tone: "fail" }),
+          detail: `${S("sys", "host1$")} podman ps -a --format '{{.Names}} {{.Status}}'\nweb      Up 6 hours\n${S("bad", "cart     Exited (1) 43 minutes ago")}\ncatalog  Up 6 hours\n\n${S("sys", "03:12")}  cart dies\n${S("bad", "03:55")}  you wake up, SSH in, podman start cart`,
+          state: { focus: ["web", "cart", "users"], nodes: { ...dead(["cart"], "Exited (1)") }, wires: { "web-cart": { tone: "fail", cut: true, label: "no answer" } },
+            flows: [{ wire: "users-web", packet: "req", count: 2, period: 2.4 }, { wire: "web-auth", packet: "req", count: 1, period: 2.4 }] } },
+        { name: "Restart", tag: "fix", title: "Fix: something on the host restarts it",
+          body: ["Start the container with <code>--restart on-failure</code>. Now a small watcher beside the container sees the exit and starts it again, in seconds, without you.", "This is the first job of an orchestrator: <b>self-healing</b> of a container.", "In Kubernetes the watcher is the <b>kubelet</b> on each node, and the setting is the Pod's <code>restartPolicy</code> (lesson 02-04)."],
+          changes: [["+", "restart policy: on-failure"], ["~", "cart: restarted, 1 restart"]],
+          metrics: m(8, 2, 9, "open"),
+          detail: `${S("sys", "host1$")} podman run -d --name cart ${S("spec", "--restart on-failure")} -p 8081:8000 shop/cart:2.0\n\n${S("sys", "03:12:04")}  cart exits (1)\n${S("ok", "03:12:05")}  restarted on host 1\n${S("sys", "host1$")} podman inspect cart --format '{{.RestartCount}}'\n1`,
+          state: { focus: ["web", "cart"], nodes: { cart: { badge: "restarted · 1", badgeTone: "actual" } }, flows: calls } },
+        { name: "Host dies", tag: "problem", title: "Break it: host 1 loses power",
+          body: ["A power supply fails. Host 1 is off: web, cart and catalog are gone at once.", "The restart policy does nothing. It was a process <b>on host 1</b>; it died with everything else. A watcher cannot survive the thing it lives on.", "The shop is down. By hand: find a host with room, pull three images, retype three commands with the right flags, in the right order."],
+          tip: { label: "The rule", html: "A failed container comes back only if something that is <b>still alive</b> is watching it." },
+          changes: [["!", "host 1 down: 3 services gone"], ["!", "restart policy: died with the host"], ["!", "the shop is closed"]],
+          metrics: m({ value: 3, tone: "fail" }, { value: 1, tone: "fail" }, 9, { value: "down", tone: "fail" }),
+          detail: `${S("sys", "you$")} ssh host1\n${S("bad", "ssh: connect to host host1 port 22: No route to host")}\n\n${S("sys", "host2$")} podman ps --format '{{.Names}}'\nauth  logging  store  web-3\n\n${S("bad", "web-3 answers, but cart and catalog are gone: every page errors")}`,
+          state: { focus: ["users", ...H1, "ops"], groups: { h1: { tone: "fail", label: "Host 1 · power lost" } }, nodes: { ...dead(H1) },
+            wires: { "users-web": { tone: "fail", cut: true }, "web-cart": { tone: "fail" }, "cart-catalog": { tone: "fail" }, "ops-catalog": { tone: "fail", cut: true, label: "no route" } } } },
+        { name: "Reschedule", tag: "fix", title: "Fix: a watcher outside the hosts starts them elsewhere",
+          body: ["Put the watcher on <b>other machines</b>. It keeps a record of what should run (3 web, 1 cart, 1 catalog …) and hears from every host.", "Host 1 goes silent. The record says three services are missing, so it starts them on host 3, which has room. Nobody typed anything.", "This is an <b>orchestrator</b>: it deploys applications and responds to changes. The placing is <b>scheduling</b>; the replacing is self-healing across machines."],
+          changes: [["+", "an orchestrator, on its own machines"], ["+", "host 3: web, cart, catalog started again"], ["~", "the shop: open"]],
+          metrics: m(8, 2, 9, "open"),
+          detail: `${S("ctl", "orchestrator")}\n  wants:  web ×3  cart ×1  catalog ×1  auth ×1  logging ×1  store ×1\n  sees:   host 1 silent → ${S("bad", "web ×1, cart, catalog missing")}\n  does:   start web, web, cart, catalog on ${S("ok", "host 3")}\n\n${S("sys", "commands typed by you:")} 0`,
+          state: { focus: ["users", "moved", "orch", "auth"], groups: { h1: { label: "Host 1 · down", dim: true }, h3: { lit: true, label: "Host 3 · new" } },
+            nodes: { ...onH3, orch: { hidden: false, badge: "wants 8, sees 8", badgeTone: "actual" }, moved: { hidden: false, queue: 4, queueText: "4 started here" }, web: { badge: "gone" }, cart: { badge: "gone" }, catalog: { badge: "gone" } },
+            wires: { "users-moved": { hidden: false }, "moved-auth": { hidden: false }, "users-web": { hidden: true }, "ops-catalog": { hidden: true } },
+            flows: [{ wire: "orch-moved", packet: "act", count: 2, period: 2 }, { wire: "orch-store", packet: "act", count: 1, period: 2, phase: 0.5 }, { wire: "users-moved", packet: "req", count: 2, period: 2.6 }, { wire: "moved-auth", packet: "req", count: 1, period: 2.6, phase: 0.4 }] } },
+        { name: "Lost", tag: "problem", title: "Break it: the services moved, and nobody knows where",
+          body: ["The cart now runs on host 3, with a new IP address and port. But authentication and store still have <code>host1:8081</code> in their config files.", "Their calls go to a dead address. Users' browsers still try host 1, too.", "Every time a container is replaced, moved or scaled, its address changes. An address written into a config file is wrong within the hour."],
+          tip: { label: "By hand", html: "Edit the config of every caller, restart every caller, update the load balancer and the DNS record. For each move." },
+          changes: [["!", "callers use host1:8081: nothing there"], ["!", "new addresses known to nobody"]],
+          metrics: m(8, 2, 9, { value: "errors", tone: "fail" }),
+          detail: `${S("sys", "store's config")}\nCART_URL=http://${S("bad", "host1:8081")}     ${S("sys", "← host 1 is gone")}\n\n${S("sys", "host2$")} podman logs store | tail -1\n${S("bad", "error: connect to host1:8081: no route to host")}\n\n${S("sys", "the cart is alive at")} host3:8081`,
+          state: { focus: ["store", "auth", "moved", "users"], groups: { h1: { label: "Host 1 · down", dim: true } },
+            nodes: { ...onH3, orch: { hidden: false }, moved: { hidden: false, queue: 4, queueText: "new IPs, new ports" }, store: { badge: "calls host1:8081", badgeTone: "fail" }, auth: { badge: "calls host1", badgeTone: "fail" } },
+            wires: { "users-moved": { hidden: false, tone: "fail", cut: true, label: "users still try host 1" }, "users-web": { hidden: true }, "ops-catalog": { hidden: true }, "catalog-store": { tone: "fail", cut: true }, "web-auth": { tone: "fail", cut: true } } } },
+        { name: "Names", tag: "fix", title: "Fix: a stable name in front of moving containers",
+          body: ["Callers stop using addresses. They call a <b>name</b>: <code>http://cart</code>. The orchestrator keeps the list of healthy cart containers behind that name current, and spreads requests over them.", "Containers come, go and move; the name stays. This is <b>service discovery</b> and load balancing.", "In Kubernetes the object is called a <b>Service</b> (Module 03)."],
+          changes: [["+", "stable names: cart, catalog, web …"], ["~", "callers find the moved services"]],
+          metrics: m(8, 2, 9, "open"),
+          detail: `${S("sys", "store's config")}\nCART_URL=http://${S("ok", "cart")}             ${S("sys", "← a name, not a host")}\n\n${S("ctl", "orchestrator")}\n  cart     → host3:8081\n  web      → host2:8083, host3:8080, host3:8083\n  catalog  → host3:8082`,
+          state: { focus: ["store", "auth", "moved", "users", "orch"], groups: { h1: { label: "Host 1 · down", dim: true } },
+            nodes: { ...onH3, orch: { hidden: false, badge: "name → healthy copies", badgeTone: "actual" }, moved: { hidden: false, queue: 4, queueText: "found by name" }, store: { badge: "calls cart", badgeTone: "actual" } },
+            wires: { "users-moved": { hidden: false }, "moved-auth": { hidden: false }, "users-web": { hidden: true }, "ops-catalog": { hidden: true } },
+            flows: [{ wire: "users-moved", packet: "req", count: 2, period: 2.6 }, { wire: "moved-auth", packet: "req", count: 1, period: 2.6, phase: 0.4 }, { wire: "orch-moved", packet: "act", count: 1, period: 3 }, { wire: "orch-store", packet: "act", count: 1, period: 3, phase: 0.5 }] } },
+        { name: "Release", tag: "problem", title: "Break it: a new version, released by hand",
+          body: ["The web team ships version 1.5. By hand: stop each old container, start a new one. Three copies, on two hosts.", "Between stop and start, that copy answers nothing. Do all three at once and the shop is down; one by one takes care, time and a checklist.", "And when 1.5 turns out to be broken, you do it all again, backwards, under pressure."],
+          changes: [["!", "stop → start = a gap with no answer"], ["!", "a bad version is live before you know"], ["~", "6 commands per release, 6 more to roll back"]],
+          metrics: m({ value: 5, tone: "fail" }, 2, 15, { value: "gaps", tone: "fail" }),
+          detail: `${S("sys", "host3$")} podman rm -f web &amp;&amp; podman run -d --name web … shop/web:${S("spec", "1.5")}\n\n${S("sys", "curl, every 0.2 s:")}\n200 200 200 ${S("bad", "000 000 000 000")} 200 200\n            ${S("bad", "└ no container was listening")}`,
+          state: { focus: ["users", "moved", "ops"], groups: { h1: { label: "Host 1 · down", dim: true }, h3: { tone: "fail", label: "Host 3 · replacing" } },
+            nodes: { ...onH3, orch: { hidden: false }, moved: { hidden: false, tone: "fail", queue: [{ n: 1, kind: "workload" }, { n: 3, kind: "fail" }], queueText: "web: stopped, not yet started", badge: "v1.4 → v1.5", badgeTone: "fail" } },
+            wires: { "users-moved": { hidden: false, tone: "fail", label: "000" }, "users-web": { hidden: true }, "ops-catalog": { hidden: true } } } },
+        { name: "Rolling", tag: "fix", title: "Fix: replace them a few at a time, and be able to go back",
+          body: ["The orchestrator starts <b>one</b> new copy, waits until it is healthy, sends it traffic, and only then stops one old copy. Repeat until all are new.", "At every moment enough copies answer: a <b>zero-downtime rolling update</b>. If the new version never becomes healthy, the rollout stops with the old copies still serving, and one command rolls back.", "In Kubernetes this is what a <b>Deployment</b> does (lessons 02-06 to 02-08)."],
+          changes: [["+", "new copies first, old copies after"], ["~", "gaps: none"], ["+", "rollback: one command"]],
+          metrics: m(8, 2, 16, "open"),
+          detail: `${S("ctl", "orchestrator")}   web: 1.4 → 1.5\n  1.4 ■■■      1.5\n  1.4 ■■■      1.5 ${S("ok", "■")}   ${S("sys", "start 1, wait")}\n  1.4 ■■       1.5 ${S("ok", "■")}   ${S("sys", "stop 1 old")}\n  1.4 ■        1.5 ${S("ok", "■■")}\n  1.4          1.5 ${S("ok", "■■■")}  ${S("sys", "done. Always ≥ 2 up")}`,
+          state: { focus: ["users", "moved", "orch"], groups: { h1: { label: "Host 1 · down", dim: true } },
+            nodes: { ...onH3, orch: { hidden: false, badge: "rolling: 1 at a time", badgeTone: "actual" }, moved: { hidden: false, queue: [{ n: 2, kind: "actual" }, { n: 2, kind: "workload" }], queueText: "new (green) beside old", badge: "all answering", badgeTone: "actual" } },
+            wires: { "users-moved": { hidden: false }, "moved-auth": { hidden: false }, "users-web": { hidden: true }, "ops-catalog": { hidden: true } },
+            flows: [{ wire: "users-moved", packet: "req", count: 3, period: 2.4 }, { wire: "orch-moved", packet: "act", count: 2, period: 2 }] } },
+        { name: "Declare", tag: "idea", title: "An orchestrator: you declare, it keeps it true",
+          body: ["Put the four fixes together and leave them running all the time: <b>deploy, scale, self-heal, update</b>, \"without you having to get involved\".", "Your part changes. You no longer type commands at hosts. You hand over a description of what should exist, and the orchestrator works out the steps, on whatever hosts are alive. Host 1 comes back: it is simply more room.", "<b>Kubernetes</b> is the de facto orchestrator of containerized microservices apps. Module 01 opens it up."],
+          tip: { label: "The book", html: "\"Kubernetes deploys and manages applications that are packaged as containers and can easily scale, self-heal, and be updated.\"" },
+          changes: [["~", "you: from typing commands to declaring state"], ["+", "host 1 repaired: spare capacity again"]],
+          metrics: m(8, 3, 16, "open"),
+          detail: `${S("spec", "you declare, once")}\n  web      image shop/web:1.5      copies 3\n  cart     image shop/cart:2.0     copies 1\n  …\n\n${S("ctl", "the orchestrator, forever")}\n  compare what you declared with what is running\n  ${S("ok", "act on every difference")}`,
+          state: { groups: { h1: { label: "Host 1 · repaired, empty", lit: true } },
+            nodes: { ...onH3, orch: { hidden: false, badge: "wants = sees ✓", badgeTone: "actual" }, moved: { hidden: false, queue: [{ n: 4, kind: "actual" }], queueText: "4 healthy" }, ops: { sub: "declares, then sleeps" },
+              web: { label: "room", sub: "for new copies" }, cart: { label: "room", sub: "" }, catalog: { label: "room", sub: "" } },
+            wires: { "users-moved": { hidden: false }, "moved-auth": { hidden: false }, "users-web": { hidden: true }, "ops-catalog": { hidden: true }, "ops-store": { hidden: true }, "web-cart": { hidden: true }, "cart-catalog": { hidden: true }, "web-auth": { hidden: true }, "cart-logging": { hidden: true }, "catalog-store": { hidden: true } },
+            flows: [{ wire: "users-moved", packet: "req", count: 2, period: 2.6 }, { wire: "moved-auth", packet: "req", count: 1, period: 2.6, phase: 0.4 }, { wire: "orch-moved", packet: "act", count: 1, period: 3 }, { wire: "orch-store", packet: "act", count: 1, period: 3, phase: 0.5 }] } },
+      ],
+    });
+  }
+
+  /* ── Module cheat sheet: every lesson's picture of module 00 (nothing copied by hand), then this lesson's own picture ── */
+  K8sLab.onePicture.sheet($("cheat-sheet-figure"), { title: "Module 00 · Containers from zero on one page",
+    pictures: ["00-01", "00-02", "00-03", "00-04", "00-05"], cols: 2, flow: false });
+  K8sLab.onePicture($("one-picture-figure"), "00-05");
+
+  /* ── 5a. Who brings it back: a "👁 See it" explainer (figure kind "chain") ──
+     what: "process" (the container's process crashed) or "host" (the whole machine is gone). */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("heal-formula"), {
+      says: `Restarting is easy. The hard part is that <b>somebody has to notice</b>, and that somebody must not have died in the same accident.`,
+      readAloud: ["a failed container comes back only if", { say: "something is watching it", key: "watch" }, "that", { say: "is itself still alive", key: "alive" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("controller", "watching"), name: "a watcher", key: "watch", means: "Software that knows the container should be running and checks that it is.", example: "podman's restart policy · the kubelet · a controller" },
+        { symbol: P("actual", "still alive"), name: "survives the failure", key: "alive", means: "It runs somewhere the failure did not reach.", example: "another process · another machine" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> ask "what died?" first. Everything on the dead thing is out of the game, watchers included.`,
+      parts: [
+        { key: "watch", fig: "policy orch human", means: "Who could act.", depends: "what you set up beforehand" },
+        { key: "alive", fig: "policy orch", means: "Who is left to act.", depends: "what failed: a process, or the whole host" },
+      ],
+      figure: { kind: "chain", label: "Who restarts a failed container: the engine's restart policy, an orchestrator, or a human",
+        data: () => ({ what: "process", policy: 0, orch: 0 }),
+        command: (d) => (d.what === "host" ? "the host loses power" : "the container's process crashes (exit code 1)"),
+        rows: [
+          { key: "policy", label: "restart policy on that host", kind: "plumbing",
+            value: (d) => (d.policy && d.what === "process" ? "restarts it there, in seconds" : ""),
+            show: (d) => (!d.policy ? "none set" : d.what === "host" ? "died with the host" : "restarts it there, in seconds") },
+          { key: "orch", label: "orchestrator, on other machines", kind: "controller",
+            value: (d) => (d.orch ? (d.what === "host" ? "starts a replacement on a healthy host" : "its agent on the host restarts it") : ""),
+            show: (d) => (d.orch ? (d.what === "host" ? "starts a replacement on a healthy host" : "its agent on the host restarts it") : "none installed") },
+          { key: "human", label: "a human", kind: "fail", value: () => "down until someone notices and types commands" },
+        ],
+        result: { key: "back", label: "Comes back by", kind: "actual", value: (d, row) => (row.key === "human" ? "hand" : row.key === "policy" ? "the restart policy" : "the orchestrator"),
+          why: (d, row) => (row.key === "human" ? "nobody alive was watching" : row.key === "policy" ? "the watcher sits beside the container, and the host is fine" : "the watcher is outside the failed part") },
+        note: "Asked from top to bottom. The first watcher that is alive and responsible acts." },
+      steps: [
+        { stage: "policy", title: "A restart policy?", html: `On the container's own host: <b>{policy}</b>.` },
+        { stage: "orch", title: "An orchestrator?", html: `Watching from other machines: <b>{orch}</b>.` },
+        { stage: "human", title: "Otherwise", html: `It comes back by <b>{back}</b>: {back.why}.` },
+      ],
+      whatIf: [
+        { label: "--restart on-failure, process crashes", set: { policy: 1 }, step: 2, html: `Comes back by <b>{back}</b> (before: by {back.before}). {back.why}. Lab break-it A.` },
+        { label: "--restart on-failure, host dies", set: { policy: 1, what: "host" }, step: 2, html: `The policy: <b>{policy}</b>. Comes back by <b>{back}</b>: {back.why}. A watcher on the dead machine is no watcher.` },
+        { label: "Orchestrator, host dies", set: { policy: 1, what: "host", orch: 1 }, step: 2, html: `The policy {policy}, but the orchestrator <b>{orch}</b>. Comes back by <b>{back}</b>: {back.why}.` },
+        { label: "Orchestrator, process crashes", set: { orch: 1 }, step: 2, html: `Comes back by <b>{back}</b>: {orch}. In Kubernetes that agent is the kubelet.` },
+      ],
+      whatIfReset: "Back to: a crash, nothing set up",
+      whatIfHint: "Pick a failure and a setup. Watch who answers first.",
+      why: [
+        `<b>Why two levels?</b> A local watcher is fast and needs no network. A remote one survives the machine. An orchestrator has both: an agent on every host, and a control plane elsewhere.`,
+        `<b>Why not just the remote one?</b> Restarting a crashed process in place takes a second; moving it to another host means pulling the image again and losing local state.`,
+      ],
+      again: [
+        { href: "#byhand-4", label: "Scene, step 4", note: "the local watcher." },
+        { href: "#byhand-6", label: "Scene, step 6", note: "the watcher outside the hosts." },
+        { href: "../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies", label: "02-04 Pod lifecycle", note: "restart policies in Kubernetes." },
+      ],
+    });
+  }
+
+  /* ── 5b. Toil: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("toil-formula"), {
+      says: `Releasing by hand means touching every container of every service, every time. The work multiplies; with an orchestrator it is one changed line per release, whatever the number of copies.`,
+      readAloud: [{ say: "manual steps per week", key: "toil" }, "equals", { say: "services", key: "svc" }, "times", { say: "copies of each", key: "rep" }, "times", { say: "releases per week", key: "rel" }, "times", { say: "steps per container", key: "per" }],
+      symbolsTitle: "Symbols and words",
+      symbols: [
+        { symbol: P("workload", "services"), name: "microservices", key: "svc", means: "How many separately deployed parts the app has.", example: "6" },
+        { symbol: P("workload", "copies"), name: "copies of each", key: "rep", means: "Containers per service, on average.", example: "3" },
+        { symbol: P("spec", "releases"), name: "releases per week, per service", key: "rel", means: "How often each team ships.", example: "2" },
+        { symbol: P("plumbing", "steps"), name: "steps per container", key: "per", means: "By hand: stop the old one, start the new one. (Checking it is a third.)", example: "2" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> every factor is something microservices are <b>meant</b> to raise: more services, more copies, more releases.`,
+      parts: [
+        { key: "svc", fig: "svc ctrs", means: "Grows with the product.", depends: "your architecture" },
+        { key: "rep", fig: "rep ctrs", means: "Grows with traffic.", depends: "load" },
+        { key: "rel", fig: "rel", means: "Grows with team speed.", depends: "your teams" },
+        { key: "per", fig: "per", means: "Fixed by doing it by hand.", depends: "the procedure" },
+        { key: "toil", fig: "toil decl", means: "What a human types.", depends: "the product of all four" },
+      ],
+      figure: { kind: "ladder", label: "From services, copies and releases per week to the manual steps per week, against the declared changes with an orchestrator", digits: 0,
+        data: () => ({ svc: 6, rep: 3, rel: 2, per: 2 }),
+        rows: [
+          { key: "svc", label: "services", kind: "workload", calc: (d) => d.svc },
+          { key: "rep", label: "copies each", kind: "workload", calc: (d) => d.rep },
+          { key: "ctrs", label: "containers", kind: "workload", total: true, calc: (d) => d.svc * d.rep, how: (d, v, t) => `${t(d.svc)} × ${t(d.rep)}` },
+          { key: "rel", label: "releases/week", kind: "spec", calc: (d) => d.rel },
+          { key: "per", label: "steps each", kind: "plumbing", calc: (d) => d.per },
+          { key: "toil", label: "by hand/week", kind: "fail", unit: "steps", total: true, calc: (d, v) => v.ctrs * d.rel * d.per, how: (d, v, t) => `${t(v.ctrs)} × ${t(d.rel)} × ${t(d.per)}` },
+          { key: "decl", label: "declared/week", kind: "controller", unit: "steps", calc: (d) => d.svc * d.rel, how: (d, v, t) => `${t(d.svc)} × ${t(d.rel)} (one changed line per release)` },
+        ],
+        results: [{ token: "toil", label: "steps by hand", kind: "fail" }, { token: "decl", label: "changes declared", kind: "controller" }] },
+      steps: [
+        { stage: "svc", title: "Services", html: `The book's shop: <b>{svc}</b> microservices.` },
+        { stage: "rep", title: "Copies", html: `<b>{rep}</b> containers of each, on average.` },
+        { stage: "ctrs", title: "Containers", html: `{svc} × {rep} = <b>{ctrs}</b> containers to look after.` },
+        { stage: "rel", title: "Releases", html: `Each service ships <b>{rel}</b> times a week.` },
+        { stage: "per", title: "Steps per container", html: `Stop the old, start the new: <b>{per}</b>.` },
+        { stage: "toil", title: "By hand", html: `{ctrs} × {rel} × {per} = <b class="s-fail">{toil}</b> manual steps a week, each a chance for a typo.` },
+        { stage: "decl", title: "Declared", html: `With an orchestrator: one changed image line per release = <b>{decl}</b> changes. It does the {toil} steps.` },
+      ],
+      whatIf: [
+        { label: "A daily release per service", set: { rel: 5 }, step: 6, html: `<b>{toil}</b> manual steps a week (before: {toil.before}). Declared: {decl}. Fast teams are the first to give up doing it by hand.` },
+        { label: "50 services", set: { svc: 50 }, step: 6, html: `{ctrs} containers; <b>{toil}</b> steps a week by hand (before: {toil.before}). A normal number for a mid-sized company.` },
+        { label: "Sale day: 10 copies each", set: { rep: 10 }, step: 6, html: `{ctrs} containers, <b>{toil}</b> steps by hand. Declared changes stay at <b>{decl}</b>: the number of copies does not matter when you only state it.` },
+        { label: "A monolith: 1 service", set: { svc: 1 }, step: 6, html: `{ctrs} containers, <b>{toil}</b> steps a week. Manageable by hand: which is why the pain arrives with microservices.` },
+      ],
+      whatIfReset: "Back to 6 services × 3 copies",
+      whatIfHint: "Pick one. Compare the red bar with the purple one.",
+      why: [
+        `<b>Why does the declared number ignore copies?</b> You change "image: 1.5" once. Replacing every copy is the orchestrator's loop, not yours.`,
+        `<b>This counts only releases.</b> Crashes, dead hosts and scaling add more manual steps, at times you do not choose.`,
+      ],
+      again: [
+        { href: "#byhand-9", label: "Scene, step 9", note: "one release by hand." },
+        { href: "../02-workloads/02-08-rolling-updates.html", label: "02-08 Rolling updates", note: "the same release, declared." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03-02 · Services hands-on: expose, LoadBalancer, EndpointSlices</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: teal = Pod IPs, amber = the Service, pink = traffic from outside. cloud-provider-kind is a controller (purple). */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="03-01-service-theory.html">03-01 Services</a>
+  <a href="03-02-services-hands-on.html">03-02 Expose</a>
+  <a href="03-03-ingress-theory.html">03-03 Ingress</a>
+  <a href="03-04-ingress-hands-on.html">03-04 Routing</a>
+  <a href="03-05-gateway-api.html">03-05 Gateway API</a>
+  <a href="03-06-service-discovery.html">03-06 Discovery</a>
+  <a href="03-07-dns-troubleshooting.html">03-07 DNS</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 03 · Lesson 02 · ~55 min</span>
+  <h1>Services hands-on: expose, LoadBalancer, EndpointSlices</h1>
+  <p class="lede">Ten Pods run, and nothing can reach them. You put a LoadBalancer Service in front twice: once with one command, once with a YAML file.
+    Then you read everything Kubernetes built for it: the ClusterIP, the NodePort, the external address, and the EndpointSlice with the ten Pod IPs.</p>
+
+  <div class="colorkey">
+    <span class="chip c-extnet">traffic from outside: load balancer, NodePort</span>
+    <span class="chip c-svcnet">the Service and its EndpointSlice</span>
+    <span class="chip c-podnet">Pod IPs</span>
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the YAML and the command you give</span>
+    <span class="chip c-controller">control loop: cloud-provider-kind</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server, kube-proxy</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 7, "Kubernetes Services", section "Hands-on with Services". The theory is <a href="03-01-service-theory.html">lesson 03-01</a>.
+    <b>The book; here:</b> the book's load balancer is a real cloud one (GKE) or <code>localhost</code> (Docker Desktop). Here: a kind cluster with <code>cloud-provider-kind</code>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="expose-flow">1. See it: from ten unreachable Pods to a page in your browser</h2>
+  <div class="card">
+    <div id="expose-scene"></div>
+    <p class="muted small">Names, ports and labels are the book's (<code>svc-test</code>, <code>chapter=services</code>, NodePort <code>31755</code>, <code>cloud-lb</code> on 9000). Your NodePort and addresses differ.
+      <b>Added here:</b> the kind parts (cloud-provider-kind, its Envoy container), the wrong targetPort of step 10 and the port-forward of step 12.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>One request, three Services in one</h4><p>You asked for a LoadBalancer. You also got a NodePort and a ClusterIP: the load balancer sends to the NodePort, the NodePort rules send to the ClusterIP's Pods. That is the stacking of lesson <a href="03-01-service-theory.html">03-01</a>, live.</p></div>
+    <div class="card"><h4>Kubernetes asks; something else delivers</h4><p>The Service only <b>requests</b> a load balancer. A cloud controller creates it and writes the address back. No controller, no address: <code>&lt;pending&gt;</code>.</p></div>
+    <div class="card"><h4>Two ways to the same object</h4><p><code>kubectl expose</code> and <code>kubectl apply -f lb.yml</code> both end in a Service object. Only the file can be reviewed, versioned and applied again.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>Imperative and declarative</h4><p>The book shows both. "As always, Kubernetes prefers the declarative method of deploying and managing everything with YAML files. However, it's also helpful to know the imperative commands."
+      Use <code>expose</code> to try something for five minutes; use a file for everything that should still exist tomorrow.</p></div>
+    <div class="card"><h4>What you need</h4><p>The book: a Kubernetes cluster and a clone of the book's GitHub repo (folder <code>services</code>). Here: the course's kind cluster, and the same two files, <code>deploy.yml</code> and <code>lb.yml</code>, in the lab folder.
+      <span class="muted small">The book's repo is not cloned in this course; the files were read on GitHub on 2026-12-02.</span></p></div>
+    <div class="card"><h4>Cloud or local</h4><p>The book: on a cloud cluster you provision one of your cloud's internet-facing load balancers and work with public IPs or DNS names. On a local cluster "the experience will be the same, but you'll use local constructs such as localhost".
+      On kind you work with a container IP and a port on <code>localhost</code>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="deploy">3. The app: <code>deploy.yml</code></h2>
+  <p class="code-label">deploy.yml (the book's file, complete)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: svc-test
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 10
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">chapter</span>: services
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+<span class="s-spec">        chapter: services</span>
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: hello-ctr
+        <span class="k">image</span>: nigelpoulton/k8sbook:1.0
+        <span class="k">ports</span>:
+<span class="s-spec">        - containerPort: 8080</span></pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f deploy.yml
+<span class="out">deployment.apps/svc-test created</span>
+<span class="pr">$ </span>kubectl get deploy svc-test
+<span class="out">NAME       READY   UP-TO-DATE   AVAILABLE   AGE
+svc-test   10/10   10           10          30s</span></pre>
+  <p>A Deployment as in lesson <a href="../02-workloads/02-07-deployments-scale.html">02-07</a>: ten Pods running a web app that listens on port <b>8080</b>, each with the label <b><code>chapter=services</code></b>. Those two orange lines are all a Service needs to know. Make sure the Pods are Running, then go on.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="expose">4. The imperative way: <code>kubectl expose</code></h2>
+  <pre class="code"><span class="pr">$ </span>kubectl expose deployment svc-test --type=LoadBalancer
+<span class="out">service/svc-test exposed</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>expose deployment svc-test</td><td>creates a Service for an existing Deployment. It <b>inspects the running Deployment</b>: its selector becomes the Service's selector, its container port becomes the Service's port</td><td></td><td>Also works on a Pod, a ReplicaSet or another Service. It is a one-time copy: change the Deployment later and the Service does not follow.</td></tr>
+      <tr><td>--type=LoadBalancer</td><td>the Service type</td><td><code>ClusterIP</code></td><td><code>NodePort</code> and <code>ExternalName</code> are the other values.</td></tr>
+      <tr><td>--name=…</td><td>the Service's name</td><td>the name of the thing you expose: <code>svc-test</code></td><td></td></tr>
+      <tr><td>--port=… / --target-port=…</td><td>the Service's port / the Pods' port</td><td>port: the container port found (8080); target port: the same</td><td>Needed when the Pod template declares no <code>containerPort</code>: then expose has nothing to copy and stops with an error.</td></tr>
+      <tr><td>--dry-run=client -o yaml</td><td>print the Service it <b>would</b> create, as YAML, and create nothing</td><td>off</td><td>The bridge from imperative to declarative: redirect it into a file.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="get-svc">Read it: <code>kubectl get svc -o wide</code></h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get svc -o wide
+<span class="out">NAME         TYPE           CLUSTER-IP     EXTERNAL-IP     PORT(S)          AGE   SELECTOR
+kubernetes   ClusterIP      10.96.0.1      &lt;none&gt;          443/TCP          2d    &lt;none&gt;
+svc-test     LoadBalancer   10.96.19.33    212.2.245.220   8080:31755/TCP   25s   chapter=services</span></pre>
+  <p class="muted small">Example output with the book's external IP and NodePort (the book prints CLUSTER-IP <code>10.10.19.33</code>, from its cluster's Service range). It may take a minute for EXTERNAL-IP to fill in.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Column</th><th>What it tells you</th></tr>
+      <tr><td>NAME <code>kubernetes</code></td><td>a system Service that exists on every cluster: it exposes the Kubernetes <b>API server</b> to Pods inside the cluster, on <code>10.96.0.1:443</code> (the first address of the Service range). No selector: the control plane fills its endpoints itself.</td></tr>
+      <tr><td>NAME <code>svc-test</code></td><td>your Service. <code>expose</code> gave it the same name as the Deployment it sits in front of.</td></tr>
+      <tr><td>TYPE</td><td>LoadBalancer.</td></tr>
+      <tr><td>CLUSTER-IP</td><td>the Service's internal IP, only routable on the internal cluster network.</td></tr>
+      <tr><td>EXTERNAL-IP</td><td>the load balancer's address: a public IP or DNS name on a cloud, <code>localhost</code> on Docker Desktop, <code>&lt;pending&gt;</code> while nobody has provided one, <code>&lt;none&gt;</code> for types that never get one.</td></tr>
+      <tr><td>PORT(S) <code>8080:31755/TCP</code></td><td><b>load balancer port : NodePort</b>. The load balancer port (also the ClusterIP's port) defaults to the port the app listens on; you can override it. The NodePort was picked at random from 30000–32767.</td></tr>
+      <tr><td>SELECTOR</td><td>matches the labels on the Pods: <code>chapter=services</code>, copied from the Deployment. <code>-o wide</code> adds this column.</td></tr>
+    </table>
+  </div>
+  <p>Two things the book points out. First: the command inspected the Deployment and got the port mapping and the selector right by itself. Second: though you asked for a LoadBalancer, the ClusterIP and NodePort parts were created too,
+    because LoadBalancer builds on NodePort, which builds on ClusterIP (the book's Figure 7.5, "Service stacking"; drawn in <a href="03-01-service-theory.html#types">lesson 03-01</a>).</p>
+
+  <h3 id="external-ip">The external address on kind</h3>
+  <div class="book-vs"><b>The book; here</b> The book's EXTERNAL-IP is a cloud IP (<code>212.2.245.220</code>), or <code>localhost</code> on Docker Desktop. A kind cluster has no cloud, so the column stays <code>&lt;pending&gt;</code> until you run <b><code>cloud-provider-kind</code></b>:
+    a program from the Kubernetes project that plays the cloud for kind. It runs <b>on your machine, outside the cluster</b>, watches for LoadBalancer Services, starts one small Envoy proxy container per Service, and writes that container's IP into the Service.
+    With rootless podman that IP is not reachable from your desktop; the flag <code>--enable-lb-port-mapping</code> also publishes the load balancer on a port of <code>localhost</code>.</div>
+  <pre class="code"><span class="cm"># in its own terminal; leave it running</span>
+<span class="pr">$ </span>cloud-provider-kind --enable-lb-port-mapping
+<span class="cm"># back in the first terminal</span>
+<span class="pr">$ </span>kubectl get svc svc-test
+<span class="out">NAME       TYPE           CLUSTER-IP    EXTERNAL-IP   PORT(S)          AGE
+svc-test   LoadBalancer   10.96.19.33   10.89.0.6     8080:31755/TCP   2m</span>
+<span class="pr">$ </span>podman ps --filter name=kindccm --format '{{.Names}}  {{.Ports}}'
+<span class="out">kindccm-4f1a9c0d2b7e  0.0.0.0:42381-&gt;8080/tcp</span></pre>
+  <p class="muted small">Example output: your IP, container name and host port differ. <code>kindccm-…</code> is the load balancer container; <code>42381</code> is the port on your machine that leads to the load balancer's port 8080.
+    It is not a Pod and not installed with kubectl. Not for production. Install steps: the lab's notes.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="describe">5. Every line of <code>kubectl describe svc</code></h2>
+  <pre class="code"><span class="pr">$ </span>kubectl describe svc svc-test
+<span class="out">Name:                     svc-test
+Namespace:                default
+Labels:                   &lt;none&gt;
+Annotations:              &lt;none&gt;
+Selector:                 chapter=services
+Type:                     LoadBalancer
+IP Family Policy:         SingleStack
+IP Families:              IPv4
+IP:                       10.96.19.33
+IPs:                      10.96.19.33
+LoadBalancer Ingress:     212.2.245.220
+Port:                     &lt;unset&gt;  8080/TCP          </span><span class="cm">&lt;&lt;==== load balancer port</span><span class="out">
+TargetPort:               8080/TCP                  </span><span class="cm">&lt;&lt;==== application port in container</span><span class="out">
+NodePort:                 &lt;unset&gt;  31755/TCP         </span><span class="cm">&lt;&lt;==== NodePort on each cluster node</span><span class="out">
+Endpoints:                10.1.0.200:8080,10.1.0.201:8080,10.1.0.202:8080 + 7 more...
+Session Affinity:         None
+External Traffic Policy:  Cluster
+Events:                   &lt;none&gt;</span></pre>
+  <p class="muted small">The book's output (its Pod IPs are Docker Desktop's <code>10.1.0.x</code>; on kind they are <code>10.244.x.x</code>). Current kubectl also prints <code>Internal Traffic Policy: Cluster</code>, and with cloud-provider-kind the LoadBalancer Ingress line may add <code>(Proxy)</code>.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it tells you</th></tr>
+      <tr><td>Selector</td><td>the back end: Pods with <code>chapter=services</code>.</td></tr>
+      <tr><td>IP Family Policy: SingleStack<br>IP Families: IPv4</td><td>the Service has addresses of one IP family, IPv4. <span id="dual-stack">On a cluster with <b>dual-stack</b> networking (IPv4 and IPv6 side by side) the policy can be <code>PreferDualStack</code> or <code>RequireDualStack</code>, and the output lists IPv6 addresses too.</span></td></tr>
+      <tr><td>IP / IPs</td><td>the ClusterIP (one per family).</td></tr>
+      <tr><td>LoadBalancer Ingress</td><td>the load balancer's address, from the Service's <code>status.loadBalancer.ingress</code>. "Ingress" here just means "the way in"; it is not the Ingress resource of lesson <a href="03-03-ingress-theory.html">03-03</a>.</td></tr>
+      <tr><td>Port · <code>&lt;unset&gt;</code> 8080/TCP</td><td>the load balancer's port, and the ClusterIP's. <code>&lt;unset&gt;</code> = this port has no name.</td></tr>
+      <tr><td>TargetPort 8080/TCP</td><td>the application's port in the container.</td></tr>
+      <tr><td>NodePort 31755/TCP</td><td>the port on each cluster node.</td></tr>
+      <tr><td>Endpoints</td><td>the healthy matching Pods, read from the Service's EndpointSlice: three shown, "+ 7 more".</td></tr>
+      <tr><td>Session Affinity</td><td>stickiness (below).</td></tr>
+      <tr><td>External Traffic Policy</td><td>which Pods traffic from outside may go to (below).</td></tr>
+      <tr><td>Events</td><td>what controllers reported: on a cloud, lines such as <code>EnsuringLoadBalancer</code> and <code>EnsuredLoadBalancer</code>.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="affinity">Session Affinity</h3>
+  <div class="grid">
+    <div class="card"><h4>What</h4><p>Whether connections from the same client always go to the same Pod. <code>None</code> (default): any connection may go to any Pod.
+      <code>ClientIP</code>: all connections from one client IP go to the same Pod, for <code>sessionAffinityConfig.clientIP.timeoutSeconds</code> (default 10800 = 3 hours).</p></div>
+    <div class="card"><h4>When, and why not</h4><p>The book: try <code>ClientIP</code> if your clients and Pods keep state in the Pods and need stickiness. "However, this is an anti-pattern": microservices should be built for <b>process disposability</b>, so that a client can talk to any instance.
+      A sticky Pod still dies in the next rollout, and its sessions with it. Keep session state in a store (a database, Redis), not in a Pod.</p></div>
+    <div class="card"><h4>What it is not</h4><p>Not cookie-based: a Service works below HTTP and only sees IP addresses. Many clients behind one NAT address all land on one Pod. Cookie stickiness is a feature of Ingress and Gateway controllers.</p></div>
+  </div>
+
+  <h3 id="traffic-policy">External Traffic Policy</h3>
+  <div class="formula wrap rule" id="policy-rule">
+    <span class="eq"><span class="s-spec" data-sym="policy">externalTrafficPolicy</span>: <b>Cluster</b> → any <span class="s-actual" data-sym="pods">Ready Pod</span>, on any node · the Pod sees a <span class="s-plumbing" data-sym="src">node's IP</span></span>
+    <span class="eq"><span class="s-spec" data-sym="policy">externalTrafficPolicy</span>: <b>Local</b> → only <span class="s-actual" data-sym="pods">Ready Pods</span> on the <span class="s-extnet" data-sym="node">node the traffic arrived on</span> · the Pod sees the <span class="s-extnet" data-sym="src">client's IP</span></span>
+  </div>
+  <p>The book: External Traffic Policy "dictates whether traffic hitting the Service will be load balanced across Pods on all cluster nodes or just Pods on the node the traffic arrives on".
+    <code>Cluster</code> is the default: all nodes' Pods, but the source IP is obscured. <code>Local</code>: only Pods on the arrival node, and the source IP is preserved. Open "See it" to try both, and stickiness on top.</p>
+  <div class="callout warn" id="proxy-lb">
+    <strong>The client's IP survives only if the load balancer keeps it</strong>
+    <p><code>Local</code> stops the <b>node</b> from rewriting the sender. It cannot undo what the load balancer did before the packet reached the node. Two kinds of load balancer:</p>
+    <ul>
+      <li><b>Pass-through</b> (most layer-4 cloud load balancers): it forwards the client's packets and changes at most the destination. The packet arrives with the client's address, so with <code>Local</code> the Pod sees the client.</li>
+      <li><b>Terminating proxy</b> (layer-7 load balancers, and any proxy such as Envoy or HAProxy): it ends the client's connection and opens its own to the node. The Pod sees the <b>proxy's</b> address with either policy. Proxies hand the client address on in another way: the <code>X-Forwarded-For</code> HTTP header or the PROXY protocol, when the load balancer and the app are set up for it.</li>
+    </ul>
+    <p><b>On the course's kind cluster</b> cloud-provider-kind is the second kind: an Envoy container per Service. Through its address your Pods see Envoy, not you, also with <code>Local</code>. What <code>Local</code> still changes there: only nodes with a Pod get traffic (the health check), and there is no second hop. The "See it" panel shows the pass-through case and a direct call to a NodePort.</p>
+    <p class="muted small">A neighbor field, not the same thing: <code>status.loadBalancer.ingress[].ipMode</code> (<code>VIP</code>, the default, or <code>Proxy</code>; the <code>(Proxy)</code> in the describe output). It tells kube-proxy which <b>destination</b> the load balancer delivers to (its own IP, or the node's or Pod's), so that traffic from inside the cluster to the load balancer's IP takes the same road as traffic from outside. It does not say whether the sender's address is kept.</p>
+  </div>
+  <p class="muted small">Its sibling <code>internalTrafficPolicy</code> (also <code>Cluster</code> or <code>Local</code>) does the same for traffic that comes from Pods <b>inside</b> the cluster: with <code>Local</code>, a Pod only reaches endpoints on its own node (used for per-node agents). Stable since Kubernetes 1.26.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="test">6. Test it, then delete it</h2>
+  <pre class="code"><span class="pr">$ </span>curl -s localhost:42381 | grep -i '&lt;title&gt;'       <span class="cm"># kind: the published port. Or open http://localhost:42381</span>
+<span class="cm"># the book: point your browser at the EXTERNAL-IP on port 8080</span></pre>
+  <p>It works (the book's Figure 7.7 shows the app's page in a browser). The whole path, in the book's words: the app runs in a container and listens on port 8080.
+    The <span class="s-extnet">LoadBalancer Service listens on 8080</span> and forwards to a <span class="s-extnet">NodePort on each cluster node, 31755</span>, which forwards to the <span class="s-svcnet">ClusterIP Service on port 8080</span>. From there the request goes to <span class="s-podnet">a Pod on port 8080</span>.
+    On kind there is one more hop in front: your machine's port 42381 leads to the load balancer's 8080.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl delete svc svc-test
+<span class="out">service "svc-test" deleted</span></pre>
+  <p class="muted small">The Service, its EndpointSlice and (on kind) its load balancer container are gone. The Deployment and its ten Pods are untouched.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="lb-yml">7. The declarative way: <code>lb.yml</code>, field by field</h2>
+  <p>"It's time to do things the proper way, the Kubernetes way."</p>
+  <p class="code-label">lb.yml (the book's file, complete)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: cloud-lb
+<span class="k">spec</span>:
+  <span class="k">type</span>: LoadBalancer
+  <span class="k">ports</span>:
+  - <span class="k">port</span>: 9000              <span class="cm"># load balancer port</span>
+    <span class="k">targetPort</span>: 8080        <span class="cm"># application port inside the container</span>
+  <span class="k">selector</span>:
+    <span class="k">chapter</span>: services</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>kind: Service<br>apiVersion: v1</td><td>a Service object, by the specification in the <b>core</b> API group, version v1. The core group is special: its name is left out of <code>apiVersion</code> (so <code>v1</code>, not <code>core/v1</code>; compare <code>apps/v1</code>)</td><td>none</td><td>Rejected. (The book prints <code>kind</code> first; the order of keys does not matter.)</td></tr>
+      <tr><td>metadata.name: cloud-lb</td><td>the Service's name, which Kubernetes registers with the cluster DNS. You can also set <code>labels</code> and <code>annotations</code> here</td><td>none</td><td>Rejected. Cloud providers read annotations to configure their load balancers (internal or public, health checks).</td></tr>
+      <tr><td>spec.type: LoadBalancer</td><td>the front end reaches outside the cluster</td><td><code>ClusterIP</code></td><td>No external address.</td></tr>
+      <tr><td>spec.ports[].port: 9000</td><td>the front end listens on 9000: the load balancer's port and the ClusterIP's</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>spec.ports[].targetPort: 8080</td><td>the back end: send to the Pods on port 8080</td><td>= <code>port</code></td><td>Here it matters: without it traffic would go to 9000 on the Pods, where nothing listens.</td></tr>
+      <tr><td>spec.selector<br>chapter: services</td><td>… if they have the label <code>chapter=services</code></td><td>none</td><td>No endpoints.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f lb.yml
+<span class="out">service/cloud-lb created</span>
+<span class="pr">$ </span>kubectl get svc cloud-lb
+<span class="out">NAME       TYPE           CLUSTER-IP      EXTERNAL-IP     PORT(S)          AGE
+cloud-lb   LoadBalancer   10.43.191.202   212.2.247.202   9000:30202/TCP   20s</span></pre>
+  <p>Services are regular API resources: inspect them with the usual <code>kubectl get</code> and <code>kubectl describe</code>. The EXTERNAL-IP column shows <code>&lt;pending&gt;</code> while the cloud platform provisions the load balancer and gives it an IP; keep refreshing until an address appears.
+    Then connect to that address on port <b>9000</b>. On kind: look up the new published port with <code>podman ps --filter name=kindccm</code> (the new container maps <code>…-&gt;9000/tcp</code>).</p>
+  <p class="muted small">The book's output, from a k3d cluster (CLUSTER-IP <code>10.43.x.x</code>). <b>Book slip:</b> below this output the book says the Service is exposed on <code>212.2.245.220</code>; its own output shows <code>212.2.247.202</code>.</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="endpointslices">8. EndpointSlice objects</h2>
+  <p>Every Service gets one or more EndpointSlices of its own. They hold the up-to-date list of Pods that match the selector, and you inspect them with the usual commands.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get endpointslices
+<span class="out">NAME             ADDRESSTYPE   PORTS   ENDPOINTS                                       AGE
+lb-cloud-n7jg4   IPv4          8080    10.42.1.16,10.42.1.17,10.42.0.19 + 7 more...    2m1s
+lb-cloud-9s6sq   IPv6          8080    fd00:10:244:1::c,fd00:10:244:1::9 + 7 more...   2m1s</span>
+<span class="pr">$ </span>kubectl describe endpointslice lb-cloud-n7jg4
+<span class="out">Name:         lb-cloud-n7jg4
+Namespace:    default
+Labels:       chapter=services
+              endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io
+              kubernetes.io/service-name=svc-test
+Annotations:  endpoints.kubernetes.io/last-change-trigger-time: 2024-01-01T18:13:40Z
+AddressType:  IPv4
+Ports:
+  Name     Port  Protocol
+  ----     ----  --------
+  &lt;unset&gt;  8080  TCP
+Endpoints:
+  - Addresses:  10.42.1.16
+    Conditions:
+      Ready:    true
+    Hostname:   &lt;unset&gt;
+    TargetRef:  Pod/lb-cloud-9d7b4cf9d-hnvbf
+    NodeName:   k3d-tkb-agent-2
+    Zone:       &lt;unset&gt;
+  - Addresses:  10.42.1.17
+&lt;Snip&gt;
+Events:         &lt;none&gt;</span></pre>
+  <div class="book-vs"><b>The book's output, as printed</b> It comes from a <b>dual-stack</b> cluster: two slices exist, one for the IPv4 addresses and one for IPv6. Your kind cluster has only the IPv4 one.
+    <b>Book slip:</b> the names do not fit the Service you just made. The slices are called <code>lb-cloud-…</code>, their label says <code>service-name=svc-test</code>, and the Pod is <code>lb-cloud-9d7b4cf9d-…</code> on a k3d node: the output is from a different run.
+    On your cluster the slice of Service <code>cloud-lb</code> is named <code>cloud-lb-&lt;5 characters&gt;</code>, is labeled <code>kubernetes.io/service-name=cloud-lb</code>, and points at Pods <code>svc-test-…</code> on the course cluster's workers.</div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it tells you</th></tr>
+      <tr><td>get endpointslices</td><td>NAME (Service name + random suffix) · ADDRESSTYPE (IPv4, IPv6 or FQDN) · PORTS (the <b>targetPort</b>) · ENDPOINTS (Pod IPs, three shown). All Services of the Namespace are listed, also <code>kubernetes</code>.</td></tr>
+      <tr><td>-l kubernetes.io/service-name=cloud-lb</td><td>only the slices of one Service. This label is how everything finds a Service's slices.</td></tr>
+      <tr><td>label <code>endpointslice.kubernetes.io/managed-by</code></td><td>who owns the slice: here the built-in EndpointSlice controller. Other tools that write slices put their own name there.</td></tr>
+      <tr><td>label <code>chapter=services</code></td><td>copied from the Service's own labels (the book's Service had them in that run; <code>lb.yml</code> sets none).</td></tr>
+      <tr><td>annotation <code>last-change-trigger-time</code></td><td>when the change that caused the last update happened (a Pod became Ready, a Service was edited). Used to measure how fast the network follows.</td></tr>
+      <tr><td>Addresses</td><td>the Pod's IP.</td></tr>
+      <tr><td>Conditions · Ready</td><td><code>true</code>: send traffic here. In YAML there are two more: <code>serving</code> (the Pod still answers, also while it shuts down) and <code>terminating</code> (the Pod is being deleted). A terminating Pod is <code>ready: false</code>; proxies fall back to serving-and-terminating Pods only when nothing else is left.</td></tr>
+      <tr><td>Hostname</td><td>set for Pods with a <code>hostname</code> behind a headless Service (StatefulSets, lesson <a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>).</td></tr>
+      <tr><td>TargetRef</td><td>the object behind the address: <code>Pod/&lt;name&gt;</code>.</td></tr>
+      <tr><td>NodeName · Zone</td><td>where that Pod runs. Zone comes from the node's <code>topology.kubernetes.io/zone</code> label; kind and k3d nodes have none. Used for "prefer the same zone" routing.</td></tr>
+    </table>
+  </div>
+  <p>The full output has one block per healthy Pod. If a Service matches <b>more than 100 Pods</b>, it has more than one EndpointSlice.</p>
+
+  <h3 id="port-forward">Not in the book: <code>kubectl port-forward</code></h3>
+  <pre class="code"><span class="pr">$ </span>kubectl port-forward svc/cloud-lb 9000:9000
+<span class="out">Forwarding from 127.0.0.1:9000 -&gt; 8080
+Forwarding from [::1]:9000 -&gt; 8080</span>
+<span class="cm"># in another terminal</span>
+<span class="pr">$ </span>curl -s localhost:9000 | grep -i '&lt;title&gt;'</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>port-forward svc/cloud-lb</td><td>opens a port on your machine and tunnels it, through the API server and the kubelet, to <b>one Pod</b> behind the Service</td><td>kubectl picks one Pod when it starts and stays on it: no load balancing. If that Pod dies, the forward breaks.</td></tr>
+      <tr><td>9000:9000</td><td>local port : Service port. The Service's port 9000 is translated to the Pod's targetPort 8080</td><td><code>:9000</code> alone = a random local port. <code>--address 0.0.0.0</code> lets other machines use it (default: localhost only).</td></tr>
+      <tr><td>pod/&lt;name&gt; 8080:8080</td><td>the same, straight to one named Pod</td><td>Works on any Service type, with no load balancer and no cloud-provider-kind. A debugging tool: it lives as long as the command runs.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="questions">9. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>Why did <code>expose</code> get the port right?</h4><p>It read <code>containerPort: 8080</code> from the Deployment's Pod template and used it for both <code>port</code> and <code>targetPort</code>. The declared container port is documentation for humans and tools; here a tool used it.</p></div>
+    <div class="card"><h4>Why is the NodePort different every time?</h4><p>You did not ask for one, so the API server picked a free port from 30000–32767. The book got 31755, then 30202. The load balancer learns the number from the Service, so nobody has to remember it.</p></div>
+    <div class="card"><h4>Where is the external IP stored?</h4><p>In <code>status.loadBalancer.ingress</code> of the Service, written by the cloud controller. <code>spec</code> is what you want; <code>status</code> is what you got (lesson <a href="../01-big-picture/01-03-declarative-model.html">01-03</a>).</p></div>
+    <div class="card"><h4>Can two Services select the same Pods?</h4><p>Yes. <code>svc-test</code> and <code>cloud-lb</code> could exist side by side, each with its own ClusterIP, NodePort, load balancer and EndpointSlice, all pointing at the same ten Pods.</p></div>
+    <div class="card"><h4>Who deletes the EndpointSlices?</h4><p>Kubernetes, when you delete their Service: each slice names the Service as its owner. The book: "Kubernetes will automatically delete Endpoints and EndpointSlices when you delete their associated Service."</p></div>
+    <div class="card"><h4>What does a real cloud add?</h4><p>Money and minutes: a public IP, health checks against the nodes, firewall rules. And a bill that keeps running until the Service is deleted: deleting the cluster first can leave the load balancer behind.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What this is NOT for</strong>
+    A LoadBalancer Service is not an HTTP router (one Service, one load balancer, no hostnames or paths: lesson <a href="03-03-ingress-theory.html">03-03</a>) and not TLS termination. <code>kubectl expose</code> is not a deployment method: nothing records what you typed.
+    <code>kubectl port-forward</code> is not a way to serve users. And <code>cloud-provider-kind</code> is not a production load balancer.
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="break-it">10. Break it → fix it</h2>
+  <div class="tryit">
+    <strong>A. No cloud: EXTERNAL-IP stays <code>&lt;pending&gt;</code></strong>
+    <p>Stop <code>cloud-provider-kind</code> (Ctrl+C), delete the Service and apply <code>lb.yml</code> again.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl get svc cloud-lb
+<span class="out">NAME       TYPE           CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE
+cloud-lb   LoadBalancer   10.96.201.14   &lt;pending&gt;     9000:30202/TCP   3m</span></pre>
+    Not an error, and it never times out: the Service waits for a controller that is not there. Inside the cluster everything already works (the ClusterIP and the NodePort exist).
+    <b>Fix:</b> start <code>cloud-provider-kind --enable-lb-port-mapping</code> again; the address appears within seconds. On a cloud, <code>&lt;pending&gt;</code> for more than a few minutes means: <code>kubectl describe svc cloud-lb</code> and read the Events (quota, permissions).
+  </div>
+  <div class="tryit">
+    <strong>B. A wrong targetPort</strong>
+    <p>In a copy of <code>lb.yml</code> set <code>targetPort: 8081</code> and apply.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl get endpointslices -l kubernetes.io/service-name=cloud-lb
+<span class="out">NAME             ADDRESSTYPE   PORTS   ENDPOINTS                                     AGE
+cloud-lb-x2m8q   IPv4          8081    10.244.1.10,10.244.2.10,10.244.1.11 + 7 more...   4m</span>
+<span class="pr">$ </span>kubectl run tmp --rm -it --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 cloud-lb:9000
+<span class="out">wget: can't connect to remote host (10.96.201.14): Connection refused</span></pre>
+    Ten endpoints, all Ready, all on a port where nothing listens. The Service does not test the port. <b>Fix:</b> <code>targetPort: 8080</code>, apply. Compare the slice's PORTS column with the Deployment's <code>containerPort</code>.
+  </div>
+  <div class="tryit">
+    <strong>C. Change a port of a live LoadBalancer Service on kind</strong>
+    Edit <code>port: 9000</code> to <code>9001</code> and apply. Kubernetes accepts it, and a real cloud reconfigures its load balancer. cloud-provider-kind's README says changing the ports of an existing Service is <b>not supported</b>: the old mapping stays.
+    <b>Fix:</b> <code>kubectl delete -f lb.yml</code>, then apply again. <span class="muted small">Example output for A and B. Not yet run on the course cluster.</span>
+  </div>
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -f deploy.yml -f lb.yml
+<span class="out">deployment.apps "svc-test" deleted
+service "cloud-lb" deleted</span></pre>
+  <p class="muted small">Two <code>-f</code> flags, two files. The EndpointSlices go with the Service. Stop <code>cloud-provider-kind</code> with Ctrl+C; its <code>kindccm-…</code> containers are removed with their Services.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the command and the file, the Service they create, who provides the external address, and the path of one request. Each number is a step of <a href="#expose-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><code>kubectl expose deployment svc-test --type=LoadBalancer</code>: a Service named like the Deployment, selector and port copied from it.</li>
+      <li><code>kubectl get svc -o wide</code>: CLUSTER-IP (inside only) · EXTERNAL-IP (the load balancer, <code>&lt;pending&gt;</code> until provided) · PORT(S) <code>8080:31755</code> = port : NodePort · SELECTOR.</li>
+      <li>The Service <code>kubernetes</code> (10.96.0.1:443) exposes the API server inside every cluster.</li>
+      <li><code>kubectl describe svc</code>: Port, TargetPort, NodePort, Endpoints, Session Affinity (<code>None</code> / <code>ClientIP</code>: an anti-pattern), External Traffic Policy (<code>Cluster</code>: all nodes, source IP hidden / <code>Local</code>: this node's Pods, source IP kept, unless a terminating proxy such as cloud-provider-kind's Envoy sits in front).</li>
+      <li>Declarative: <code>lb.yml</code> with <code>port: 9000</code> → <code>targetPort: 8080</code>, selector <code>chapter: services</code>. <code>apiVersion: v1</code> = the core group.</li>
+      <li><code>kubectl get endpointslices -l kubernetes.io/service-name=&lt;svc&gt;</code>: the Ready Pod IPs and the targetPort. More than 100 Pods → more slices. Deleted with their Service.</li>
+      <li>The book: cloud IP or localhost. Here: <code>cloud-provider-kind --enable-lb-port-mapping</code> and a port on localhost; or <code>kubectl port-forward svc/…</code> for a quick look.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/03-02_services_hands_on/</code></strong>
+    You apply the book's <code>deploy.yml</code>, expose it with one command, read every column and line, and delete the Service. Then you fill in <code>lb.yml</code>, get an external address from <code>cloud-provider-kind</code>, open the page through <code>localhost</code>,
+    read the EndpointSlice, try session affinity and <code>externalTrafficPolicy: Local</code>, and use a port-forward. Break-its: no cloud (<code>&lt;pending&gt;</code>) and a wrong targetPort.
+    <code>check.py</code> reads the Deployment, the Service <code>cloud-lb</code> and its EndpointSlices.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 7: "Kubernetes Services", "Hands-on with Services", "Clean up", "Chapter Summary" (pages 101–107)</strong>
+    This lesson covers the whole hands-on half, with both of the book's files and all its outputs. Added here, beyond the book: the flags of <code>kubectl expose</code>, the session-affinity timeout, <code>internalTrafficPolicy</code>,
+    the serving and terminating conditions, <code>kubectl port-forward</code>, and three break-its. Labeled in place: the kind substitution for the load balancer, and the book's mismatched EndpointSlice output and IP.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 7; <code>deploy.yml</code> and <code>lb.yml</code> from the book's repository (<code>services</code> folder, read 2026-12-02) ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/service/">kubernetes.io: Service</a> (LoadBalancer provisioning is asynchronous, <code>status.loadBalancer</code>; NodePort range; 100 endpoints per slice) ·
+      <a href="https://kubernetes.io/docs/reference/networking/virtual-ips/">kubernetes.io: Virtual IPs and Service Proxies</a> (session affinity <code>ClientIP</code>, timeout default 10800; external and internal traffic policy, "Stable since v1.26"; traffic to terminating endpoints) ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/">kubernetes.io: EndpointSlices</a> (ready, serving, terminating; ownership labels) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_expose/">kubernetes.io: kubectl expose</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/">kubernetes.io: kubectl port-forward</a> ·
+      <a href="https://kind.sigs.k8s.io/docs/user/loadbalancer/">kind: LoadBalancer</a> ·
+      <a href="https://github.com/kubernetes-sigs/cloud-provider-kind">cloud-provider-kind README</a> (runs on the host, one Envoy container per Service, <code>--enable-lb-port-mapping</code>, "Mutation of Services … is not supported").</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="03-01-service-theory.html"><small>◀ Back</small>03-01 · Services: stable networking for Pods</a>
+    <a class="next" href="03-03-ingress-theory.html"><small>Next ▶</small>03-03 · Ingress: one load balancer, many apps</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="03-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: expose, pending, an address, a request, the declarative way, a wrong targetPort, a port-forward ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (ext, np, eps, lbport) => ({ ext, np, eps, lbport });
+    const pods = (extra = {}) => ({ queue: 10, queueText: "10 Running", ...extra });
+    const D = {
+      deploy: `${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/svc-test created
+${S("sys", "$ kubectl get pods -l chapter=services -o wide | head -3")}
+svc-test-…-4kz8p   1/1   Running   ${S("pod", "10.244.1.10")}
+svc-test-…-9d2xw   1/1   Running   ${S("pod", "10.244.2.10")}
+${S("sys", "$ kubectl get svc")}
+kubernetes   ClusterIP   10.96.0.1   443/TCP     ${S("sys", "# nothing for svc-test")}`,
+      expose: `${S("sys", "$ kubectl expose deployment svc-test --type=LoadBalancer")}
+service/svc-test exposed
+
+${S("sys", "read from the Deployment:")}
+  selector   ${S("svc", "chapter=services")}
+  port       ${S("svc", "8080")} → targetPort ${S("pod", "8080")}
+${S("sys", "allocated by the API server:")}
+  ClusterIP  ${S("svc", "10.96.19.33")}     NodePort  ${S("ext", "31755")}`,
+      slice: `${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=svc-test")}
+NAME             ADDRESSTYPE  PORTS  ENDPOINTS
+svc-test-k7w2n   IPv4         8080   ${S("pod", "10.244.1.10,10.244.2.10,10.244.1.11")} + 7 more...
+
+${S("sys", "kube-proxy, on every node:")}
+  ${S("svc", "10.96.19.33:8080")} → 10 Pods
+  ${S("ext", ":31755")}           → 10 Pods`,
+      pending: `${S("sys", "$ kubectl get svc svc-test")}
+NAME      TYPE          CLUSTER-IP   EXTERNAL-IP  PORT(S)
+svc-test  LoadBalancer  10.96.19.33  ${S("bad", "&lt;pending&gt;")}    8080:31755/TCP
+
+${S("sys", "5 minutes later:")}                          ${S("bad", "&lt;pending&gt;")}
+${S("sys", "# no cloud controller: nobody answers the request")}`,
+      cloud: `${S("sys", "$ cloud-provider-kind --enable-lb-port-mapping")}   ${S("sys", "# own terminal")}
+${S("sys", "$ kubectl get svc svc-test")}
+svc-test  LoadBalancer  10.96.19.33  ${S("ext", "10.89.0.6")}   8080:31755/TCP
+${S("sys", "$ podman ps --filter name=kindccm --format '{{.Names}} {{.Ports}}'")}
+kindccm-4f1a9c0d2b7e  ${S("ext", "0.0.0.0:42381-&gt;8080/tcp")}`,
+      curl: `${S("sys", "$ curl -s localhost:42381 | grep -i '&lt;title&gt;'")}
+${S("ok", "200 OK")}
+
+localhost${S("ext", ":42381")}       your machine
+→ load balancer ${S("ext", ":8080")}  Envoy container
+→ node ${S("ext", ":31755")}         NodePort, any node
+→ ${S("svc", "10.96.19.33:8080")}    ClusterIP rules
+→ ${S("pod", "10.244.2.10:8080")}    a Pod`,
+      describe: `${S("sys", "$ kubectl describe svc svc-test")}
+Selector:                 chapter=services
+LoadBalancer Ingress:     ${S("ext", "10.89.0.6")}
+Port:                     ${S("svc", "8080/TCP")}
+TargetPort:               ${S("pod", "8080/TCP")}
+NodePort:                 ${S("ext", "31755/TCP")}
+Endpoints:                ${S("pod", "10.244.1.10:8080,10.244.2.10:8080")} + 8 more...
+Session Affinity:         None
+External Traffic Policy:  Cluster`,
+      del: `${S("sys", "$ kubectl delete svc svc-test")}
+service "svc-test" deleted
+${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=svc-test")}
+No resources found in default namespace.
+${S("sys", "$ kubectl get deploy svc-test")}
+svc-test   ${S("ok", "10/10")}        ${S("sys", "# the Pods are untouched")}`,
+      yaml: `${S("spec", "kind: Service")}
+${S("spec", "metadata: { name: cloud-lb }")}
+${S("spec", "spec:")}
+${S("spec", "  type: LoadBalancer")}
+${S("spec", "  ports: [{ port: 9000, targetPort: 8080 }]")}
+${S("spec", "  selector: { chapter: services }")}
+${S("sys", "$ kubectl apply -f lb.yml")}
+cloud-lb  LoadBalancer  10.96.201.14  ${S("ext", "10.89.0.7")}  9000:30202/TCP`,
+      bad: `${S("bad", "    targetPort: 8081")}
+${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=cloud-lb")}
+cloud-lb-x2m8q   IPv4   ${S("bad", "8081")}   10.244.1.10,10.244.2.10 + 8 more...
+${S("sys", "$ kubectl get pods -l chapter=services")}       ${S("sys", "# all 1/1 Running")}
+${S("sys", "$ curl -s -m 3 localhost:42399")}
+${S("bad", "connection refused by the Pods: nothing listens on 8081")}`,
+      fix: `${S("spec", "    targetPort: 8080")}
+${S("sys", "$ kubectl apply -f lb.yml")}
+service/cloud-lb configured
+${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=cloud-lb")}
+cloud-lb-x2m8q   IPv4   ${S("ok", "8080")}   10.244.1.10,10.244.2.10 + 8 more...
+${S("sys", "$ curl -s localhost:42399 | grep -i '&lt;title&gt;'")}    ${S("ok", "200 OK")}`,
+      pf: `${S("sys", "$ kubectl port-forward svc/cloud-lb 9000:9000")}
+Forwarding from 127.0.0.1:9000 -&gt; 8080
+${S("sys", "$ curl -s localhost:9000 | grep -i '&lt;title&gt;'")}    ${S("ok", "200 OK")}
+
+kubectl → API server → kubelet → ${S("pod", "one Pod :8080")}
+${S("sys", "# no load balancer, no NodePort, no balancing")}`,
+    };
+    K8sLab.scene($("expose-scene"), {
+      id: "expose", label: "Your machine with kubectl, curl, cloud-provider-kind and a load balancer container; the kind cluster with the API server, the Service, its EndpointSlice, kube-proxy and ten Pods",
+      size: { w: 624, h: 740 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "host", label: "Your machine", members: ["kubectl", "cpk", "curl", "envoy", "cluster"] },
+        { id: "cluster", label: "kind cluster", members: ["cp", "wk"] },
+        { id: "cp", label: "Control plane node · API objects", kind: "plumbing", members: ["api", "svc", "eps"], narrow: { label: "Control plane" } },
+        { id: "wk", label: "Worker nodes (2)", members: ["kp", "pods"], narrow: { label: "Workers" } },
+      ],
+      nodes: [
+        { id: "kubectl", x: 64, y: 176, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "cpk", x: 64, y: 340, kind: "controller", icon: "cloud", label: "cloud-provider", sub: "-kind", badgeAt: [0, -50] },
+        { id: "curl", x: 64, y: 660, kind: "extnet", icon: "client", label: "curl / browser", sub: "localhost" },
+        { id: "envoy", x: 64, y: 506, kind: "extnet", icon: "lb", label: "Load balancer", sub: "Envoy container", badgeAt: [0, -50] },
+        { id: "api", x: 268, y: 176, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "svc", x: 408, y: 176, kind: "svcnet", icon: "service", label: "Service", sub: "svc-test" },
+        { id: "eps", x: 548, y: 176, kind: "svcnet", icon: "table", label: "EndpointSlice", sub: "10 Pod IPs" },
+        { id: "kp", x: 320, y: 506, kind: "plumbing", icon: "proxy", label: "kube-proxy", sub: "rules on every node" },
+        { id: "pods", x: 500, y: 506, kind: "workload", icon: "pod", label: "Pods", sub: "svc-test · :8080", queue: { kind: "workload", cols: 5, rows: 2 } },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true, labelOffset: [0, -14] },
+        { id: "cpk-api", from: "cpk", to: "api", both: true },
+        { id: "cpk-envoy", from: "cpk", to: "envoy" },
+        { id: "curl-envoy", from: "curl", to: "envoy", labelOffset: [34, 0] },
+        { id: "envoy-kp", from: "envoy", to: "kp", labelOffset: [0, -14] },
+        { id: "kp-pods", from: "kp", to: "pods", labelOffset: [0, -14] },
+        { id: "eps-kp", from: "eps", to: "kp", dashed: true },
+        { id: "api-pods", from: "api", to: "pods", dashed: true },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "a controller watches and writes status" },
+        ext: { kind: "extnet", label: "a request from outside" },
+        pod: { kind: "podnet", label: "addressed to a Pod IP" },
+      },
+      legend: [{ kind: "workload", label: "a Running Pod" }],
+      metrics: [
+        { id: "ext", label: "External IP" },
+        { id: "lbport", label: "LB port" },
+        { id: "np", label: "NodePort" },
+        { id: "eps", label: "Endpoints", kind: "actual" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { cpk: hide, envoy: hide, svc: hide, eps: hide, pods: pods() }, wires: { "api-pods": hide } },
+      steps: [
+        { name: "Deploy", title: "Ten Pods, and no way to reach them",
+          body: ["<code>kubectl apply -f deploy.yml</code>: the Deployment <code>svc-test</code> with ten Pods. Each listens on port 8080 and carries the label <code>chapter=services</code>.", "Each Pod has an IP, but those IPs change, and they are not reachable from your desktop.", "There is no Service yet."],
+          metrics: nums("–", "–", "–", "–"), detail: D.deploy,
+          state: { focus: ["kubectl", "api", "pods"], flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }], cycle: 6 } },
+        { name: "Expose", title: "kubectl expose: one command makes the Service",
+          body: ["<code>kubectl expose deployment svc-test --type=LoadBalancer</code>.", "kubectl reads the Deployment: its selector and its container port go into a new Service with the same name.", "The API server allocates a <b>ClusterIP</b> and a random <b>NodePort</b>. The external IP is still empty."],
+          changes: [["+", "Service <code>svc-test</code>: ClusterIP 10.96.19.33, port 8080, NodePort 31755"]],
+          metrics: nums("pending", 31755, 0, 8080), detail: D.expose,
+          state: { focus: ["kubectl", "api", "svc"], nodes: { svc: { hidden: false, badge: "new", badgeTone: "spec" } },
+            flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }], cycle: 6 } },
+        { name: "Slice", title: "The EndpointSlice fills, kube-proxy writes the rules",
+          body: ["The EndpointSlice controller lists the ten Ready Pods with <code>chapter=services</code>, port 8080.", "kube-proxy on every node writes rules for the ClusterIP <b>and</b> for port 31755.", "From inside the cluster the Service already works. From outside, only for someone who can reach a node's IP."],
+          changes: [["+", "EndpointSlice <code>svc-test-k7w2n</code>: 10 endpoints"], ["+", "port 31755 open on every node"]],
+          metrics: nums("pending", 31755, 10, 8080), detail: D.slice,
+          state: { focus: ["svc", "eps", "kp", "pods"], nodes: { svc: show, eps: { hidden: false, badge: "10 × :8080", badgeTone: "podnet" }, kp: { badge: ":31755", badgeTone: "extnet" } },
+            flows: [{ wire: "eps-kp", packet: "watch", count: 2, period: 2.6 }] } },
+        { name: "Pending", tag: "problem", title: "Break it: EXTERNAL-IP stays &lt;pending&gt;",
+          body: ["A LoadBalancer Service only <b>asks</b> for a load balancer. On a cloud, the cloud controller manager creates one and writes its address into the Service.", "A kind cluster has no cloud. Nobody answers: the column says <code>&lt;pending&gt;</code>, forever. It is not an error and it never times out.", "Your browser has no address to use."],
+          changes: [["!", "no controller provides a load balancer"]],
+          metrics: nums({ value: "pending", tone: "fail" }, 31755, 10, 8080), detail: D.pending,
+          state: { focus: ["svc", "curl"], nodes: { svc: { hidden: false, tone: "fail", badge: "EXTERNAL-IP <pending>", badgeTone: "fail" }, eps: show, curl: { badge: "no address", badgeTone: "fail" } } } },
+        { name: "Cloud", tag: "fix", title: "Fix: cloud-provider-kind plays the cloud",
+          body: ["Start <code>cloud-provider-kind --enable-lb-port-mapping</code> on your machine, in its own terminal.", "It watches the API server, sees a Service of type LoadBalancer, starts one <b>Envoy container</b> for it, and writes the container's IP into the Service's <code>status</code>.", "The flag also publishes the load balancer on a port of <code>localhost</code> (needed with rootless podman)."],
+          tip: { label: "The book; here", html: "On GKE this is a real, billed, internet-facing load balancer; on Docker Desktop the address is <code>localhost</code>." },
+          changes: [["+", "load balancer container <code>kindccm-…</code>"], ["~", "External IP pending → 10.89.0.6"]],
+          metrics: nums("10.89.0.6", 31755, 10, 8080), detail: D.cloud,
+          state: { focus: ["cpk", "api", "svc", "envoy"], nodes: { cpk: { hidden: false, badge: "sees type: LoadBalancer", badgeTone: "controller" }, envoy: { hidden: false, badge: "localhost:42381", badgeTone: "extnet" }, svc: { hidden: false, badge: "10.89.0.6", badgeTone: "actual" }, eps: show },
+            cycle: 7, flows: [{ wire: "-cpk-api", packet: "watch", once: true, period: 1.2 }, { wire: "cpk-envoy", packet: "watch", once: true, delay: 1.3, period: 1 }, { wire: "cpk-api", packet: "watch", once: true, delay: 2.5, period: 1.2 }] } },
+        { name: "Curl", title: "One request, all the way in",
+          body: ["<code>curl localhost:42381</code>. The published port leads to the load balancer's port <b>8080</b>.", "The load balancer forwards to port <b>31755</b> on a node. The node's rules pick one of the ten Pods and send the request to its IP, port <b>8080</b>.", "LoadBalancer → NodePort → ClusterIP → Pod: three Service types stacked."],
+          metrics: nums("10.89.0.6", 31755, 10, 8080), detail: D.curl,
+          state: { focus: ["curl", "envoy", "kp", "pods"], nodes: { cpk: show, envoy: show, svc: show, eps: show },
+            wires: { "curl-envoy": { label: ":42381" }, "envoy-kp": { label: "node:31755" }, "kp-pods": { label: "Pod IP:8080" } },
+            flows: [{ path: ["curl-envoy", "envoy-kp"], packet: "ext", count: 2, period: 3 }, { wire: "kp-pods", packet: "pod", count: 2, period: 3, phase: 0.5 }] } },
+        { name: "Describe", tag: "idea", title: "kubectl describe svc: all the numbers in one place",
+          body: ["<code>Port</code> 8080 (load balancer and ClusterIP), <code>TargetPort</code> 8080 (the container), <code>NodePort</code> 31755 (every node).", "<code>Endpoints</code>: the Ready Pods from the EndpointSlice.", "<code>Session Affinity: None</code> and <code>External Traffic Policy: Cluster</code>: any connection may go to any Pod on any node."],
+          metrics: nums("10.89.0.6", 31755, 10, 8080), detail: D.describe,
+          state: { focus: ["kubectl", "api", "svc", "eps"], nodes: { cpk: show, envoy: show, svc: show, eps: show }, flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Delete", title: "Delete the Service: the Pods stay",
+          body: ["<code>kubectl delete svc svc-test</code>.", "The Service is gone, and with it its EndpointSlice, its rules on every node, and its load balancer container.", "The Deployment and its ten Pods are untouched. Services and workloads are separate objects, joined only by labels."],
+          changes: [["-", "Service, EndpointSlice, load balancer"]],
+          metrics: nums("–", "–", "–", "–"), detail: D.del,
+          state: { focus: ["kubectl", "api", "pods"], nodes: { cpk: show }, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }], cycle: 6 } },
+        { name: "lb.yml", title: "The declarative way: lb.yml",
+          body: ["The same thing as a file: Service <code>cloud-lb</code>, type LoadBalancer, <code>port: 9000</code> → <code>targetPort: 8080</code>, selector <code>chapter: services</code>.", "<code>kubectl apply -f lb.yml</code>. A new ClusterIP, a new random NodePort (30202), a new load balancer, now on port <b>9000</b>.", "The file can be reviewed, versioned and applied again."],
+          changes: [["+", "Service <code>cloud-lb</code>: port 9000 → targetPort 8080"]],
+          metrics: nums("10.89.0.7", 30202, 10, 9000), detail: D.yaml,
+          state: { focus: ["kubectl", "api", "svc", "envoy", "eps"], nodes: { cpk: show, envoy: { hidden: false, badge: "localhost:42399", badgeTone: "extnet" }, svc: { hidden: false, sub: "cloud-lb", badge: "9000 → 8080", badgeTone: "spec" }, eps: show, kp: { badge: ":30202", badgeTone: "extnet" } },
+            flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }], cycle: 6 } },
+        { name: "8081", tag: "problem", title: "Break it: a typo in targetPort",
+          body: ["Someone writes <code>targetPort: 8081</code>. The Service is valid, the selector still matches, all ten Pods are Ready.", "The EndpointSlice now says port <b>8081</b>. Every request is sent to a port where nothing listens, and the Pod refuses it.", "No object reports an error. Compare the slice's PORTS with the container's port."],
+          changes: [["!", "endpoints: 10 × :8081, the app listens on :8080"]],
+          metrics: nums("10.89.0.7", 30202, { value: 10, tone: "fail" }, 9000), detail: D.bad,
+          state: { focus: ["curl", "envoy", "kp", "pods", "eps", "svc"], nodes: { cpk: show, envoy: show, svc: { hidden: false, sub: "cloud-lb", tone: "fail", badge: "9000 → 8081", badgeTone: "fail" }, eps: { hidden: false, badge: "10 × :8081", badgeTone: "fail" }, pods: pods({ badge: "listen on :8080", badgeTone: "plumbing" }) },
+            wires: { "kp-pods": { label: "Pod IP:8081", tone: "fail", cut: true } },
+            flows: [{ path: ["curl-envoy", "envoy-kp"], packet: "ext", count: 2, period: 3 }] } },
+        { name: "8080", tag: "fix", title: "Fix: targetPort = the port the app listens on",
+          body: ["Set <code>targetPort: 8080</code> in the file and apply.", "The controller rewrites the slice, kube-proxy rewrites the rules, and the next request is answered.", "A readiness probe on the app's port would have shown the mismatch earlier, as Pods that never become Ready (lesson <a href=\"../07-beyond-the-book/07-01-probes-lifecycle.html#readiness-services\">07-01</a>)."],
+          changes: [["~", "targetPort 8081 → 8080"]],
+          metrics: nums("10.89.0.7", 30202, 10, 9000), detail: D.fix,
+          state: { focus: ["curl", "envoy", "kp", "pods", "eps", "svc"], nodes: { cpk: show, envoy: show, svc: { hidden: false, sub: "cloud-lb", badge: "9000 → 8080", badgeTone: "actual" }, eps: { hidden: false, badge: "10 × :8080", badgeTone: "podnet" } },
+            wires: { "kp-pods": { label: "Pod IP:8080" } },
+            flows: [{ path: ["curl-envoy", "envoy-kp"], packet: "ext", count: 2, period: 3 }, { wire: "kp-pods", packet: "pod", count: 2, period: 3, phase: 0.5 }] } },
+        { name: "Forward", tag: "technique", title: "No load balancer at hand: kubectl port-forward",
+          body: ["<code>kubectl port-forward svc/cloud-lb 9000:9000</code> opens port 9000 on your machine.", "The connection is tunneled through the <b>API server</b> to <b>one</b> Pod behind the Service. No load balancer, no NodePort, no balancing.", "A debugging tool: it works on any Service type and ends when you press Ctrl+C."],
+          metrics: nums("not used", "not used", 10, 9000), detail: D.pf,
+          state: { focus: ["kubectl", "api", "pods"], nodes: { cpk: show, envoy: show, svc: { hidden: false, sub: "cloud-lb" }, eps: show, kubectl: { badge: "localhost:9000", badgeTone: "plumbing" } },
+            wires: { "api-pods": { hidden: false, label: "one Pod :8080" } },
+            flows: [{ path: ["k-api", "api-pods"], packet: "pod", count: 2, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "03-02");
+
+  /* ── 5. externalTrafficPolicy and sessionAffinity: a "👁 See it" explainer (figure kind "html") ──
+     Three nodes: node 1 has Pod A, node 2 has Pods B and C, the control plane node has no Pod of this Service. arrive = where the load balancer sent the request. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const PODS = [{ name: "Pod A", node: "worker 1" }, { name: "Pod B", node: "worker 2" }, { name: "Pod C", node: "worker 2" }];
+    const RANDOM_PICKS = [1, 0, 2];
+    const model = (S) => {
+      const candidates = PODS.filter((pod) => S.policy === "Cluster" || pod.node === S.arrive);
+      const picks = candidates.length ? [0, 1, 2].map((k) => (S.affinity === "ClientIP" ? candidates[0] : candidates[RANDOM_PICKS[k] % candidates.length]).name.replace("Pod ", "")) : [];
+      return { candidates, picks, source: S.policy === "Local" ? "the client's IP, 198.51.100.7" : `a node's IP (${S.arrive})`, dropped: candidates.length === 0 };
+    };
+    K8sLab.explain($("policy-rule"), {
+      says: `Two settings decide which Pod a request from outside can reach. <b>externalTrafficPolicy</b> says whether the arrival node may pass it on to Pods on other nodes. <b>sessionAffinity</b> says whether the same client keeps getting the same Pod.`,
+      readAloud: [
+        [{ say: "external traffic policy", key: "policy" }, "Cluster: any", { say: "Ready Pod", key: "pods" }, "on any node; the Pod sees", { say: "a node's IP", key: "src" }],
+        [{ say: "external traffic policy", key: "policy" }, "Local: only Ready Pods on", { say: "the node the traffic arrived on;", key: "node" }, "the Pod sees", { say: "the client's IP", key: "src" }],
+      ],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "externalTrafficPolicy"), name: "for traffic from outside", key: "policy", means: "<code>spec.externalTrafficPolicy</code>, on NodePort and LoadBalancer Services. <code>Cluster</code> (default) or <code>Local</code>.", example: "Cluster" },
+        { symbol: P("extnet", "arrival node"), name: "where it came in", key: "node", means: "The node whose NodePort the client or the load balancer hit.", example: "worker 1" },
+        { symbol: P("actual", "Ready Pods"), name: "the candidates", key: "pods", means: "The ready endpoints of the Service's EndpointSlices.", example: "A, B, C" },
+        { symbol: P("plumbing", "source IP"), name: "who the Pod sees", key: "src", means: "With Cluster, the node rewrites the source (SNAT) so the answer returns through it. With Local there is no second hop, so no rewrite. This is the node's part only: a load balancer in front that terminates connections (a proxy, like cloud-provider-kind's Envoy) has already replaced the sender with its own address.", example: "10.89.0.3 or the client" },
+        { symbol: P("spec", "sessionAffinity"), name: "stickiness", key: "aff", means: "<code>spec.sessionAffinity</code>: <code>None</code> (default) or <code>ClientIP</code>, with <code>sessionAffinityConfig.clientIP.timeoutSeconds</code> (default 10800).", example: "None" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "Cluster" = the whole cluster's Pods are candidates. "Local" = only the Pods local to the node. Neither word is about where the client is.`,
+      parts: [
+        { key: "policy", fig: "arrive pods", means: "Evenness and safety (Cluster) against the real client address and one hop less (Local).", depends: "you" },
+        { key: "node", fig: "arrive", means: "Decided by the client or the load balancer, not by Kubernetes.", depends: "the load balancer's own choice and health checks" },
+        { key: "pods", fig: "pods", means: "Who may get this request.", depends: "the policy and where the Pods run" },
+        { key: "src", fig: "src", means: "What ends up in the app's access log.", depends: "the policy" },
+        { key: "aff", fig: "picks", means: "Whether three requests from one client spread out or stick.", depends: "you" },
+      ],
+      figureTitle: "Three requests from one client",
+      figure: { kind: "html", label: "A request arrives on a node; which Pods may get it, which source address the Pod sees, and where three requests in a row go",
+        data: () => ({ policy: "Cluster", affinity: "None", arrive: "worker 1" }), stages: ["arrive", "pods", "src", "picks"], digits: 0,
+        render: (S, shown, h) => {
+          const M = model(S);
+          return h.cmd(`externalTrafficPolicy: ${S.policy} · sessionAffinity: ${S.affinity}`)
+            + h.row({ fig: "arrive", at: 1, n: 1, label: "arrives on", kind: "extnet", state: shown < 1 ? "off" : "win", value: `<code>${h.esc(S.arrive)}</code>, on the NodePort` })
+            + `<div data-fig="pods" data-at="2"${shown < 2 ? ' style="opacity:.25"' : ""}>` + h.cards(PODS.map((pod) => h.card({ fig: "pods", at: 2, title: pod.name, lines: [`on ${pod.node}`], kind: "workload",
+              state: shown < 2 ? "off" : M.candidates.includes(pod) ? "in" : "out", note: shown < 2 ? "" : M.candidates.includes(pod) ? "candidate" : "not on the arrival node" }))) + `</div>`
+            + h.row({ fig: "src", at: 3, n: 2, label: "the Pod sees", kind: S.policy === "Local" ? "extnet" : "plumbing", state: shown < 3 ? "off" : M.dropped ? "skip" : "win", value: M.dropped ? "–" : h.esc(M.source) })
+            + (shown >= 4 ? h.out({ fig: "picks", at: 4, tone: M.dropped ? "bad" : "", html: M.dropped ? "dropped on this node" : `requests 1, 2, 3 → Pod <b>${M.picks.join("</b>, <b>")}</b>`,
+              note: M.dropped ? "no local endpoint: kube-proxy forwards nothing. A cloud load balancer's health check (healthCheckNodePort) fails for this node, so it stops sending here" : S.affinity === "ClientIP" ? "sticky: the same client IP keeps its Pod for timeoutSeconds (default 10800 s = 3 h), or until that Pod is gone" : "a random pick per connection" }) : "");
+        },
+        values: (S) => { const M = model(S); return { n: M.candidates.length, names: M.candidates.map((pod) => pod.name.replace("Pod ", "")).join(", ") || "none", source: M.source, picks: M.picks.join(", ") || "none" }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "candidate Pods", kind: M.dropped ? "fail" : "actual", value: M.candidates.length, before: B && B.candidates.length !== M.candidates.length ? B.candidates.length : undefined },
+          { label: "source IP", kind: "plumbing", value: S.policy === "Local" ? (M.dropped ? "–" : "kept") : "hidden" }]; } },
+      steps: [
+        { stage: "arrive", title: "Arrival", html: `The load balancer (or the client) picks a node: <b>{arrive}</b>.` },
+        { stage: "pods", title: "Candidates", html: `With <code>{policy}</code>: <b>{n}</b> candidate Pod(s): {names}.` },
+        { stage: "src", title: "Source address", html: `The chosen Pod sees <b>{source}</b> as the sender.` },
+        { stage: "picks", title: "Three requests", html: `They go to: <b>{picks}</b>.` },
+      ],
+      whatIf: [
+        { label: "externalTrafficPolicy: Local", set: { policy: "Local" }, step: 3, html: `Only Pods on {arrive} are candidates: <b>{names}</b>. No hop to another node, and the Pod sees <b>{source}</b>. The price: worker 1's single Pod takes all traffic that arrives there, while worker 2's two Pods share theirs.` },
+        { label: "Local, arriving on worker 2", set: { policy: "Local", arrive: "worker 2" }, step: 3, html: `Candidates: <b>{names}</b>. The same Service, a different answer per node: with Local, spread your Pods evenly over the nodes.` },
+        { label: "Local, arriving on the control plane node", set: { policy: "Local", arrive: "control plane" }, step: 3, html: `<b>{n}</b> candidates: that node runs no Pod of the Service, so the request is <b>dropped</b>. With Cluster the same node would simply pass it on.` },
+        { label: "sessionAffinity: ClientIP", set: { affinity: "ClientIP" }, step: 3, html: `All three requests go to <b>Pod {picks}</b>. Sticky by client IP: clients behind one NAT address all share one Pod. The book calls relying on this an anti-pattern.` },
+        { label: "Local + ClientIP", set: { policy: "Local", affinity: "ClientIP", arrive: "worker 2" }, step: 3, html: `Both together: candidates <b>{names}</b>, and this client sticks to one of them: {picks}.` },
+      ],
+      whatIfReset: "Back to the defaults: Cluster, None",
+      whatIfHint: "Pick one. Dashed cards are Pods that cannot get this request.",
+      why: [
+        `<b>Why is Cluster the default?</b> It always works: any node can take any request, and load spreads over all Pods however they are placed. It costs a second hop and the client's address.`,
+        `<b>Why does Cluster hide the source IP?</b> The arrival node forwards to a Pod on another node. If the Pod answered the client directly, the client would get a reply from an address it never called. So the node puts itself in as the sender.`,
+        `<b>When is Local worth it?</b> When the app needs the real client IP (logs, rate limits, geo rules) and a load balancer in front health-checks the nodes, so nodes without Pods get no traffic.`,
+        `<b>Is "the client's IP" guaranteed with Local?</b> No. Only when the load balancer passes the client's packets through, or the client calls the NodePort directly, as in this figure. A terminating proxy (cloud-provider-kind's Envoy, layer-7 cloud load balancers) opens its own connection: the Pod sees the proxy's address with either policy. <a href="#proxy-lb">The box above</a>.`,
+      ],
+      again: [
+        { href: "#expose-6", label: "Scene, step 6", note: "the default path: load balancer → NodePort → any Pod." },
+        { href: "#describe", label: "The describe output", note: "where both settings are printed." },
+        { href: "03-01-service-theory.html#questions", label: "03-01: does the Pod see who called?", note: "the same question for ClusterIP traffic." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

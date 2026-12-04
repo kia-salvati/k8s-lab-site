@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01-04 · Get a cluster on your machine: kind</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    .nest .an-box { margin-top: 8px; }
+    .nest .an-row { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .opts td:first-child { font-family: var(--sans); font-weight: 700; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="01-01-primer.html">01-01 Primer</a>
+  <a href="01-02-architecture.html">01-02 Architecture</a>
+  <a href="01-03-declarative-model.html">01-03 Declarative model</a>
+  <a href="01-04-cluster-kind.html">01-04 kind cluster</a>
+  <a href="01-05-cluster-cloud.html">01-05 Cloud clusters</a>
+  <a href="01-06-kubectl-kubeconfig.html">01-06 kubectl</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 01 · Lesson 04 · ~40 min</span>
+  <h1>Get a cluster on your machine: kind</h1>
+  <p class="lede">You need a cluster to practice on. The free way is to run one on your own computer. This course uses <b>kind</b>: every Kubernetes node is a <b>container</b>,
+    so a real three-node cluster fits in about 2 GiB of RAM and is created or deleted with one command.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">what you ask for: the cluster config file</span>
+    <span class="chip c-plumbing">plumbing: kind, podman, kubeconfig, node parts</span>
+    <span class="chip c-controller">control plane loops</span>
+    <span class="chip c-actual">running, Ready</span>
+    <span class="chip c-workload">your Pods</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 3, "Getting Kubernetes", first part: the cluster on a personal computer (pages 28–30) and the local options in the chapter summary (page 35),
+    plus the Preface's sample-app repository. The cloud cluster is the <a href="01-05-cluster-cloud.html">next lesson</a>; kubectl and kubeconfig are <a href="01-06-kubectl-kubeconfig.html">lesson 01-06</a>.</p>
+
+  <div class="book-vs"><b>The book; here</b> The book builds its local cluster with <b>Docker Desktop</b>: a desktop app with a built-in, <b>single-node</b> Kubernetes cluster that you switch on in its settings.
+    Here: <b>kind</b> on Linux with <b>podman</b> (Docker works too), <b>1 control plane node + 2 workers</b>. Same Kubernetes underneath. The two extra workers let you watch scheduling and node failures,
+    which a single node cannot show. Everything the book does with Docker Desktop is listed next to its kind equivalent in <a href="#book-way">section 4</a>.</div>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="what">1. See it: a node that is a container</h2>
+  <p>The book names two ways to get a cluster: on your own computer (<b>free</b>) or hosted in a cloud (<b>costs money</b>). This is the free one. (The book picked these two because they are easy and follow most of its examples; on any other cluster, it warns, some hands-on examples "may have small and subtle differences". This course labels each such difference.)
+    <b>kind</b> stands for "Kubernetes IN Docker". On a normal cluster a node is a machine. In kind, a node is a container that <i>behaves</i> like a machine.</p>
+  <div class="card nest" data-anim>
+    <div class="an-box a" style="--i:0">
+      <b>Your machine</b>
+      <p>one Linux kernel, your real CPUs and RAM</p>
+      <div class="an-box c-plumbing a" style="--i:1">
+        <b>podman (or Docker)</b>
+        <p>the container engine. kind calls it the <b>provider</b></p>
+        <div class="an-row">
+          <div class="an-box c-plumbing a" style="--i:2">
+            <b>container = node</b>
+            <p><code>k8s-lab-control-plane</code></p>
+            <div class="an-box c-plumbing"><b>systemd · containerd · kubelet</b></div>
+            <div class="an-box c-controller"><b>control plane Pods</b><p>API server, etcd, scheduler, controller manager</p></div>
+          </div>
+          <div class="an-box c-plumbing a" style="--i:3">
+            <b>container = node</b>
+            <p><code>k8s-lab-worker</code></p>
+            <div class="an-box c-plumbing"><b>systemd · containerd · kubelet</b></div>
+            <div class="an-box c-workload"><b>your Pods</b><p>containers inside the container</p></div>
+          </div>
+          <div class="an-box c-plumbing a" style="--i:4">
+            <b>container = node</b>
+            <p><code>k8s-lab-worker2</code></p>
+            <div class="an-box c-plumbing"><b>systemd · containerd · kubelet</b></div>
+            <div class="an-box c-workload"><b>your Pods</b><p>containers inside the container</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">All three containers start from the same <b>node image</b>, <code>kindest/node</code>: a small Linux with systemd, containerd, the kubelet and kubeadm already installed.
+      Inside each node, containerd runs your Pods' containers: containers nested in a container.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>What is real</h4><p>The Kubernetes. The control plane is built by <b>kubeadm</b>, the standard installer, as the same static Pods a production cluster has (<a href="01-02-architecture.html#hands-on">lesson 01-02</a>).
+      The API, the scheduler, the kubelet: all the real programs.</p></div>
+    <div class="card"><h4>What is not</h4><p>The machines. The three nodes share <b>one</b> kernel and <b>one</b> set of CPUs and RAM. Each node reports your computer's <b>full</b> CPU count as its own
+      (<a href="01-02-architecture.html#kind-cpu">why, and what it means for scheduling</a>). And there is no cloud around it: no cloud load balancers, no cloud disks.</p></div>
+    <div class="card"><h4>Why that is fine</h4><p>You are learning how Kubernetes behaves, not benchmarking it. A node you can "power off" with <code>podman stop</code> in one second is a better teacher than a real one.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="create-flow">2. See it: <code>kind create cluster</code>, step by step</h2>
+  <p>One command, about two minutes. This is what happens in those two minutes, then the most common mistake, then how to remove it all.</p>
+  <div class="card">
+    <div id="create-scene"></div>
+    <p class="muted small">Steps 3 to 8 are the lines kind prints while it works (<a href="#hands-on">section 8</a> shows them). The node image size is an estimate: about 1 GiB on disk, pulled once and shared by all three nodes.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>A real cluster needed several machines or a cloud bill, and an afternoon of installing. Nobody experiments freely on something that took a day to build and costs money by the hour.</p></div>
+    <div class="card"><h4>Why kind was built</h4><p>The Kubernetes project needed to <b>test Kubernetes itself</b>: start a cluster, run thousands of tests, throw it away, many times a day. Containers start in seconds, so nodes became containers.
+      It turned out to be just as useful for learners and for testing your own apps.</p></div>
+    <div class="card"><h4>Where it is used</h4><p>On developers' machines, and in <b>CI pipelines</b> (a throwaway cluster per test run). Not in production: one host, shared kernel, no promise that a cluster survives a reboot.</p></div>
+  </div>
+
+  <h3 id="options">The local options</h3>
+  <p>The book's chapter summary lists four ways to get a development cluster on a personal device. All four give you real Kubernetes.</p>
+  <div class="table-scroll">
+    <table class="fields opts">
+      <tr><th>Tool</th><th>A node is</th><th>Nodes</th><th>Good for</th><th>Know this</th></tr>
+      <tr><td>Docker Desktop</td><td>a VM managed by the app (or kind containers, see below)</td><td>1 (the book's)</td><td>one click, kubectl and a context switcher included</td><td>A desktop app with a license: free for personal and educational use; paid for work at companies with more than 250 employees or more than US$10 million yearly revenue (the book's footnote).</td></tr>
+      <tr><td>kind</td><td>a container (Docker, podman, nerdctl)</td><td>many</td><td>multi-node labs, CI, testing Kubernetes versions</td><td>This course's choice. Free, open source, from a Kubernetes special interest group.</td></tr>
+      <tr><td>k3d</td><td>a container running <b>k3s</b>, a slimmed-down Kubernetes distribution</td><td>many</td><td>very fast start, low RAM</td><td>k3s swaps some parts (its own built-in load balancer and storage; one combined binary). The book uses k3d for its WebAssembly chapter.</td></tr>
+      <tr><td>minikube</td><td>a VM or a container, your choice of "driver"</td><td>1 by default, more possible</td><td>beginners; many built-in add-ons (<code>minikube addons</code>)</td><td>The oldest of the four.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says "k3d and KinD build multi-node Kubernetes clusters on top of Docker Desktop". They need only a container engine, not Docker Desktop: kind auto-detects Docker, podman or nerdctl.
+    And since <b>Docker Desktop 4.38</b> (February 2025) its Kubernetes settings offer two "provisioners": <b>kubeadm</b> (the book's single node) or <b>kind</b> (multi-node, you pick the version and node count).
+    So the book's tool can now build this lesson's kind of cluster too.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="book-way">4. The book's steps, and the same steps here</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Step</th><th>The book: Docker Desktop</th><th>Here: kind + podman on Linux</th></tr>
+      <tr><td>Install</td><td>Search the web for Docker Desktop, download the installer for Linux, Mac or Windows, click next-next-next. Windows: install the <b>WSL 2</b> subsystem when asked.
+        One install brings Docker, Kubernetes, <b>kubectl</b> and a UI that switches kubectl contexts.</td>
+        <td>Three small tools, installed separately: a container engine (<b>podman</b>, already on most Linux desktops), the <b>kind</b> binary, and <b>kubectl</b>. Exact versions, download checks and host preparation are in the course's install guide,
+          <code>labs/INSTALL.md</code>.</td></tr>
+      <tr><td>Is it running?</td><td>A whale icon in the menu bar (Mac) or system tray (Windows); click it for basic controls.</td><td>Nothing runs in the background. podman has no daemon; kind is a command that exits when it is done.</td></tr>
+      <tr><td>Check the tools</td><td><code>docker --version</code> → <code>Docker version 25.0.2</code><br><code>kubectl version --client=true -o yaml</code> → <code>gitVersion: v1.29.1</code></td>
+        <td><code>podman --version</code>, <code>kind version</code>, <code>kubectl version --client</code> (<a href="#hands-on">section 8</a>)</td></tr>
+      <tr><td>Create the cluster</td><td>Whale → Settings → Kubernetes → check <b>Enable Kubernetes</b> → <b>Apply &amp; restart</b>.</td><td><code>kind create cluster --config cluster.yaml</code></td></tr>
+      <tr><td>Wait</td><td>A minute or two while it pulls the required images; the Kubernetes icon at the bottom left of the window turns <b>green</b>.</td><td>A minute or two; the first time it pulls the node image. kind prints a ✓ per phase and returns your prompt.</td></tr>
+      <tr><td>Test</td><td><code>kubectl get nodes</code> → one node: <code>docker-desktop   Ready   control-plane   v1.29.1</code></td><td><code>kubectl get nodes</code> → three nodes: <code>k8s-lab-control-plane</code>, <code>k8s-lab-worker</code>, <code>k8s-lab-worker2</code>, <code>v1.37.0</code></td></tr>
+      <tr><td>Context name</td><td><code>docker-desktop</code></td><td><code>kind-k8s-lab</code></td></tr>
+      <tr><td>Delete</td><td>Settings → Kubernetes → Reset cluster, or uncheck Enable Kubernetes.</td><td><code>kind delete cluster --name k8s-lab</code></td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>What a local cluster cannot do (the book's two limits, and one more)</strong>
+    <b>1.</b> Some of the book's storage examples "leverage advanced storage features on the Google Cloud". On kind you do the same lessons with kind's local storage; the cloud variant is optional.
+    <b>2.</b> The book's WebAssembly chapter needs a different cluster, with a Wasm-capable runtime on the nodes. <b>3.</b> (kind) There is no cloud to hand out load balancers:
+    a <code>LoadBalancer</code> Service stays <code>&lt;pending&gt;</code> until you run a helper program, <code>cloud-provider-kind</code>, next to the cluster. On the book's Docker Desktop such a Service simply shows <code>localhost</code>.
+    The networking module sets this up.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="config">5. The config file, field by field</h2>
+  <p>kind reads a small YAML file that describes the cluster you want. This is the course's file. It is <b>kind's own format</b>, not a Kubernetes object: kubectl never sees it.</p>
+  <p class="code-label">cluster.yaml (the course's default cluster; the lab folder has it with a comment on every line)</p>
+  <pre class="code"><span class="k">kind</span>: Cluster
+<span class="k">apiVersion</span>: kind.x-k8s.io/v1alpha4
+<span class="k">name</span>: k8s-lab
+<span class="k">nodes</span>:
+  - <span class="k">role</span>: control-plane
+    <span class="cm"># image: kindest/node:v1.37.0@sha256:&lt;digest from the kind release notes&gt;</span>
+  - <span class="k">role</span>: worker
+  - <span class="k">role</span>: worker
+<span class="k">networking</span>:
+  <span class="k">podSubnet</span>: "10.244.0.0/16"
+  <span class="k">serviceSubnet</span>: "10.96.0.0/16"
+  <span class="k">disableDefaultCNI</span>: false
+  <span class="k">kubeProxyMode</span>: "iptables"</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks or changes without it</th></tr>
+      <tr><td>kind, apiVersion</td><td>says "this is a kind cluster config, format version v1alpha4" (the current one)</td><td>none</td><td>kind refuses the file.</td></tr>
+      <tr><td>name</td><td>the cluster's name. It becomes the prefix of the node containers (<code>k8s-lab-control-plane</code>…) and the kubectl context <code>kind-k8s-lab</code></td><td><code>kind</code></td><td>Nodes are called <code>kind-…</code>, the context <code>kind-kind</code>. <code>--name</code> on the command line overrides the file.</td></tr>
+      <tr><td>nodes</td><td>one entry per node container, created in this order</td><td>one control-plane node</td><td>A single node that runs both the control plane and your Pods.</td></tr>
+      <tr><td>role: control-plane</td><td>this node gets <code>kubeadm init</code>: API server, etcd, scheduler, controller manager. With workers present, kind taints it <code>node-role.kubernetes.io/control-plane:NoSchedule</code></td><td></td><td>No cluster. (Three of these = a highly available control plane; kind adds a load balancer container in front.)</td></tr>
+      <tr><td>role: worker</td><td>this node gets <code>kubeadm join</code>: a kubelet and containerd that run your Pods</td><td></td><td>With no workers, the control plane node is left untainted and runs everything.</td></tr>
+      <tr><td>image</td><td>the node image = the <b>Kubernetes version</b> of that node. Pin it with the <code>@sha256:…</code> digest from the kind release notes, the same on every node</td><td>the image built for your kind release (kind v0.33.0 → Kubernetes 1.37.0)</td><td>Fine for this course. Different images on different nodes = nodes on different versions.</td></tr>
+      <tr><td>networking.podSubnet</td><td>the IP range for all Pods. Each node gets a <code>/24</code> slice of it</td><td><code>10.244.0.0/16</code></td><td>Must not overlap your home network or VPN routes, or Pods cannot reach those addresses. Math: <a href="#subnet">below</a>.</td></tr>
+      <tr><td>networking.serviceSubnet</td><td>the IP range for Service addresses (ClusterIPs). The first one, <code>10.96.0.1</code>, is the API server's own Service</td><td><code>10.96.0.0/16</code></td><td>Same overlap rule.</td></tr>
+      <tr><td>networking.disableDefaultCNI</td><td><code>false</code> = kind installs its own network plugin, <b>kindnet</b>. <code>true</code> = none: you install one yourself (Calico, Cilium…)</td><td><code>false</code></td><td>With <code>true</code> and no plugin, nodes stay <code>NotReady</code>.</td></tr>
+      <tr><td>networking.kubeProxyMode</td><td>how kube-proxy programs Service routing on each node: <code>iptables</code>, <code>nftables</code>, <code>ipvs</code>, or <code>none</code></td><td><code>iptables</code></td><td>Nothing: the default works. (IPVS mode is deprecated in Kubernetes today.)</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The four <code>networking</code> lines are kind's defaults written out so you can see them: delete them and you get the same cluster. Other things a kind config can do, used later in this course:
+    <code>extraPortMappings</code> (publish a node port on your machine), <code>extraMounts</code> (mount a host folder into a node), <code>kubeadmConfigPatches</code> (change API server flags), <code>labels</code> on a node.</p>
+
+  <h3 id="subnet">How far does <code>10.244.0.0/16</code> go?</h3>
+  <p>The number after the slash is how many of the 32 address bits are fixed. The rest are free to count with.</p>
+  <div class="formula wrap" id="subnet-formula">
+    <span class="eq"><span class="s-controller" data-sym="slices">node slices</span> = 2<sup>(<span class="s-plumbing" data-sym="mask">24</span> − <span class="s-spec" data-sym="prefix">16</span>)</sup></span>
+    <span class="eq"><span class="s-podnet" data-sym="per">addresses per node</span> = 2<sup>(32 − <span class="s-plumbing" data-sym="mask">24</span>)</sup></span>
+  </div>
+  <p class="muted small">With the defaults: 2<sup>8</sup> = 256 node slices of 2<sup>8</sup> = 256 addresses each. A kubelet accepts at most 110 Pods by default, so a slice is never the limit.</p>
+
+  <h3 id="variants">The other cluster files</h3>
+  <p>The course keeps three variants next to the default. All use the <b>same name</b> <code>k8s-lab</code>, so only one can exist at a time: delete one before you create another.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>File</th><th>What it adds</th><th>Used in</th><th>Kind of file</th></tr>
+      <tr><td>cluster.yaml</td><td>the default: 3 nodes, no ports published on your machine</td><td>every lab. Traffic into the cluster comes through <code>cloud-provider-kind</code></td><td>kind config</td></tr>
+      <tr><td>cluster-ports.yaml</td><td>the default + ports 8080 and 8443 of your machine (loopback only) mapped to ports 80 and 443 of the control plane node, and the node label <code>ingress-ready=true</code></td><td>only if you run your own Ingress or Gateway controller on host ports instead of <code>cloud-provider-kind</code></td><td>kind config</td></tr>
+      <tr><td>cluster-audit.yaml + audit-policy.yaml</td><td>the default + the API server's audit log switched on</td><td>the auditing lesson (Module 05)</td><td>kind config + a policy file the API server reads at start</td></tr>
+      <tr><td>storage-flash.yaml</td><td>a StorageClass named <code>flash</code> on kind's local storage</td><td>the StatefulSet lesson (the book's StatefulSet asks for <code>flash</code>)</td><td>a Kubernetes object: <code>kubectl apply -f</code> on a running cluster</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Why 8080/8443 and not 80/443: a rootless container engine may not open ports below 1024 on your machine unless you change a system setting.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="parts">6. The three tools</h2>
+  <div class="pair">
+    <div class="card comp c-plumbing" id="kind">
+      <h4>kind <code>one binary</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A command-line tool that creates Kubernetes clusters whose nodes are containers.</dd>
+        <dt>Why built</dt><dd>To test Kubernetes itself quickly and cheaply. Seconds to start a node instead of minutes for a VM.</dd>
+        <dt>Where</dt><dd>On your machine or a CI runner. It runs only while it creates or deletes; afterwards the cluster lives in the container engine.</dd>
+        <dt>How</dt><dd>Starts one container per node from the node image, runs <code>kubeadm init</code> / <code>join</code> inside them, installs a network plugin and a StorageClass, writes your kubeconfig.</dd>
+        <dt>Not for</dt><dd>Production, performance tests, or anything that needs real separate machines (real disk failure, real network partitions between hosts).</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="podman">
+      <h4>podman <code>the provider</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A container engine with the same commands as Docker (<code>podman ps</code>, <code>podman stop</code>…) and no background daemon.</dd>
+        <dt>Why here</dt><dd>It is the default engine on Fedora and its relatives, and it runs <b>rootless</b>: the node containers belong to your user, not to root.</dd>
+        <dt>Where</dt><dd>On your machine, under the cluster. On the nodes themselves the runtime is containerd, not podman.</dd>
+        <dt>How</dt><dd>kind picks it when you set <code>KIND_EXPERIMENTAL_PROVIDER=podman</code> (or when it finds no Docker). kind's podman support is still labeled experimental; it works well for this course.</dd>
+        <dt>Not for</dt><dd>Running your Pods. You never <code>podman run</code> an app into the cluster; you <code>kubectl apply</code> it.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="kubeadm">
+      <h4>kubeadm <code>inside the node image</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The Kubernetes project's own installer: <code>kubeadm init</code> makes a control plane, <code>kubeadm join</code> adds a node to it.</dd>
+        <dt>Why it matters</dt><dd>It is how many real clusters are built. So a kind cluster has the same layout: static Pod files in <code>/etc/kubernetes/manifests</code>, the same certificates, the same admin identity.</dd>
+        <dt>Where</dt><dd>Run by kind inside each node container. You never type it yourself here.</dd>
+        <dt>How</dt><dd>Generates certificates, writes the static Pod files, waits for the API server, creates the join token the workers use.</dd>
+        <dt>Not for</dt><dd>Creating the machines, or installing the network plugin: kind does those parts.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>What kind adds on top</h4>
+      <p><b>kindnet</b>: kind's small CNI network plugin. One Pod per node; it gives Pods their IPs and connects the nodes.</p>
+      <p><b>StorageClass <code>standard</code></b>: a simple storage provisioner that makes volumes out of folders inside a node. Enough for the storage lessons.</p>
+      <p><b>A kubeconfig entry</b>: cluster, user and context <code>kind-k8s-lab</code>, with an admin certificate (<a href="01-06-kubectl-kubeconfig.html">lesson 01-06</a>).</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How can a container be a node?</h4><p>A node needs an init system, a container runtime and a kubelet. The node image has all three. The container is started with extra privileges so that containerd inside it can create
+      its own containers. From the API server's side it is just a machine that registered itself.</p></div>
+    <div class="card"><h4>How does kubectl reach the API server?</h4><p>The control plane container publishes its port 6443 on a random port of your machine's loopback address (<code>127.0.0.1:&lt;port&gt;</code>). kind writes that address into your kubeconfig.
+      Nothing is reachable from other computers.</p></div>
+    <div class="card"><h4>Does it survive a reboot?</h4><p>The containers stop with your session. <code>podman start</code> on the three of them usually brings the cluster back, but kind does not promise it. The safe habit: treat the cluster as disposable, keep your YAML files.</p></div>
+    <div class="card"><h4>How much does it cost me?</h4><p>No money. About 1.2 to 1.8 GiB of RAM for the three idle nodes plus your Pods, and about 2 GiB of disk (estimates: measure with <code>podman stats --no-stream</code> and <code>podman system df</code>).
+      Stop or delete it when you are not using it.</p></div>
+    <div class="card"><h4>Why three nodes and not one?</h4><p>With one node you cannot see the scheduler choose, a node fail, or Pods move. Two workers is the smallest cluster where those lessons work. A second or third control plane node would only cost RAM here.</p></div>
+    <div class="card"><h4>Which Kubernetes version do I get?</h4><p>The one in the node image. Each kind release has a default (kind v0.33.0: Kubernetes 1.37.0) and lists a few older images you can pin with <code>image:</code>.
+      Keep kubectl within one minor version of it (<a href="01-06-kubectl-kubeconfig.html#skew">lesson 01-06</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: create it, look at it, delete it</h2>
+  <p>Install first: the steps, pinned versions and checksums are in the course's install guide, <code>labs/INSTALL.md</code> (host preparation for rootless podman, kind, kubectl).</p>
+
+  <h3>Check the tools</h3>
+  <pre class="code"><span class="pr">$ </span>podman --version
+<span class="out">podman version 5.8.9</span>
+<span class="pr">$ </span>kind version
+<span class="out">kind v0.33.0 go1.25.4 linux/amd64</span>
+<span class="pr">$ </span>kubectl version --client
+<span class="out">Client Version: v1.37.3
+Kustomize Version: v5.7.1</span>
+<span class="pr">$ </span>export KIND_EXPERIMENTAL_PROVIDER=podman</pre>
+  <p class="muted small">Example output; your versions will differ. <b>The book; here:</b> the book checks <code>docker --version</code> (25.0.2) and <code>kubectl version --client=true -o yaml</code> (v1.29.1).</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>kubectl version --client</td><td>prints only kubectl's own version; does not contact a cluster</td><td>also asks the server</td><td>Before a cluster exists you get a connection error after the client lines.</td></tr>
+      <tr><td>KIND_EXPERIMENTAL_PROVIDER=podman</td><td>tells kind which container engine to use: <code>podman</code>, <code>docker</code> or <code>nerdctl</code></td><td>auto-detect, Docker first</td><td>If a <code>docker</code> command exists but no Docker daemon runs, kind picks Docker and fails (<a href="#break-it">break-it B</a>). Put the line in your shell's startup file to keep it.</td></tr>
+    </table>
+  </div>
+
+  <h3>Create</h3>
+  <pre class="code"><span class="pr">$ </span>kind create cluster --config cluster.yaml
+<span class="out">using podman due to KIND_EXPERIMENTAL_PROVIDER
+enabling experimental podman provider
+Creating cluster "k8s-lab" ...
+ ✓ Ensuring node image (kindest/node:v1.37.0) 🖼
+ ✓ Preparing nodes 📦 📦 📦
+ ✓ Writing configuration 📜
+ ✓ Starting control-plane 🕹️
+ ✓ Installing CNI 🔌
+ ✓ Installing StorageClass 💾
+ ✓ Joining worker nodes 🚜
+Set kubectl context to "kind-k8s-lab"
+You can now use your cluster with:
+
+kubectl cluster-info --context kind-k8s-lab</span></pre>
+  <p class="muted small">Example output. Give the path to wherever the file is; in the course repo it is in the <code>kind</code> folder of the labs. Each ✓ is a step of <a href="#create-flow">the scene</a>: image = 3, nodes = 4, control-plane = 5, CNI and StorageClass = 6, joining = 7, context = 8.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>--config FILE</td><td>the cluster description of section 5</td><td>none: built-in defaults</td><td>One node, cluster name <code>kind</code> (<a href="#break-it">break-it A</a>).</td></tr>
+      <tr><td>--name NAME</td><td>the cluster name; wins over <code>name:</code> in the file</td><td><code>kind</code>, or the file's <code>name</code></td><td>Not needed here: the file says <code>k8s-lab</code>.</td></tr>
+      <tr><td>--image IMAGE</td><td>node image for every node that has no <code>image:</code> of its own = the Kubernetes version</td><td>this kind release's default</td><td>You get the default version.</td></tr>
+      <tr><td>--wait 2m</td><td>do not return until the control plane node is Ready (or the time is up)</td><td>0: return at once</td><td><code>kubectl get nodes</code> may show <code>NotReady</code> for the first half minute.</td></tr>
+      <tr><td>--kubeconfig FILE</td><td>write the context into this file instead</td><td><code>$KUBECONFIG</code>, or <code>~/.kube/config</code></td><td>The context is added to your normal kubeconfig, which is what you want.</td></tr>
+      <tr><td>--retain</td><td>keep the node containers if creation fails, so you can read their logs</td><td>off: clean up</td><td>After a failure, there is nothing left to inspect. Then: <code>kind export logs</code>.</td></tr>
+    </table>
+  </div>
+
+  <h3>Look at it from both sides</h3>
+  <pre class="code"><span class="pr">$ </span>kind get clusters
+<span class="out">k8s-lab</span>
+<span class="pr">$ </span>podman ps --format "table {{.Names}}\t{{.Image}}\t{{.Ports}}"
+<span class="out">NAMES                  IMAGE                           PORTS
+k8s-lab-control-plane  docker.io/kindest/node:v1.37.0  127.0.0.1:41753->6443/tcp
+k8s-lab-worker         docker.io/kindest/node:v1.37.0
+k8s-lab-worker2        docker.io/kindest/node:v1.37.0</span>
+<span class="pr">$ </span>kubectl get nodes
+<span class="out">NAME                    STATUS   ROLES           AGE   VERSION
+k8s-lab-control-plane   Ready    control-plane   2m    v1.37.0
+k8s-lab-worker          Ready    &lt;none&gt;          1m    v1.37.0
+k8s-lab-worker2         Ready    &lt;none&gt;          1m    v1.37.0</span>
+<span class="pr">$ </span>kubectl config current-context
+<span class="out">kind-k8s-lab</span></pre>
+  <p class="muted small">Example output; the port is random. <b>The book; here:</b> the book's <code>kubectl get nodes</code> prints one line: <code>docker-desktop   Ready   control-plane   93d   v1.29.1</code>.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Column</th><th>Meaning</th><th>Good to know</th></tr>
+      <tr><td>NAME</td><td>the node's name = the container's name</td><td>The same three lines in <code>podman ps</code> and <code>kubectl get nodes</code>: one thing, seen from outside and from inside.</td></tr>
+      <tr><td>STATUS</td><td><code>Ready</code> = the kubelet reports in and the network plugin works</td><td><code>NotReady</code> in the first 30 seconds is normal: kindnet is still starting.</td></tr>
+      <tr><td>ROLES</td><td><code>control-plane</code>, or <code>&lt;none&gt;</code> for a worker</td><td>Read from a label; workers have no role label.</td></tr>
+      <tr><td>AGE</td><td>time since the node registered</td><td></td></tr>
+      <tr><td>VERSION</td><td>the kubelet's version = the node image's Kubernetes version</td><td></td></tr>
+      <tr><td>PORTS</td><td>the API server's port 6443, published on your machine's loopback</td><td>Only the control plane node has one. This address is the <code>server:</code> in your kubeconfig.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>podman exec k8s-lab-worker crictl ps          <span class="cm"># the containers INSIDE the node, as its containerd sees them</span>
+<span class="pr">$ </span>podman exec k8s-lab-control-plane ls /etc/kubernetes/manifests
+<span class="out">etcd.yaml  kube-apiserver.yaml  kube-controller-manager.yaml  kube-scheduler.yaml</span></pre>
+  <p class="muted small"><code>podman exec NODE COMMAND</code> runs a command inside a node container: your way to "SSH into a node". <code>crictl</code> is the command-line client for a CRI runtime.</p>
+
+  <h3>Pause, resume, delete</h3>
+  <pre class="code"><span class="pr">$ </span>podman stop  k8s-lab-control-plane k8s-lab-worker k8s-lab-worker2    <span class="cm"># frees the RAM; the cluster's state stays on disk</span>
+<span class="pr">$ </span>podman start k8s-lab-control-plane k8s-lab-worker k8s-lab-worker2    <span class="cm"># usually comes back in under a minute</span>
+<span class="pr">$ </span>kind delete cluster --name k8s-lab
+<span class="out">Deleting cluster "k8s-lab" ...
+Deleted nodes: ["k8s-lab-control-plane" "k8s-lab-worker" "k8s-lab-worker2"]</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>delete cluster</td><td>removes the node containers (and everything in the cluster) and takes the cluster, user and context out of your kubeconfig</td><td></td><td></td></tr>
+      <tr><td>--name k8s-lab</td><td>which cluster</td><td><code>kind</code></td><td>kind deletes the cluster named <code>kind</code>. If there is none it says so quietly and your cluster is still there.</td></tr>
+      <tr><td>what stays</td><td>the cached node image (<code>podman image ls</code>), so the next create takes seconds</td><td></td><td>Remove it too with <code>podman image rm</code> to get the disk space back.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. You forget <code>--config</code> (the scene's steps 10 and 11)</strong>
+    <pre class="code"><span class="pr">$ </span>kind create cluster
+<span class="out">Creating cluster "kind" ...</span>
+<span class="pr">$ </span>kubectl get nodes
+<span class="out">NAME                 STATUS   ROLES           AGE   VERSION
+kind-control-plane   Ready    control-plane   40s   v1.37.0</span>
+<span class="pr">$ </span>kubectl config current-context
+<span class="out">kind-kind</span></pre>
+    A working cluster, but not the course's: one node, wrong name. kind also made <code>kind-kind</code> your current context. Labs that stop a worker or count nodes will fail.
+    <b>Fix:</b> <code>kind delete cluster</code> (the default name is <code>kind</code>), then create again with <code>--config</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. kind picks the wrong engine</strong>
+    <pre class="code"><span class="pr">$ </span>unset KIND_EXPERIMENTAL_PROVIDER
+<span class="pr">$ </span>kind get clusters
+<span class="out">ERROR: failed to list clusters: command "docker ps -a --filter label=io.x-k8s.kind.cluster …" failed with error: exit status 1
+Command Output: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?</span></pre>
+    This happens when a <code>docker</code> command is installed but no Docker daemon runs: kind tries Docker first. Your cluster is fine; kind is looking in the wrong place.
+    <b>Fix:</b> <code>export KIND_EXPERIMENTAL_PROVIDER=podman</code>. <span class="muted small">Example output, shortened. With no <code>docker</code> command installed, kind falls back to podman by itself.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. Create twice</strong>
+    <pre class="code"><span class="pr">$ </span>kind create cluster --config cluster.yaml
+<span class="out">ERROR: failed to create cluster: node(s) already exist for a cluster with the name "k8s-lab"</span></pre>
+    One name, one cluster. <b>Fix:</b> use the one you have (<code>kind get clusters</code>), or <code>kind delete cluster --name k8s-lab</code> first. The course's variant files share the name on purpose (<a href="#variants">section 5</a>).
+  </div>
+  <div class="tryit">
+    <strong>D. The context is gone</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl config delete-context kind-k8s-lab     <span class="cm"># or: you replaced your kubeconfig file</span>
+<span class="out">warning: this removed your active context, use "kubectl config use-context" to select a different one
+deleted context kind-k8s-lab from …/.kube/config</span>
+<span class="pr">$ </span>kubectl get nodes
+<span class="out">error: context was not found for specified context: kind-k8s-lab</span>
+<span class="pr">$ </span>kind export kubeconfig --name k8s-lab
+<span class="out">Set kubectl context to "kind-k8s-lab"</span></pre>
+    The cluster never stopped; only kubectl forgot how to reach it. <b>Fix:</b> <code>kind export kubeconfig</code> writes the entry again. <code>delete-context</code> removes the entry but leaves <code>current-context: kind-k8s-lab</code> in the file: a name that points at nothing. <span class="muted small">Example output, path shortened. With an empty kubeconfig file kubectl instead tries <code>localhost:8080</code> and prints <code>The connection to the server localhost:8080 was refused</code>.</span>
+  </div>
+
+  <h3 id="book-repo">The book's sample files</h3>
+  <p>The book's Preface points to a GitHub repository with all the YAML and code it uses. Later lessons name files from it (<code>pod.yml</code>, <code>deploy.yml</code>…) exactly as the book does, and show their content in full, so you can follow without it. To have the files anyway:</p>
+  <pre class="code"><span class="pr">$ </span>git clone https://github.com/nigelpoulton/TheK8sBook.git
+<span class="pr">$ </span>ls TheK8sBook</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>git clone URL</td><td>downloads the repository into a new folder <code>TheK8sBook</code> in the folder you are in</td><td>You need <code>git</code> installed. The book: "Don't stress if you've never used git": this one command is all you need.</td></tr>
+      <tr><td>the folders</td><td>one per chapter: <code>pods</code>, <code>deployments</code>, <code>services</code>, <code>ingress</code>, <code>storage</code>…</td><td>The repository was last changed in 2024; where a file no longer works on Kubernetes 1.37, the lesson that uses it says so and shows the fix.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page. Screenshot it or print it. Each number is a step of <a href="#create-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Two ways to get a cluster: on your own machine (free) or hosted in a cloud (costs money). The book's local cluster is Docker Desktop's single node; <b>here: kind</b>, 1 control plane node + 2 workers.</li>
+      <li><b>kind</b> = Kubernetes IN Docker: each <b>node is a container</b> started from one node image (systemd + containerd + kubelet + kubeadm). Real Kubernetes, pretend machines: nodes share your CPUs and RAM.</li>
+      <li><code>kind create cluster --config cluster.yaml</code>: pull the image → start 3 containers → <code>kubeadm init</code> → install kindnet + StorageClass → workers <code>kubeadm join</code> → write the kubeconfig context <code>kind-k8s-lab</code>.</li>
+      <li>The config: <code>name</code> (container prefix + context), <code>nodes</code> with a <code>role</code> each (and optionally a pinned <code>image</code> = the Kubernetes version), <code>networking</code> (Pod range, Service range, CNI, kube-proxy mode).</li>
+      <li><code>kubectl get nodes</code>: NAME, STATUS, ROLES, AGE, VERSION. The book sees <code>docker-desktop</code>; you see three <code>k8s-lab-…</code> nodes.</li>
+      <li>On podman set <code>KIND_EXPERIMENTAL_PROVIDER=podman</code>. Forgot <code>--config</code>? You get a 1-node cluster named <code>kind</code>: delete it and recreate.</li>
+      <li><code>kind delete cluster --name k8s-lab</code> removes everything except the cached image. <code>kind export kubeconfig</code> restores a lost context.</li>
+      <li>Local options: Docker Desktop, kind, k3d, minikube. Limits of a local cluster: cloud-only storage features, the Wasm chapter's special cluster, and no cloud load balancers.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/01-04_cluster_kind/</code></strong>
+    You create the course cluster from <code>cluster.yaml</code>, find the three node containers from the outside (<code>podman ps</code>) and from the inside (<code>kubectl get nodes</code>), read the kubeconfig context kind wrote,
+    then break it four ways (no <code>--config</code>, wrong engine, create twice, lost context) and fix each. <code>check.py</code> reads the nodes, your kubeconfig and the default StorageClass.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 3: "Getting Kubernetes" (pages 28–30, 35) and the Preface (pages 1–2)</strong>
+    This lesson covers: the two ways to get a cluster, the laptop cluster (the book: install Docker Desktop, enable its built-in Kubernetes, test with <code>kubectl get nodes</code>), its limits,
+    the local options in the chapter summary, and the sample-app repository with its <code>git clone</code>. The book's hosted cluster is the next lesson; "Working with kubectl" is lesson <a href="01-06-kubectl-kubeconfig.html">01-06</a>.
+    Added here, beyond the book: what a kind node is, the creation steps, the config file field by field, the subnet math, the variants, podman as provider, pause/resume, and the four break-its.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, Preface and ch 3 ·
+      <a href="https://kind.sigs.k8s.io/docs/user/quick-start/">kind: Quick Start</a> ·
+      <a href="https://kind.sigs.k8s.io/docs/user/configuration/">kind: Configuration</a> ·
+      <a href="https://kind.sigs.k8s.io/docs/user/rootless/">kind: Rootless</a> (podman) ·
+      <a href="https://kind.sigs.k8s.io/docs/design/initial/">kind: Initial design</a> (why it was built) ·
+      <a href="https://kind.sigs.k8s.io/docs/user/loadbalancer/">kind: LoadBalancer</a> (cloud-provider-kind) ·
+      <a href="https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0">kind v0.33.0 release notes</a> (node images) ·
+      <a href="https://kubernetes.io/docs/reference/setup-tools/kubeadm/">kubernetes.io: kubeadm</a> ·
+      <a href="https://docs.docker.com/desktop/use-desktop/kubernetes/">Docker Desktop: Kubernetes</a> (provisioners, since 4.38) ·
+      <a href="https://k3d.io/">k3d.io</a> · <a href="https://minikube.sigs.k8s.io/docs/">minikube docs</a> ·
+      <a href="https://github.com/nigelpoulton/TheK8sBook">github.com/nigelpoulton/TheK8sBook</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="01-03-declarative-model.html"><small>◀ Back</small>01-03 · The declarative model</a>
+    <a class="next" href="01-05-cluster-cloud.html"><small>Next ▶</small>01-05 · Managed clusters in the cloud</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="01-04-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 2. kind create cluster: a stepped system scene (K8sLab.scene) ──
+     The order of steps 3 to 8 is the order of the lines kind prints (kind quick start). Sizes are estimates and said so on the page. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const numbers = (containers, ready, image, context) => ({ containers, ready, image, context });
+    const CMD = "$ kind create cluster --config cluster.yaml";
+    const NODES_UP = { cp: { hidden: false }, w1: { hidden: false }, w2: { hidden: false } };
+    const SHOW = { groups: { cluster: { hidden: false } } };
+
+    const DETAIL = [
+      `${S("sys", "$ export KIND_EXPERIMENTAL_PROVIDER=podman")}
+${S("sys", CMD)}
+
+${S("spec", `kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: k8s-lab
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker`)}`,
+      `${S("sys", "using podman due to KIND_EXPERIMENTAL_PROVIDER")}
+${S("sys", "enabling experimental podman provider")}
+Creating cluster "k8s-lab" ...
+
+${S("sys", "kind → podman:  podman ps, podman network, podman run …")}
+${S("sys", "The book: Docker Desktop does this part behind its settings page.")}`,
+      ` ${S("ok", "✓")} Ensuring node image (kindest/node:v1.37.0) 🖼
+
+${S("sys", "one image, for all three nodes:")}
+  systemd · containerd · kubelet · kubeadm
+  + the control plane images (API server, etcd, …)
+${S("sys", "pulled once, about 1 GiB on disk (estimate). Cached afterwards.")}`,
+      ` ${S("ok", "✓")} Preparing nodes 📦 📦 📦
+
+${S("sys", "$ podman ps")}
+k8s-lab-control-plane   kindest/node:v1.37.0
+k8s-lab-worker          kindest/node:v1.37.0
+k8s-lab-worker2         kindest/node:v1.37.0
+${S("sys", "three containers, each running systemd like a small machine")}`,
+      ` ${S("ok", "✓")} Writing configuration 📜
+ ${S("ok", "✓")} Starting control-plane 🕹️
+
+${S("sys", "inside k8s-lab-control-plane:")}
+${S("ctl", "kubeadm init")}
+  /etc/kubernetes/manifests/
+    etcd.yaml  kube-apiserver.yaml
+    kube-controller-manager.yaml  kube-scheduler.yaml
+${S("sys", "the kubelet starts them as static Pods")}`,
+      ` ${S("ok", "✓")} Installing CNI 🔌
+ ${S("ok", "✓")} Installing StorageClass 💾
+
+${S("sys", "kindnet")}         one Pod per node: Pod IPs, node-to-node routes
+${S("sys", "standard")}        default StorageClass: volumes from folders in a node
+${S("sys", "(CoreDNS and kube-proxy were installed by kubeadm)")}`,
+      ` ${S("ok", "✓")} Joining worker nodes 🚜
+
+${S("sys", "inside k8s-lab-worker and k8s-lab-worker2:")}
+${S("ctl", "kubeadm join k8s-lab-control-plane:6443 --token …")}
+${S("sys", "each kubelet registers a Node object with the API server")}`,
+      `Set kubectl context to "kind-k8s-lab"
+
+${S("sys", "added to ~/.kube/config:")}
+clusters:  kind-k8s-lab   server: https://127.0.0.1:&lt;port&gt;
+users:     kind-k8s-lab   an admin client certificate
+contexts:  kind-k8s-lab   = that cluster + that user
+current-context: kind-k8s-lab`,
+      `${S("sys", "$ kubectl get nodes")}
+NAME                    STATUS   ROLES           VERSION
+k8s-lab-control-plane   ${S("ok", "Ready")}    control-plane   v1.37.0
+k8s-lab-worker          ${S("ok", "Ready")}    &lt;none&gt;          v1.37.0
+k8s-lab-worker2         ${S("ok", "Ready")}    &lt;none&gt;          v1.37.0`,
+      `${S("sys", "$ kind create cluster")}             ${S("bad", "# no --config")}
+Creating cluster "${S("bad", "kind")}" ...
+
+${S("sys", "$ kubectl get nodes")}
+NAME                 STATUS   ROLES
+${S("bad", "kind-control-plane")}   Ready    control-plane
+
+${S("sys", "$ kubectl config current-context")}
+${S("bad", "kind-kind")}`,
+      `${S("sys", "$ kind delete cluster")}              ${S("sys", "# default name: kind")}
+Deleting cluster "kind" ...
+${S("sys", CMD)}
+Creating cluster "k8s-lab" ...
+${S("sys", "$ kubectl get nodes")}
+${S("ok", "3 nodes Ready")}`,
+      `${S("sys", "$ kind delete cluster --name k8s-lab")}
+Deleting cluster "k8s-lab" ...
+Deleted nodes: ["k8s-lab-control-plane" "k8s-lab-worker" "k8s-lab-worker2"]
+
+${S("sys", "$ kubectl config get-contexts")}      ${S("sys", "# kind-k8s-lab is gone")}
+${S("sys", "$ podman image ls")}
+kindest/node   v1.37.0                ${S("sys", "# still cached")}`,
+    ];
+
+    K8sLab.scene($("create-scene"), {
+      id: "create", label: "On your machine, kind reads cluster.yaml and asks podman to pull the node image from a registry and start three node containers; kind then writes a kubeconfig that kubectl uses to reach the control plane node",
+      size: { w: 640, h: 640 }, narrow: { layout: "column", gap: 90 },
+      groups: [
+        { id: "machine", label: "Your machine", members: ["cfg", "kind", "podman", "kubeconfig", "kubectl", "cluster"] },
+        { id: "cluster", label: "Cluster k8s-lab · nodes are containers", members: ["cp", "w1", "w2"], narrow: { label: "Cluster k8s-lab" } },
+      ],
+      nodes: [
+        { id: "registry", x: 310, y: 70, kind: "plumbing", icon: "registry", label: "Registry", sub: "kindest/node image", labelAt: "right" },
+        { id: "cfg", x: 70, y: 280, kind: "spec", icon: "doc", label: "cluster.yaml", sub: "what you want" },
+        { id: "kind", x: 190, y: 280, kind: "plumbing", icon: "tool", label: "kind", sub: "the command" },
+        { id: "podman", x: 310, y: 280, kind: "plumbing", icon: "runtime", label: "podman", sub: "container engine" },
+        { id: "kubeconfig", x: 450, y: 280, kind: "plumbing", icon: "doc", label: "kubeconfig", sub: "~/.kube/config" },
+        { id: "kubectl", x: 570, y: 280, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "w1", x: 190, y: 520, kind: "plumbing", icon: "node", label: "worker", sub: "a container" },
+        { id: "w2", x: 330, y: 520, kind: "plumbing", icon: "node", label: "worker2", sub: "a container" },
+        { id: "cp", x: 470, y: 520, kind: "plumbing", icon: "node", label: "control-plane", sub: "a container" },
+      ],
+      wires: [
+        { id: "cfg-kind", from: "cfg", to: "kind" },
+        { id: "kind-podman", from: "kind", to: "podman", labelOffset: [0, -14] },
+        { id: "pull", from: "registry", to: "podman", labelOffset: [34, 0] },
+        { id: "p-w1", from: "podman", to: "w1" },
+        { id: "p-w2", from: "podman", to: "w2" },
+        { id: "p-cp", from: "podman", to: "cp" },
+        { id: "join1", from: "w1", to: "cp", via: [[190, 600], [470, 600]] },
+        { id: "join2", from: "w2", to: "cp" },
+        { id: "kind-kc", from: "kind", to: "kubeconfig", via: [[190, 222], [450, 222]], narrow: {} },
+        { id: "kc-kubectl", from: "kubeconfig", to: "kubectl" },
+        { id: "kubectl-cp", from: "kubectl", to: "cp", both: true, labelOffset: [44, 0] },
+      ],
+      packets: {
+        ask: { kind: "spec", label: "what you asked for" },
+        work: { kind: "plumbing", label: "kind and podman at work" },
+        init: { kind: "controller", label: "kubeadm builds the cluster" },
+        ok: { kind: "actual", label: "answers: Ready" },
+      },
+      metrics: [
+        { id: "containers", label: "Containers" },
+        { id: "ready", label: "Nodes Ready", kind: "actual" },
+        { id: "image", label: "Node image" },
+        { id: "context", label: "Context" },
+      ],
+      detailTitle: "What you type and what kind prints", detailClass: "wire",
+      state: { groups: { cluster: { hidden: true } }, nodes: { cp: { hidden: true }, w1: { hidden: true }, w2: { hidden: true } }, wires: { join1: { hidden: true }, join2: { hidden: true } } },
+      steps: [
+        { name: "Command", title: "You ask for a cluster",
+          body: ["<code>kind create cluster --config cluster.yaml</code>. kind reads the file: a cluster named <b>k8s-lab</b> with three nodes.", "The file is the desired state of the <i>cluster itself</i>. Same idea as the last lesson, one level down."],
+          metrics: numbers(0, 0, "–", "–"), detail: DETAIL[0],
+          state: { focus: ["cfg", "kind"], flows: [{ wire: "cfg-kind", packet: "ask", count: 2, period: 2.2 }] } },
+        { name: "Provider", title: "kind drives your container engine",
+          body: ["kind creates nothing itself. It gives orders to a <b>provider</b>: here podman, chosen by <code>KIND_EXPERIMENTAL_PROVIDER=podman</code>.", "podman runs <b>rootless</b>: everything that follows belongs to your user account."],
+          metrics: numbers(0, 0, "–", "–"), detail: DETAIL[1],
+          state: { focus: ["cfg", "kind", "podman"], wires: { "kind-podman": { label: "podman run …" } }, flows: [{ wire: "kind-podman", packet: "work", count: 2, period: 2 }] } },
+        { name: "Image", title: "The node image is pulled, once",
+          body: ["podman pulls <code>kindest/node</code>: a small Linux with systemd, containerd, the kubelet and kubeadm inside. Its tag is the Kubernetes version.", "This is the slow part of the first run. Later runs find the image in podman's local store and skip it."],
+          changes: [["+", "node image in podman's store (about 1 GiB, estimate)"]],
+          metrics: numbers(0, 0, "pulling", "–"), detail: DETAIL[2],
+          state: { focus: ["kind", "podman", "registry"], nodes: { podman: { badge: "kindest/node:v1.37.0", badgeTone: "plumbing" } }, wires: { pull: { label: "pull" } }, flows: [{ wire: "pull", packet: "work", count: 3, period: 1.8 }] } },
+        { name: "Containers", title: "Three containers start: these are the nodes",
+          body: ["podman starts one container per entry in <code>nodes</code>, all from that one image. Each boots systemd like a tiny machine.", "They sit on a private container network named <code>kind</code>, so they can reach each other by name."],
+          changes: [["+", "3 containers: <code>k8s-lab-control-plane</code>, <code>k8s-lab-worker</code>, <code>k8s-lab-worker2</code>"]],
+          metrics: numbers(3, 0, "cached", "–"), detail: DETAIL[3],
+          state: { ...SHOW, focus: ["podman", "cp", "w1", "w2"], nodes: { ...NODES_UP },
+            flows: [{ wire: "p-w1", packet: "work", count: 1, period: 2 }, { wire: "p-w2", packet: "work", count: 1, period: 2, phase: 0.3 }, { wire: "p-cp", packet: "work", count: 1, period: 2, phase: 0.6 }] } },
+        { name: "Init", title: "kubeadm builds the control plane",
+          body: ["Inside the control-plane container, kind runs <code>kubeadm init</code>: it makes the certificates and writes four static Pod files.", "The node's kubelet starts them: API server, etcd, scheduler, controller manager. Now there is a cluster of one node."],
+          changes: [["+", "a control plane: 4 static Pods"]],
+          metrics: numbers(3, 0, "cached", "–"), detail: DETAIL[4],
+          state: { ...SHOW, focus: ["kind", "cp"], nodes: { ...NODES_UP, cp: { hidden: false, badge: "kubeadm init", badgeTone: "controller", sub: "runs the API server" } },
+            flows: [{ path: ["kind-podman", "p-cp"], packet: "init", count: 2, period: 2.6 }] } },
+        { name: "Add-ons", title: "Network plugin and storage",
+          body: ["A bare kubeadm cluster has no Pod network, so its nodes stay NotReady. kind installs <b>kindnet</b>, its CNI plugin.", "It also adds a default <b>StorageClass</b> called <code>standard</code>, so volume requests work out of the box."],
+          changes: [["+", "kindnet (CNI)"], ["+", "StorageClass <code>standard</code>"]],
+          metrics: numbers(3, 1, "cached", "–"), detail: DETAIL[5],
+          state: { ...SHOW, focus: ["kind", "cp"], nodes: { ...NODES_UP, cp: { hidden: false, badge: "CNI + StorageClass", badgeTone: "plumbing", sub: "runs the API server" } },
+            flows: [{ path: ["kind-podman", "p-cp"], packet: "work", count: 2, period: 2.6 }] } },
+        { name: "Join", title: "The workers join",
+          body: ["Inside each worker container, kind runs <code>kubeadm join</code> with a token from the control plane.", "Each worker's kubelet contacts the API server and registers a <b>Node</b> object. kindnet starts there too, and the node turns Ready."],
+          changes: [["~", "Nodes Ready 1 → 3"]],
+          metrics: numbers(3, 3, "cached", "–"), detail: DETAIL[6],
+          state: { ...SHOW, focus: ["cp", "w1", "w2"], nodes: { ...NODES_UP, cp: { hidden: false, sub: "runs the API server" }, w1: { hidden: false, badge: "kubeadm join", badgeTone: "controller" }, w2: { hidden: false, badge: "kubeadm join", badgeTone: "controller" } },
+            wires: { join1: { hidden: false }, join2: { hidden: false } },
+            flows: [{ wire: "join1", packet: "init", count: 2, period: 2.2 }, { wire: "join2", packet: "init", count: 2, period: 2.2, phase: 0.5 }] } },
+        { name: "Kubeconfig", title: "kind tells kubectl where the cluster is",
+          body: ["kind adds three entries to your kubeconfig: a <b>cluster</b> (the API server's address on your loopback), a <b>user</b> (an admin certificate) and a <b>context</b> that joins them: <code>kind-k8s-lab</code>.", "It also makes that context the <b>current</b> one. From now on, <code>kubectl</code> talks to this cluster."],
+          changes: [["+", "context <code>kind-k8s-lab</code>, set as current"]],
+          metrics: numbers(3, 3, "cached", "kind-k8s-lab"), detail: DETAIL[7],
+          state: { ...SHOW, focus: ["kind", "kubeconfig"], nodes: { ...NODES_UP, cp: { hidden: false, sub: "runs the API server" }, kubeconfig: { badge: "kind-k8s-lab", badgeTone: "actual" } },
+            flows: [{ wire: "kind-kc", packet: "work", count: 2, period: 2.2 }] } },
+        { name: "Ready", tag: "idea", title: "kubectl sees three nodes",
+          body: ["<code>kubectl get nodes</code>: kubectl reads the kubeconfig, calls the API server inside the control-plane container, and prints three Ready nodes.", "Two minutes ago there was nothing. What you have is a <b>real</b> Kubernetes cluster; only the machines are pretend."],
+          metrics: numbers(3, 3, "cached", "kind-k8s-lab"), detail: DETAIL[8],
+          state: { ...SHOW, nodes: { ...NODES_UP, cp: { hidden: false, badge: "Ready", badgeTone: "actual", sub: "runs the API server" }, w1: { hidden: false, badge: "Ready", badgeTone: "actual" }, w2: { hidden: false, badge: "Ready", badgeTone: "actual" }, kubeconfig: { badge: "kind-k8s-lab", badgeTone: "actual" } },
+            wires: { "kubectl-cp": { label: "HTTPS" } },
+            flows: [{ wire: "kc-kubectl", packet: "work", count: 1, period: 2.4 }, { wire: "kubectl-cp", packet: "ask", count: 1, period: 2.4, phase: 0.3 }, { wire: "-kubectl-cp", packet: "ok", count: 1, period: 2.4, phase: 0.8 }] } },
+        { name: "No config", tag: "problem", title: "Break it: you forget --config",
+          body: ["<code>kind create cluster</code>, with nothing after it. kind does not complain: it uses its defaults.", "You get a cluster named <b>kind</b> with <b>one</b> node that is control plane and worker at once, and your current context is now <code>kind-kind</code>.", "It works. It is just not the cluster the labs expect: no workers to stop, wrong names everywhere."],
+          changes: [["!", "1 node instead of 3"], ["!", "context <code>kind-kind</code>"]],
+          metrics: numbers({ value: 1, tone: "fail" }, 1, "cached", { value: "kind-kind", tone: "fail" }), detail: DETAIL[9],
+          state: { groups: { cluster: { hidden: false, tone: "fail", label: "Cluster kind · 1 node" } }, focus: ["kind", "podman", "cp", "kubeconfig"],
+            nodes: { cp: { hidden: false, label: "kind-control-…", sub: "the only node", badge: "runs everything", badgeTone: "fail" }, cfg: { badge: "not used", badgeTone: "fail" }, kubeconfig: { badge: "kind-kind", badgeTone: "fail" } },
+            wires: { "cfg-kind": { cut: true, tone: "fail" } },
+            flows: [{ path: ["kind-podman", "p-cp"], packet: "work", count: 1, period: 2.6 }] } },
+        { name: "Recreate", tag: "fix", title: "Fix: delete it, create it with the file",
+          body: ["<code>kind delete cluster</code> removes the cluster named <code>kind</code> (the default name) and its context.", "Then run the full command, with <code>--config</code>. Thirty seconds this time: the image is cached."],
+          changes: [["-", "cluster <code>kind</code>"], ["+", "cluster <code>k8s-lab</code>: 3 nodes"]],
+          metrics: numbers(3, 3, "cached", "kind-k8s-lab"), detail: DETAIL[10],
+          state: { ...SHOW, nodes: { ...NODES_UP, cp: { hidden: false, badge: "Ready", badgeTone: "actual", sub: "runs the API server" }, w1: { hidden: false, badge: "Ready", badgeTone: "actual" }, w2: { hidden: false, badge: "Ready", badgeTone: "actual" }, kubeconfig: { badge: "kind-k8s-lab", badgeTone: "actual" } },
+            flows: [{ wire: "cfg-kind", packet: "ask", count: 1, period: 2.4 }, { wire: "kind-podman", packet: "work", count: 1, period: 2.4, phase: 0.4 }] } },
+        { name: "Delete", title: "When you are done: delete the cluster",
+          body: ["<code>kind delete cluster --name k8s-lab</code> removes the three containers, with everything that ran in them, and takes the context out of your kubeconfig.", "The node image stays in podman's store, so the next cluster is quick. Your RAM is free again.", "Clusters are cheap. Create one when you sit down, delete it when you get up. Your work is in your YAML files, not in the cluster."],
+          changes: [["-", "3 containers"], ["-", "context <code>kind-k8s-lab</code>"]],
+          metrics: numbers(0, 0, "cached", "–"), detail: DETAIL[11],
+          state: { focus: ["kind", "podman", "kubeconfig"], nodes: { kubeconfig: { badge: "context removed", badgeTone: "plumbing" }, podman: { badge: "image cached", badgeTone: "plumbing" } },
+            flows: [{ wire: "kind-podman", packet: "work", count: 1, period: 2.4 }, { wire: "kind-kc", packet: "work", count: 1, period: 2.4, phase: 0.5 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 01-04-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "01-04");
+
+  /* ── 5. the Pod subnet: a "👁 See it" explainer (figure kind "ladder") ──
+     prefix = podSubnet's prefix length. mask = the per-node slice (kube-controller-manager --node-cidr-mask-size, default 24 for IPv4). nodes = the course cluster's 3. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const MAX_PODS = 110;   // the kubelet's default maxPods
+    K8sLab.explain($("subnet-formula"), {
+      says: `<code>podSubnet</code> is one big block of addresses. Kubernetes cuts it into equal <b>slices</b>, one per node, and each Pod gets an address from its node's slice.`,
+      readAloud: [
+        [{ say: "the number of node slices", key: "slices" }, "equals", "two to the power of", { say: "the slice size, 24,", key: "mask" }, "minus", { say: "the subnet's prefix, 16", key: "prefix" }],
+        [{ say: "the addresses in one node's slice", key: "per" }, "equal", "two to the power of", "32 minus", { say: "the slice size, 24", key: "mask" }],
+      ],
+      symbolsTitle: "Symbols and fields",
+      symbols: [
+        { symbol: P("spec", "/16"), name: "prefix length", say: "slash sixteen", key: "prefix", means: "In <code>10.244.0.0/16</code>: the first 16 of the 32 bits are fixed (<code>10.244</code>). The other 16 are free.", example: "10.244.0.0 … 10.244.255.255" },
+        { symbol: P("plumbing", "/24"), name: "node slice size", say: "slash twenty-four", key: "mask", means: "Each node's share: 24 bits fixed, 8 free. A setting of the controller manager; 24 is the default.", example: "worker: 10.244.1.0/24" },
+        { symbol: "2<sup>n</sup>", name: "power of two", say: "two to the n", means: "n free bits can count 2ⁿ different values.", example: "2⁸ = 256" },
+        { symbol: P("controller", "node slices"), name: "how many nodes fit", say: "node slices", key: "slices", means: "How many /24 slices the big block holds.", example: "256" },
+        { symbol: P("podnet", "addresses per node"), name: "slice size", say: "addresses per node", key: "per", means: "How many addresses one node can hand to its Pods.", example: "256" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a bigger number after the slash means a <i>smaller</i> block: more bits are fixed, fewer are left to count with.`,
+      parts: [
+        { key: "prefix", fig: "prefix", means: "The size of the whole Pod range.", depends: "<code>networking.podSubnet</code> in cluster.yaml" },
+        { key: "mask", fig: "mask", means: "The size of one node's share.", depends: "a control plane default (24)" },
+        { key: "slices", fig: "slices nodes room", means: "The most nodes that can get a Pod range.", depends: "prefix and slice size" },
+        { key: "per", fig: "per pods", means: "Room for Pods on one node.", depends: "slice size only" },
+      ],
+      buildTitle: "How the numbers are built",
+      buildSteps: [
+        { math: `${P("spec", "/16")} → 32 − 16 = 16 free bits`, caption: "The whole Pod range.", step: 0, key: "prefix" },
+        { math: `${P("plumbing", "/24")} → 32 − 24 = 8 free bits`, caption: "One node's slice.", step: 1, key: "mask" },
+        { math: `${P("controller", "node slices")} = 2<sup>24 − 16</sup> = 2<sup>8</sup> = 256`, caption: "The 8 bits between /16 and /24 number the slices.", step: 2, key: "slices" },
+        { math: `${P("podnet", "addresses per node")} = 2<sup>32 − 24</sup> = 256`, caption: "The last 8 bits number the Pods in a slice.", step: 3, key: "per" },
+        { math: `3 nodes ≤ 256 slices`, caption: "The course cluster uses 3 of them: 10.244.0.0/24, 10.244.1.0/24, 10.244.2.0/24.", step: 6 },
+      ],
+      figure: { kind: "ladder", label: "From the Pod subnet's prefix and the per-node slice size to the number of node slices, the addresses per node, and whether the cluster's nodes all get a slice", digits: 0,
+        data: () => ({ prefix: 16, mask: 24, nodes: 3 }),
+        rows: [
+          { key: "prefix", label: "subnet prefix /", kind: "spec", unit: "bits", calc: (d) => d.prefix, full: () => 32 },
+          { key: "mask", label: "node slice /", kind: "plumbing", unit: "bits", calc: (d) => d.mask },
+          { key: "slices", label: "node slices", kind: "controller", total: true, calc: (d) => 2 ** Math.max(0, d.mask - d.prefix), full: () => 256, how: (d, v, t) => `2<sup>${t(d.mask)} − ${t(d.prefix)}</sup>` },
+          { key: "per", label: "IPs per node", kind: "podnet", calc: (d) => 2 ** (32 - d.mask), full: () => 256, how: (d, v, t) => `2<sup>32 − ${t(d.mask)}</sup>` },
+          { key: "pods", label: "Pods per node", kind: "workload", calc: (d, v) => Math.min(MAX_PODS, v.per - 2), full: () => 256, how: (d, v, t) => `the smaller of ${MAX_PODS} (kubelet limit) and ${t(v.per)} − 2` },
+          { key: "nodes", label: "your nodes", kind: "plumbing", total: true, calc: (d) => d.nodes, full: () => 256 },
+          { key: "room", label: "all get a slice?", kind: "actual", calc: (d, v) => (d.nodes <= v.slices ? 1 : 0), full: () => 1, format: (value) => (value >= 0.5 ? "yes" : "no"),
+            how: (d, v, t) => `${t(d.nodes)} ${d.nodes <= v.slices ? "≤" : "&gt;"} ${t(v.slices)}` },
+        ],
+        results: [{ token: "slices", label: "node slices", kind: "controller" }, { token: "pods", label: "Pods per node", kind: "workload" }, { token: "room", label: "all nodes get a slice?", kind: "actual" }] },
+      steps: [
+        { stage: "prefix", title: "The range", html: `<code>podSubnet</code> ends in <b>/{prefix}</b>: {prefix} bits fixed.` },
+        { stage: "mask", title: "A slice", html: `Each node gets a <b>/{mask}</b> out of it.` },
+        { stage: "slices", title: "Slices", html: `2 to the power of ({mask} − {prefix}) = <b class="s-controller">{slices}</b> slices.` },
+        { stage: "per", title: "Per node", html: `2 to the power of (32 − {mask}) = <b class="s-podnet">{per}</b> addresses in each slice.` },
+        { stage: "pods", title: "Pods", html: `Two addresses of a slice are not handed out, and the kubelet stops at ${MAX_PODS} Pods: <b>{pods}</b> Pods per node.` },
+        { stage: "nodes", title: "Your nodes", html: `The cluster has <b>{nodes}</b> nodes.` },
+        { stage: "room", title: "Enough?", html: `{nodes} nodes against {slices} slices: <b>{room.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "podSubnet 10.244.0.0/20", set: { prefix: 20 }, step: 6, html: `Only <b>{slices}</b> slices now (before: {slices.before}). Still room for {nodes} nodes: <b>{room.text}</b>. A smaller range is fine for a lab.` },
+        { label: "podSubnet 10.244.0.0/23", set: { prefix: 23 }, step: 6, html: `<b>{slices}</b> slices for {nodes} nodes: <b>{room.text}</b>. The third node gets no Pod range and cannot run Pods with normal networking.` },
+        { label: "podSubnet 10.244.0.0/24", set: { prefix: 24 }, step: 6, html: `The whole range is one slice: <b>{slices}</b>. A one-node cluster works; {nodes} nodes: <b>{room.text}</b>.` },
+        { label: "A 300-node cluster on /16", set: { nodes: 300 }, step: 6, html: `{nodes} nodes, {slices} slices: <b>{room.text}</b>. Real clusters this big choose a wider range (a /14 or /12) when they are built; it cannot be changed easily later.` },
+        { label: "Node slices of /26", set: { mask: 26 }, step: 6, html: `More slices (<b>{slices}</b>), but each has only {per} addresses: <b>{pods}</b> Pods per node (before: {pods.before}). The slice, not the kubelet, is the limit now.` },
+      ],
+      whatIfReset: "Back to the course cluster: /16, /24 slices, 3 nodes",
+      whatIfHint: "Pick one. The bars and the result change. The start: kind's defaults and this course's 3 nodes.",
+      why: [
+        `<b>Why a slice per node?</b> So routing stays simple: "everything in 10.244.1.0/24 lives on that node". One route per node, however many Pods come and go.`,
+        `<b>Why does it matter on your machine?</b> If your home network or VPN also uses 10.244.x.x or 10.96.x.x, Pods cannot tell the two apart. Then pick another range in <code>cluster.yaml</code> before you create the cluster.`,
+      ],
+      again: [
+        { href: "#config", label: "Section 5", note: "the field in cluster.yaml." },
+        { href: "#create-6", label: "Scene, step 6", note: "kindnet, the plugin that hands out these addresses." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

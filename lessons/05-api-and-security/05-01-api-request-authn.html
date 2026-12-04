@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05-01 · Following an API request: TLS and authentication</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The request (the object you want) is desired state: orange. An accepted, stored object is actual state: green.
+       The API server's gates, etcd and kubectl are plumbing: gray. Red only in the steps where a gate says no. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 190px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="05-01-api-request-authn.html">05-01 Request + authN</a>
+  <a href="05-02-rbac.html">05-02 RBAC</a>
+  <a href="05-03-admission-control.html">05-03 Admission</a>
+  <a href="05-04-api-server-rest.html">05-04 REST API</a>
+  <a href="05-05-api-groups-crds.html">05-05 Groups + CRDs</a>
+  <a href="05-06-stride-spoofing-tampering.html">05-06 STRIDE 1</a>
+  <a href="05-07-stride-disclosure-dos.html">05-07 STRIDE 2</a>
+  <a href="05-08-pod-security.html">05-08 Pod security</a>
+  <a href="05-09-supply-chain.html">05-09 Supply chain</a>
+  <a href="05-10-isolation-iam-audit.html">05-10 IAM + audit</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 05 · Lesson 01 · ~50 min</span>
+  <h1>Following an API request: TLS and authentication</h1>
+  <p class="lede">Everything in Kubernetes happens through one door: the API server. Every request that knocks on it, from you, from a Pod or from a kubelet, passes the same gates in the same order:
+    <b>TLS</b>, <b>authentication</b>, <b>authorization</b>, <b>admission</b>. Only then is anything written. This lesson follows one request through all of them, then opens the first two: the encrypted connection, and "who are you?".</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the request, the object you ask for</span>
+    <span class="chip c-actual">actual state: accepted and stored</span>
+    <span class="chip c-workload">your workload: a Pod that calls the API or is called by it</span>
+    <span class="chip c-plumbing">plumbing: kubectl, the API server's gates, etcd</span>
+    <span class="chip c-fail">failure: a gate says no</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 14, "API security and RBAC": the big picture and "Authentication". Authorization is <a href="05-02-rbac.html">lesson 05-02</a>, admission control <a href="05-03-admission-control.html">lesson 05-03</a>. The kubeconfig file itself was taught in <a href="../01-big-picture/01-06-kubectl-kubeconfig.html#kubeconfig">lesson 01-06</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="request-path">1. See it: one request, eight stops</h2>
+  <p>The book's example: the user <code>grant-ward</code> runs <code>kubectl apply</code> to create a Deployment called <code>hive</code> in the Namespace <code>terran</code>.</p>
+  <div class="card">
+    <div id="request-scene"></div>
+    <p class="muted small">User, Deployment and Namespace are the book's (its Figure 14.1 shows three boxes: authentication, authorization, admission control). <b>Added here:</b> the TLS stop, admission split into its real phases (mutating, schema validation, validating), etcd, and the three failures with their fixes.
+      The six stages are steps inside one process, <code>kube-apiserver</code>; they are drawn as separate tiles so that you can see where a request stops.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>One door, one order</h4><p>The book: "The flow is the same, no matter where the request originates." kubectl users, Pods, kubelets, control plane services and Kubernetes-native apps all make the same create, read, update and delete (CRUD) requests, and all pass the same gates.</p></div>
+    <div class="card"><h4>Each gate asks one question</h4><p>TLS: is this really the cluster, and can anyone listen? Authentication: who are you? Authorization: may you do this? Admission: does the object follow our policies?</p></div>
+    <div class="card"><h4>The error code names the gate</h4><p><code>401 Unauthorized</code> = your identity was not proven. <code>403 Forbidden</code> = we know who you are, and you may not. An admission refusal names the plugin, policy or webhook that said no. Read the code first: it tells you where to look.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>The API server can create, change and delete everything in the cluster, including Secrets and the workloads that hold your data. A door that powerful cannot trust the network it sits on, the client's word about who it is, or the client's good intentions.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>Three small, separate questions are easier to get right than one big one. Each gate is <b>pluggable</b>: you choose how identity is proven, how permissions are stored and which policies apply, without changing the other two.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every <code>kubectl</code> command. Every CI pipeline that deploys. Every Pod that reads a ConfigMap through the API. Every controller. And every time something "suddenly stopped working" with a 401 or 403.</p></div>
+  </div>
+  <div class="callout">
+    <strong>The book's airport</strong>
+    You show a passport: <b>authentication</b>. You show a ticket for this flight: <b>authorization</b>. Then the airline's rules are applied to you and your luggage, no liquids, one bag: <b>admission control</b>. Only then do you sit down.
+    Added here: the passport is checked at a guarded counter, not shouted across the hall. That is <b>TLS</b>.
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="gates">3. The gates, side by side</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Gate</th><th>Question</th><th>Decided from</th><th>If it says no</th><th>Lesson</th></tr>
+      <tr><td><b>TLS</b></td><td>Is this the real API server? Can anyone read or change the traffic?</td><td>the server's certificate, checked against the CA in your kubeconfig</td><td>no HTTP code at all: the connection fails (<code>x509: certificate signed by unknown authority</code>)</td><td>this one</td></tr>
+      <tr><td><b>Authentication</b> (authN, "auth en")</td><td>Who are you?</td><td>the credentials in the request: a client certificate or a bearer token</td><td><code>401 Unauthorized</code></td><td>this one</td></tr>
+      <tr><td><b>Authorization</b> (authZ, "auth zee")</td><td>May this user do this verb on this resource?</td><td>RBAC rules (and the Node authorizer for kubelets)</td><td><code>403 Forbidden</code></td><td><a href="05-02-rbac.html">05-02</a></td></tr>
+      <tr><td><b>Mutating admission</b></td><td>Should the object be changed before it is stored?</td><td>built-in plugins, MutatingAdmissionPolicies, mutating webhooks</td><td>an error that names the plugin or webhook</td><td><a href="05-03-admission-control.html">05-03</a></td></tr>
+      <tr><td><b>Schema validation</b></td><td>Is this a valid object of its kind?</td><td>the resource's schema in the API</td><td><code>400 Bad Request</code> or <code>422 Unprocessable Entity</code> ("… is invalid")</td><td><a href="05-04-api-server-rest.html">05-04</a></td></tr>
+      <tr><td><b>Validating admission</b></td><td>Does the final object follow policy?</td><td>built-in plugins, ValidatingAdmissionPolicies, validating webhooks</td><td>an error that names the policy or webhook</td><td><a href="05-03-admission-control.html">05-03</a></td></tr>
+    </table>
+  </div>
+  <p class="muted small">Read requests (<code>get</code>, <code>list</code>, <code>watch</code>) stop after authorization: the admission gates only see requests that change something. The error texts in this lesson are example output.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="authn">4. Authentication: proving who you are</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>Authentication <code>authN</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>"Authentication is about proving your identity." Every request carries credentials; the authentication layer verifies them and turns them into a <b>username</b> and a list of <b>groups</b>.</dd>
+        <dt>Why built</dt><dd>Authorization needs a name to look up. Without a proven identity, every permission rule would be a rule about "whoever is asking".</dd>
+        <dt>Where</dt><dd>Inside <code>kube-apiserver</code>, first thing after the TLS handshake, for every request from every client.</dd>
+        <dt>How</dt><dd>A chain of authenticator modules. Each looks at the request; the first one that recognizes the credentials sets the identity. None does: <code>401</code>.</dd>
+        <dt>Not for</dt><dd>Deciding what you may do. An authenticated user with no permissions can do almost nothing. That is the next gate.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>No user database, on purpose</h4>
+      <p>The book: "Kubernetes does not have its own built-in identity database. Instead, it forces you to use an external system. This avoids creating yet another identity management silo."</p>
+      <p>The documentation says the same: "Kubernetes does not have objects which represent normal user accounts." There is no <code>kubectl create user</code>. A human user exists for the cluster only as a <b>string</b> inside a credential that the cluster trusts.</p>
+      <p><b>The one exception: ServiceAccounts.</b> Identities for <b>workloads</b> are real API objects that Kubernetes manages itself (<a href="#serviceaccounts">section 7</a>).</p>
+    </div>
+  </div>
+
+  <h3 id="authenticators">The authenticators</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Method</th><th>The credential</th><th>Username and groups come from</th><th>Used by</th><th>Good to know</th></tr>
+      <tr><td><b>X.509 client certificate</b></td><td>a certificate signed by a CA the API server trusts (<code>--client-ca-file</code>), sent in the TLS handshake</td><td>subject <code>CN</code> = username, each <code>O</code> = a group</td><td>the admin kubeconfig of kubeadm and kind; kubelets; the scheduler and controller manager</td><td>Cannot be revoked: "Any certificate that is issued remains valid until it expires."</td></tr>
+      <tr><td><b>ServiceAccount token</b></td><td>a signed JSON Web Token (JWT) in the header <code>Authorization: Bearer …</code></td><td><code>system:serviceaccount:&lt;namespace&gt;:&lt;name&gt;</code>; groups <code>system:serviceaccounts</code> and <code>system:serviceaccounts:&lt;namespace&gt;</code></td><td>Pods</td><td>Short-lived and bound to the Pod today (<a href="#serviceaccounts">section 7</a>).</td></tr>
+      <tr><td><b>OpenID Connect (OIDC) token</b></td><td>a JWT from your identity provider</td><td>claims in the token (for example <code>email</code>, <code>groups</code>)</td><td>humans, in companies and on managed clouds</td><td>The production answer for people (<a href="#oidc">section 8</a>).</td></tr>
+      <tr><td><b>Webhook token</b></td><td>any bearer token</td><td>an external service that the API server asks</td><td>cloud identity (IAM) integrations</td><td>"An HTTP callout for verifying bearer tokens."</td></tr>
+      <tr><td><b>Authenticating proxy</b></td><td>headers such as <code>X-Remote-User</code>, set by a trusted proxy in front</td><td>the headers</td><td>some platforms; the API aggregation layer</td><td>The proxy itself proves who it is with a client certificate.</td></tr>
+      <tr><td><b>Bootstrap token</b></td><td>a short token stored as a Secret in <code>kube-system</code></td><td><code>system:bootstrap:&lt;id&gt;</code></td><td><code>kubeadm join</code>: a new node's first contact</td><td>Expires; only for joining.</td></tr>
+      <tr><td><b>Static token file</b></td><td>a CSV file given to the API server</td><td>the file</td><td>almost nobody</td><td>Tokens "last indefinitely"; changing the file needs an API server restart. Avoid.</td></tr>
+      <tr><td><b>Anonymous</b></td><td>none</td><td><code>system:anonymous</code>, group <code>system:unauthenticated</code></td><td>health checks, discovery</td><td>Only when <b>no</b> credential was sent. On by default; it has almost no permissions.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book names "client certs, webhooks, and integration with external identity management systems such as Active Directory (AD) and cloud-based Identity Access Management (IAM)". The full list is from the Kubernetes documentation. Every successfully authenticated user is also put in the group <code>system:authenticated</code>.</p>
+
+  <div class="formula wrap rule" id="authn-rule">
+    <span class="eq">identity = the <b>first</b> authenticator that accepts: <span class="s-plumbing" data-sym="cert">client certificate</span> → <span class="s-workload" data-sym="sa">ServiceAccount token</span> → <span class="s-plumbing" data-sym="oidc">OIDC token</span> → <span class="s-plumbing" data-sym="anon">anonymous</span> (only if nothing was presented) &nbsp;·&nbsp; a credential that is presented and wrong = <span class="s-fail" data-sym="e401">401</span></span>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="tls">5. TLS: the connection itself</h2>
+  <div class="grid">
+    <div class="card"><h4>What TLS gives</h4><p>Encryption (nobody on the network reads your Secrets or your token), integrity (nobody changes the request), and <b>server authentication</b>: kubectl checks the API server's certificate against the cluster's CA, so a fake API server cannot collect your credentials.</p></div>
+    <div class="card"><h4>Where the trust comes from</h4><p>The kubeconfig holds the cluster CA's certificate (<code>certificate-authority-data</code>). kubectl accepts only a server certificate signed by it, and only for the host name or IP it dialed.</p></div>
+    <div class="card"><h4>Both directions</h4><p>With a client certificate the same handshake also proves the <b>client</b>: this is mutual TLS (mTLS). With a token, TLS protects the token on its way, and the token proves the client.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>What you see</th><th>Meaning</th><th>Fix</th></tr>
+      <tr><td><code>tls: failed to verify certificate: x509: certificate signed by unknown authority</code></td><td>the CA in your kubeconfig did not sign this server's certificate: a re-created cluster with a new CA, or the wrong cluster entry</td><td>get the current kubeconfig (kind: <code>kind export kubeconfig --name &lt;cluster&gt;</code>)</td></tr>
+      <tr><td><code>x509: certificate is valid for 10.96.0.1, 172.18.0.3, not 203.0.113.9</code></td><td>you reach the server by a name or IP that is not in its certificate</td><td>use a listed address, or re-issue the server certificate with that name</td></tr>
+      <tr><td><code>--insecure-skip-tls-verify</code> / <code>curl -k</code></td><td>skips the server check: you no longer know who you talk to</td><td>a lab shortcut only; never with real credentials</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="kubeconfig">6. Your credentials: the kubeconfig file</h2>
+  <p>The book: "Your cluster details and user credentials are stored in a kubeconfig file. Tools like kubectl read this file to determine which cluster to send commands to and which credentials to use."
+    Usual place: <code>.kube/config</code> in your home directory (Linux and macOS: <code>/home/&lt;user&gt;/.kube/config</code>, short <code>~/.kube/config</code>; Windows: the same folder under your user profile, <code>%USERPROFILE%\.kube\config</code>).</p>
+  <p class="code-label">the book's sample kubeconfig, laid out as the book prints it ("snipped to fit the page"); secrets replaced by placeholders here</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Config
+<span class="k">clusters</span>:                                   <span class="cm"># one or more clusters</span>
+- <span class="k">cluster</span>:
+  <span class="k">name</span>: prod-shield                         <span class="cm"># a friendly name</span>
+    <span class="k">server</span>: https://&lt;url-or-ip-address-of-api-server&gt;:443
+    <span class="k">certificate-authority-data</span>: &lt;base64 CA certificate&gt;
+<span class="k">users</span>:                                      <span class="cm"># one or more users and their credentials</span>
+- <span class="k">name</span>: njfury
+  <span class="k">user</span>:
+    <span class="k">as-user-extra</span>: {}
+    <span class="k">token</span>: &lt;bearer token&gt;
+<span class="k">contexts</span>:                                   <span class="cm"># a context = a cluster + a user</span>
+- <span class="k">context</span>:
+  <span class="k">name</span>: shield-admin
+    <span class="k">cluster</span>: prod-shield
+    <span class="k">user</span>: njfury
+    <span class="k">namespace</span>: default
+<span class="k">current-context</span>: shield-admin               <span class="cm"># the context kubectl uses</span></pre>
+  <p>Four top-level sections: <b>clusters</b> (each "a friendly name, an API server endpoint, and the public key of its certificate authority"), <b>users</b> (a name and a credential), <b>contexts</b> (each combines a user and a cluster) and <b>current-context</b> ("the cluster and user that kubectl will use for all commands").</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>clusters[].name</td><td>the friendly name that contexts refer to</td><td>Only a local label. The cluster does not know it.</td></tr>
+      <tr><td>clusters[].cluster.server</td><td>the API endpoint: scheme, host, port</td><td>Always <code>https</code>. The book's sample uses 443; kubeadm and kind listen on 6443 (kind publishes it on a random local port).</td></tr>
+      <tr><td>certificate-authority-data</td><td>the cluster CA's certificate, base64: "the public key of its certificate authority"</td><td>Without it kubectl cannot verify the server (TLS error). It is public data, not a secret.</td></tr>
+      <tr><td>users[].name</td><td>the friendly name that contexts refer to</td><td><b>Not</b> the username the cluster sees. That comes from the credential (lesson <a href="05-02-rbac.html">05-02</a> decodes it).</td></tr>
+      <tr><td>users[].user.token</td><td>a bearer token, sent as <code>Authorization: Bearer …</code> on every request</td><td>Anyone with the file is this user. Keep kubeconfig files private (<code>chmod 600</code>).</td></tr>
+      <tr><td>users[].user.client-certificate-data · client-key-data</td><td>the other common credential: a client certificate and its private key (what kind and kubeadm write)</td><td><code>kubectl config view</code> prints <code>DATA+OMITTED</code> for both; <code>--raw</code> shows them.</td></tr>
+      <tr><td>users[].user.exec</td><td>a command that kubectl runs to fetch a short-lived credential (an <code>ExecCredential</code>)</td><td>How cloud clusters and OIDC logins work: <code>gke-gcloud-auth-plugin</code>, <code>aws eks get-token</code>, <code>kubelogin</code>. No long-lived secret in the file.</td></tr>
+      <tr><td>users[].user.as-user-extra</td><td>extra attributes for <b>impersonation</b> (<code>--as</code>, lesson <a href="05-02-rbac.html">05-02</a>); here an empty map</td><td>No effect while empty.</td></tr>
+      <tr><td>contexts[].context</td><td>a pair of cluster and user, plus an optional default Namespace</td><td>As printed in the book the indentation is not valid YAML. In a real file <code>name</code> is a sibling of <code>cluster</code> (and of <code>context</code>), and <code>server</code>, <code>cluster</code>, <code>user</code>, <code>namespace</code> are indented under them: lesson <a href="../01-big-picture/01-06-kubectl-kubeconfig.html">01-06</a> shows a real file.</td></tr>
+      <tr><td>current-context</td><td>the context used when you give no <code>--context</code></td><td>With the sample: every command goes to <code>prod-shield</code> and authenticates as <code>njfury</code>.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book says: "Each user requires a name and token. The token is often an X.509 certificate signed by the cluster's CA (or a CA trusted by the cluster)."
+    A token and a certificate are two <b>different</b> credential types. A user entry holds a bearer <code>token</code>, <b>or</b> a client certificate with its key (<code>client-certificate-data</code> / <code>client-key-data</code>), <b>or</b> an <code>exec</code> plugin that fetches one of them.
+    A token travels in an HTTP header; a certificate is presented in the TLS handshake. The book's own Docker Desktop example later in the chapter uses a certificate, not a token.</div>
+  <p>"The authentication module on the cluster determines if the user genuinely is njfury." And: "If your cluster integrates with an external IAM system, it'll hand off authentication to that system."</p>
+
+  <h3 id="client-certs">Client certificates: who the cluster thinks you are</h3>
+  <div class="grid">
+    <div class="card"><h4>CN = user, O = groups</h4><p>The API server reads the certificate's subject. The common name (<code>CN</code>) is the username; every organization (<code>O</code>) is a group. A certificate with <code>/CN=alovelace/O=app1/O=app2</code> is the user <code>alovelace</code> in the groups <code>app1</code> and <code>app2</code>.</p></div>
+    <div class="card"><h4>Signed by the cluster CA</h4><p>Any certificate signed by the CA in <code>--client-ca-file</code> is believed. So the CA's private key (<code>/etc/kubernetes/pki/ca.key</code> on a kubeadm control plane node) can mint any identity, including an admin. Guard it.</p></div>
+    <div class="card"><h4>No revocation</h4><p>Kubernetes does not check revocation lists. A leaked client certificate works until it expires (kubeadm: one year). That is why certificates suit machines and break-glass access, and why people should log in with short-lived tokens.</p></div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book decodes Docker Desktop's admin certificate and finds <code>O = system:masters, CN = docker-for-desktop</code>.
+    On a cluster built with <b>kubeadm 1.29 or newer</b>, and so on <b>kind</b>, the admin kubeconfig holds <code>O = kubeadm:cluster-admins, CN = kubernetes-admin</code>.
+    <code>system:masters</code> is a group that <b>bypasses authorization entirely</b>, so it cannot be taken away; kubeadm now keeps it in a separate break-glass file, <code>super-admin.conf</code>, and gives the everyday admin a normal group that RBAC binds to <code>cluster-admin</code>.
+    You decode your own certificate in the hands-on below; what the group is allowed to do is <a href="05-02-rbac.html#precreated">lesson 05-02</a>.</div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="serviceaccounts">7. ServiceAccounts: identities for workloads</h2>
+  <div class="grid">
+    <div class="card comp c-workload">
+      <h4>ServiceAccount <code>v1 · core API group</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A namespaced object that is an identity for Pods. The API server sees its Pods as the user <code>system:serviceaccount:&lt;namespace&gt;:&lt;name&gt;</code>.</dd>
+        <dt>Why built</dt><dd>Controllers, operators and apps call the API too. They cannot type a password, and they must not share a human's credentials.</dd>
+        <dt>Where</dt><dd>Every Namespace has one named <code>default</code>. A Pod that names none runs as it. Give each app that calls the API its own.</dd>
+        <dt>How</dt><dd>The kubelet asks the API server for a token for this Pod and mounts it into the containers. Client libraries find it by themselves.</dd>
+        <dt>Not for</dt><dd>Humans. And not a permission by itself: a new ServiceAccount may do almost nothing until RBAC grants it something (lesson <a href="05-02-rbac.html">05-02</a>).</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>What a Pod gets</h4>
+      <p>A <b>projected volume</b> at <code>/var/run/secrets/kubernetes.io/serviceaccount</code> with three files:</p>
+      <ul>
+        <li><code>token</code>: a JWT. The Pod spec asks for about <b>1 hour</b> (<code>expirationSeconds: 3607</code>), and the kubelet replaces the file about every hour (when it is older than 80% of that). But see "How long the default token really lives" below: on most clusters the API server accepts each copy for up to a <b>year</b>.</li>
+        <li><code>ca.crt</code>: the cluster CA, from the ConfigMap <code>kube-root-ca.crt</code>, so the Pod can verify the API server.</li>
+        <li><code>namespace</code>: the Pod's Namespace.</li>
+      </ul>
+      <p>The token is <b>bound</b>: it names this Pod and its node. When the Pod is deleted, the token stops working, even if someone copied it.</p>
+    </div>
+  </div>
+  <p class="code-label">what the ServiceAccount admission plugin adds to every Pod (seen with kubectl get pod … -o yaml)</p>
+  <pre class="code">  <span class="k">volumes</span>:
+  - <span class="k">name</span>: kube-api-access-x7k2p
+    <span class="k">projected</span>:
+      <span class="k">defaultMode</span>: 420                       <span class="cm"># decimal for octal 0644</span>
+      <span class="k">sources</span>:
+      - <span class="k">serviceAccountToken</span>:
+          <span class="k">expirationSeconds</span>: 3607            <span class="cm"># the kubelet refreshes about hourly; the API server may extend the validity (below)</span>
+          <span class="k">path</span>: token
+      - <span class="k">configMap</span>:
+          <span class="k">name</span>: kube-root-ca.crt
+          <span class="k">items</span>: [{ <span class="k">key</span>: ca.crt, <span class="k">path</span>: ca.crt }]
+      - <span class="k">downwardAPI</span>:
+          <span class="k">items</span>: [{ <span class="k">path</span>: namespace, <span class="k">fieldRef</span>: { <span class="k">fieldPath</span>: metadata.namespace } }]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field / command</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>spec.serviceAccountName</td><td>which ServiceAccount the Pod runs as</td><td><code>default</code></td><td>The ServiceAccount must exist, or the Pod is rejected at admission.</td></tr>
+      <tr><td>automountServiceAccountToken: false</td><td>no token volume. On the ServiceAccount or on the Pod; the Pod's value wins</td><td>true</td><td>Set it for every app that never calls the API: a token that is not there cannot be stolen.</td></tr>
+      <tr><td>serviceAccountToken.audience</td><td>who the token is meant for</td><td>the API server</td><td>A token for another audience (a vault, for example) is refused by the API server, and the other way round.</td></tr>
+      <tr><td><code>kubectl create token NAME</code></td><td>asks the TokenRequest API for a short-lived token and prints it</td><td>1 hour; <code>--duration</code> changes it</td><td>For scripts and tests. Not stored anywhere. Not extended: it ends when it says.</td></tr>
+    </table>
+  </div>
+  <div class="callout warn" id="token-lifetime">
+    <strong>How long the default token really lives: up to a year, not an hour</strong>
+    <p>The odd number is a marker. <code>3607</code> (one hour + 7 seconds) is the value the admission plugin writes, and the API server recognizes it: with <code>--service-account-extend-token-expiration</code>, which is <b>true by default</b> (kubeadm and kind leave it so), a token requested with exactly this value is issued with a validity of <b>one year</b> (365 days).
+      The flag's own text: "admission injected tokens would be extended up to 1 year to prevent unexpected failure during transition, ignoring value of service-account-max-token-expiration".</p>
+    <ul>
+      <li><b>Why built:</b> old client libraries read the token file once and never again. With a hard one-hour limit such apps would start failing with 401 an hour after they start. The extension keeps them working while they are found and fixed.</li>
+      <li><b>What still holds:</b> the kubelet swaps the file about every hour, so an app that re-reads it always has a fresh token. And the token is <b>bound to its Pod</b>: delete the Pod (or the ServiceAccount) and every copy stops working: about a minute after the deletion starts at the latest, at once when the object is gone. That binding, not the hour, is what limits a stolen copy.</li>
+      <li><b>How to find late readers:</b> when a token older than its hour is used, the API server adds the audit annotation <code>authentication.k8s.io/stale-token</code> to that request and counts it in the metric <code>serviceaccount_stale_tokens_total</code>.</li>
+      <li><b>Not extended:</b> tokens you ask for yourself: <code>kubectl create token</code>, or your own projected volume with another <code>expirationSeconds</code> (lesson <a href="05-06-stride-spoofing-tampering.html#pod-identity">05-06</a> uses 3600). Those end when they say.</li>
+      <li><b>Switch it off</b> for the whole cluster, once no app shows up as stale: <code>--service-account-extend-token-expiration=false</code> on the API server.</li>
+    </ul>
+  </div>
+  <div class="book-vs"><b>The book; today</b> Older texts (and the book's chapter 16) describe a ServiceAccount token that is "automatically mounted into every Pod as a Secret": a token that never expired and lived in etcd.
+    That is gone. Since Kubernetes 1.22 Pods get the bound, time-limited token above through the TokenRequest API; since <b>1.24</b> no token Secret is created for a new ServiceAccount at all; and since 1.30 a cleaner in the controller manager invalidates and later deletes old auto-generated token Secrets that have been unused for a year.
+    <code>kubectl get secrets</code> in a new Namespace shows nothing. A long-lived token Secret (<code>type: kubernetes.io/service-account-token</code> with the annotation <code>kubernetes.io/service-account.name</code>) can still be made by hand; the documentation says to do so only when the token request mechanism is not suitable.</div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="oidc">8. Humans in production: OpenID Connect</h2>
+  <p>The book: "Out-of-the-box, most Kubernetes clusters support client certificates, but you'll want to integrate with your chosen cloud or corporate identity management system in the real world."
+    The standard way is <b>OpenID Connect (OIDC)</b>: your identity provider (Entra ID, Okta, Keycloak, Dex, a cloud's IAM) signs a short-lived token; the API server only checks the signature.</p>
+  <div class="grid">
+    <div class="card"><h4>1. Log in at the provider</h4><p>An <code>exec</code> plugin in your kubeconfig (for example <code>kubelogin</code>) opens the browser. You log in with the company account, with MFA. The provider returns an <b>ID token</b>: a JWT with your claims.</p></div>
+    <div class="card"><h4>2. kubectl sends the token</h4><p><code>Authorization: Bearer &lt;id_token&gt;</code>. Kubernetes never sees your password and never talks to the provider about you.</p></div>
+    <div class="card"><h4>3. The API server verifies</h4><p>Signature against the provider's public keys, issuer, audience, expiry. Then it reads the username and groups from the claims you configured. RBAC binds to those names.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>kube-apiserver flag</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>--oidc-issuer-url</td><td>the provider's URL; its public keys are fetched from there</td><td>"The URL scheme must be https."</td></tr>
+      <tr><td>--oidc-client-id</td><td>the audience the token must be issued for</td><td>A token for another application is refused.</td></tr>
+      <tr><td>--oidc-username-claim</td><td>the claim used as username</td><td>Default <code>sub</code>; often <code>email</code>.</td></tr>
+      <tr><td>--oidc-groups-claim</td><td>the claim that lists the user's groups</td><td>"Must be an array of strings."</td></tr>
+      <tr><td>--oidc-username-prefix · --oidc-groups-prefix</td><td>a prefix such as <code>oidc:</code>, so that names from outside cannot collide with <code>system:</code> names</td><td>RBAC subjects must include the prefix.</td></tr>
+      <tr><td>--authentication-config=FILE</td><td>the newer way: an <code>AuthenticationConfiguration</code> file (<code>apiserver.config.k8s.io/v1</code>) with one or more JWT issuers, claim rules written in CEL, and reload without a restart</td><td>Stable since Kubernetes 1.34. Not together with the <code>--oidc-*</code> flags: "the API server reports an error and then immediately exits."</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book beyond "production clusters should use enterprise-grade Identity and Access Management (IAM) solutions" and "most hosted Kubernetes services automatically integrate with the underlying cloud's identity management system". An ID token "can't be revoked, it's like a certificate so it should be short-lived": minutes, with a refresh token at the client.
+    On a managed cluster you configure none of these flags: the provider wires its IAM in for you (lesson <a href="../01-big-picture/01-05-cluster-cloud.html">01-05</a>).</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="questions">9. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I see who the cluster thinks I am?</h4><p><code>kubectl auth whoami</code> (stable since Kubernetes 1.28). It asks the API server and prints the username, groups and extra attributes that authentication produced. The kubeconfig's user name is not it.</p></div>
+    <div class="card"><h4>Why 401 here and 403 there?</h4><p>A credential that is <b>presented and wrong</b> (expired certificate, bad token) is a 401. <b>No</b> credential makes you <code>system:anonymous</code>, which passes authentication and then fails authorization: 403.</p></div>
+    <div class="card"><h4>Where do kubelets and controllers get identities?</h4><p>Client certificates made by kubeadm: a kubelet is <code>system:node:&lt;node name&gt;</code> in the group <code>system:nodes</code>; the scheduler is <code>system:kube-scheduler</code>; the controller manager <code>system:kube-controller-manager</code>. The same gates apply to them.</p></div>
+    <div class="card"><h4>How do I add a human user without an identity provider?</h4><p>Create a private key and a certificate signing request with the wanted <code>CN</code> and <code>O</code>, submit it as a <code>CertificateSigningRequest</code> object, approve it (<code>kubectl certificate approve</code>), and put the signed certificate into a kubeconfig. Fine for a lab; no revocation in real life.</p></div>
+    <div class="card"><h4>Is the token inside a Pod dangerous?</h4><p>It is a credential: whoever reads it from the container is that ServiceAccount <b>for as long as the Pod exists</b>, up to a year on a default cluster (<a href="#token-lifetime">not one hour</a>). Its power is exactly what RBAC granted the ServiceAccount, so grant little, and switch the mount off where the app never calls the API.</p></div>
+    <div class="card"><h4>What does the API server do when its own gates are slow or down?</h4><p>Authentication by certificate or ServiceAccount token needs nothing outside the API server. Webhook authentication and admission webhooks do: if they are down, requests fail. Scene steps 13 and 14 show that.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What authentication is NOT</strong>
+    Not authorization: it never says "allowed". Not a user directory: Kubernetes stores no people. Not revocable for certificates. Not optional: there is no trusted "inside" of the cluster, a Pod's request passes the same gates as yours.
+    And TLS is not authentication of the client unless a client certificate is used: with <code>curl -k</code> and a token, TLS only hides the token.
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="hands-on">10. Hands-on: look at your own credentials</h2>
+  <h3 id="view">The user entry, and the identity inside it</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config view --minify
+<span class="out">apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: DATA+OMITTED
+    server: https://127.0.0.1:41873
+  name: kind-k8s-lab
+contexts:
+- context:
+    cluster: kind-k8s-lab
+    user: kind-k8s-lab
+  name: kind-k8s-lab
+current-context: kind-k8s-lab
+kind: Config
+users:
+- name: kind-k8s-lab
+  user:
+    client-certificate-data: DATA+OMITTED
+    client-key-data: DATA+OMITTED</span>
+<span class="pr">$ </span>kubectl config view --raw --minify -o jsonpath='{.users[0].user.client-certificate-data}' \
+  | base64 -d | openssl x509 -noout -subject -issuer -enddate
+<span class="out">subject=O=kubeadm:cluster-admins, CN=kubernetes-admin
+issuer=CN=kubernetes
+notAfter=Dec  2 09:14:07 2027 GMT</span>
+<span class="pr">$ </span>kubectl auth whoami
+<span class="out">ATTRIBUTE                                           VALUE
+Username                                            kubernetes-admin
+Groups                                              [kubeadm:cluster-admins system:authenticated]
+Extra: authentication.kubernetes.io/credential-id   [X509SHA256=5f3a…]</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>config view --minify</td><td>prints the kubeconfig, reduced to the current context</td><td>Secrets are shown as <code>DATA+OMITTED</code>. The cluster name, the port and the dates here are from a kind cluster; yours differ.</td></tr>
+      <tr><td>--raw</td><td>prints the real certificate and key data</td><td>The key is your identity. Do not paste this output anywhere.</td></tr>
+      <tr><td>-o jsonpath='{.users[0].user.client-certificate-data}'</td><td>picks only the certificate (public), not the key</td><td>The book uses <code>jq</code> for this step (lesson <a href="05-02-rbac.html">05-02</a> shows its command).</td></tr>
+      <tr><td>base64 -d</td><td>the kubeconfig stores the PEM certificate base64-encoded</td><td>An encoding, not encryption (lesson <a href="../04-state-and-config/04-04-secrets.html">04-04</a>).</td></tr>
+      <tr><td>openssl x509 -noout -subject -issuer -enddate</td><td>reads the certificate: who it names, who signed it, when it ends</td><td><code>-noout</code> = do not print the certificate itself. <code>-text</code> prints everything.</td></tr>
+      <tr><td>subject=O=…, CN=…</td><td>group <code>kubeadm:cluster-admins</code>, user <code>kubernetes-admin</code></td><td>The book's Docker Desktop cluster shows <code>O = system:masters, CN = docker-for-desktop</code>; see the note in section 6.</td></tr>
+      <tr><td>kubectl auth whoami</td><td>the server's view: creates a <code>SelfSubjectReview</code> and prints the result</td><td>Also shows <code>system:authenticated</code>, which is in no certificate: the API server adds it.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="token">A ServiceAccount token, from the inside</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl create namespace terran
+<span class="pr">$ </span>kubectl -n terran create serviceaccount hive-sa
+<span class="pr">$ </span>kubectl -n terran run hive --image=nginx --overrides='{"spec":{"serviceAccountName":"hive-sa"}}'
+<span class="pr">$ </span>kubectl -n terran exec hive -- ls /var/run/secrets/kubernetes.io/serviceaccount
+<span class="out">ca.crt
+namespace
+token</span>
+<span class="pr">$ </span>kubectl -n terran get secrets
+<span class="out">No resources found in terran namespace.</span>
+<span class="pr">$ </span>kubectl -n terran create token hive-sa | cut -d. -f2 | base64 -d 2&gt;/dev/null; echo
+<span class="out">{"aud":["https://kubernetes.default.svc.cluster.local"],"exp":1796209200,"iat":1796205600,
+ "iss":"https://kubernetes.default.svc.cluster.local","jti":"…",
+ "kubernetes.io":{"namespace":"terran","serviceaccount":{"name":"hive-sa","uid":"…"}},
+ "nbf":1796205600,"sub":"system:serviceaccount:terran:hive-sa"}</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>create serviceaccount hive-sa</td><td>a new identity in the Namespace <code>terran</code></td><td>No Secret is created with it (the "today" note in section 7).</td></tr>
+      <tr><td>run … --overrides='…'</td><td>starts one Pod and sets a field that <code>kubectl run</code> has no flag for</td><td>In real life: <code>serviceAccountName</code> in the Pod template of your Deployment.</td></tr>
+      <tr><td>create token hive-sa</td><td>a fresh token from the TokenRequest API</td><td>Printed once. This one is not bound to a Pod; the mounted one is (it has <code>"pod"</code> and <code>"node"</code> under <code>kubernetes.io</code>).</td></tr>
+      <tr><td>cut -d. -f2 | base64 -d</td><td>a JWT is <code>header.payload.signature</code>; the payload is base64url JSON</td><td>Readable by anyone: a token is signed, not encrypted. <code>base64</code> may complain about missing padding; the JSON is still printed.</td></tr>
+      <tr><td><code>sub</code> · <code>exp</code> · <code>aud</code> · <code>iss</code></td><td>the username · the expiry (Unix time) · who it is for · who signed it</td><td><code>exp − iat</code> = 3600 seconds.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it: 401 against 403</h3>
+  <div class="tryit">
+    <strong>A. No credential, then a wrong one</strong>
+    <pre class="code"><span class="pr">$ </span>APISERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+<span class="pr">$ </span>curl -sk $APISERVER/api/v1/namespaces | grep -E '"(message|code)"'
+<span class="out">  "message": "namespaces is forbidden: User \"system:anonymous\" cannot list resource \"namespaces\" in API group \"\" at the cluster scope",
+  "code": 403</span>
+<span class="pr">$ </span>curl -sk -H "Authorization: Bearer not-a-real-token" $APISERVER/api/v1/namespaces | grep -E '"(message|code)"'
+<span class="out">  "message": "Unauthorized",
+  "code": 401</span>
+<span class="pr">$ </span>TOKEN=$(kubectl -n terran create token hive-sa)
+<span class="pr">$ </span>curl -sk -H "Authorization: Bearer $TOKEN" $APISERVER/api/v1/namespaces | grep -E '"(message|code)"'
+<span class="out">  "message": "namespaces is forbidden: User \"system:serviceaccount:terran:hive-sa\" cannot list resource \"namespaces\" in API group \"\" at the cluster scope",
+  "code": 403</span></pre>
+    Three requests, three answers. Nothing presented: anonymous, then 403. Something wrong presented: 401. A real token: the API server now knows the name, and the next gate refuses it.
+    <b>Fix for a 401:</b> get a valid credential. <b>Fix for a 403:</b> a permission (lesson <a href="05-02-rbac.html">05-02</a>). <span class="muted small"><code>-k</code> skips the server check; fine against your own lab cluster, wrong anywhere else. Use <code>--cacert</code> with the cluster CA instead.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. An expired client certificate</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get nodes
+<span class="out">error: You must be logged in to the server (Unauthorized)</span></pre>
+    kubectl's wording for a 401. With a certificate credential the usual cause is age: check <code>notAfter</code> with the <code>openssl</code> command above. The API server's log says <code>x509: certificate has expired or is not yet valid</code>.
+    <b>Fix:</b> a new certificate. kubeadm: <code>kubeadm certs renew admin.conf</code> on the control plane node, then copy the file. kind: <code>kind export kubeconfig --name &lt;cluster&gt;</code> writes the current admin credentials again. A cloud cluster: log in again with the cloud CLI.
+  </div>
+  <div class="tryit">
+    <strong>C. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete namespace terran</pre>
+    The ServiceAccount, the Pod and every token bound to them go with it.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the gates in order, the credentials that open the first two, and the three refusals. Each number is a step of <a href="#request-path">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Every request to the API server, from anyone, passes <b>TLS → authentication → authorization → admission</b> before it is stored. Reads stop after authorization.</li>
+      <li><b>Authentication</b> (authN) proves identity: it turns a credential into a username and groups. Failure = <b>401</b>. A known user without permission = <b>403</b>.</li>
+      <li>Kubernetes has <b>no user database</b>. Humans come from client certificates (<code>CN</code> = user, <code>O</code> = groups) or, in production, from an identity provider through OIDC or a cloud's IAM.</li>
+      <li>The <b>kubeconfig</b> holds clusters (endpoint + CA), users (a token, a client certificate, or an exec plugin), contexts and the current context. The user's name in the file is not the username the cluster sees.</li>
+      <li><b>ServiceAccounts</b> are identities for Pods. Today's token is projected, refreshed by the kubelet about every hour and bound to the Pod: it dies with the Pod. On a default cluster each copy of that automatic token stays valid for up to a year (<code>--service-account-extend-token-expiration</code>); a token you request yourself ends when you said. Token Secrets are no longer created.</li>
+      <li>kubeadm and kind admins are <code>kubernetes-admin</code> in the group <code>kubeadm:cluster-admins</code>; <code>system:masters</code> bypasses authorization and is kept for emergencies.</li>
+      <li><code>kubectl auth whoami</code> shows who you are to the cluster. Client certificates cannot be revoked: keep them few and short-lived.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/05-01_api_request_authn/</code></strong>
+    You decode the subject of your kind cluster's admin certificate with <code>openssl x509</code> and compare it with <code>kubectl auth whoami</code>. You fill in <code>sa-pod.yml</code> (a ServiceAccount and a Pod that runs as it), read the projected token inside the Pod, decode its claims, and confirm that no token Secret exists.
+    Then you send three <code>curl</code> requests to the API server, without a credential, with a wrong one and with the ServiceAccount's token, and read 403, 401 and 403. <code>check.py</code> reads your identity, the ServiceAccount, the Pod's token volume and the Namespace's Secrets.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 14: "API security and RBAC", "API security big picture" and "Authentication" (pages 214–217), and the chapter summary (pages 226–227)</strong>
+    This lesson covers the request flow, the grant-ward example, the airport analogy, authentication and the kubeconfig sample. Added here, beyond the book: the TLS stop and its errors, the full list of authenticators, anonymous requests and the 401/403 difference, how certificates map to users and groups, ServiceAccounts and bound tokens, OIDC and the authentication configuration file, <code>kubectl auth whoami</code>, and the break-its.
+    Changed or sharpened since the book and labeled in place: "the token is often an X.509 certificate", the admin identity on kubeadm and kind, and ServiceAccount token Secrets.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 14 ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/authentication/">kubernetes.io: Authenticating</a> ("Kubernetes does not have objects which represent normal user accounts"; common name and organization; the methods; <code>system:authenticated</code>, <code>system:anonymous</code>, <code>system:unauthenticated</code>; "401 Unauthorized"; "does not support certificate revocation"; the <code>--oidc-*</code> flags; structured authentication configuration "Stable since Kubernetes v1.34"; credential plugins; <code>kubectl auth whoami</code> "Stable since Kubernetes v1.28") ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/">kubernetes.io: Managing Service Accounts</a> (the bound token volume, "by default, that is 1 hour", <code>expirationSeconds: 3607</code>; <a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-apiserver/">kube-apiserver flags</a>: <code>--service-account-extend-token-expiration</code>, default true, "admission injected tokens would be extended up to 1 year … ignoring value of service-account-max-token-expiration"; the ServiceAccount admission controller, "Before version 1.24, Kubernetes automatically generated Secret-based tokens", the legacy token cleaner "stable… since the 1.30 release", bound object claims) ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/">kubernetes.io: Configure Service Accounts for Pods</a> ("older than 80% of its total time-to-live", <code>automountServiceAccountToken</code>, "the Pod spec takes precedence", <code>kubectl create token</code>) ·
+      <a href="https://kubernetes.io/docs/reference/setup-tools/kubeadm/implementation-details/">kubernetes.io: kubeadm implementation details</a> ("Subject: O = kubeadm:cluster-admins, CN = kubernetes-admin"; <code>super-admin.conf</code> "Subject: O = system:masters, CN = kubernetes-super-admin… a superuser group that bypasses RBAC"; kubelet, scheduler and controller manager identities) ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">kubernetes.io: Authorization</a> (the <code>system:masters</code> group; "HTTP 403 (Forbidden)") ·
+      <a href="https://kubernetes.io/docs/concepts/security/controlling-access/">kubernetes.io: Controlling Access to the Kubernetes API</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../04-state-and-config/04-06-statefulsets-hands-on.html"><small>◀ Back</small>04-06 · StatefulSets hands-on: headless Service, PVC templates, peer discovery</a>
+    <a class="next" href="05-02-rbac.html"><small>Next ▶</small>05-02 · Authorization with RBAC</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="05-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: one write request through the API server's gates, and three refusals (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (code, stage, user, stored) => ({ code, stage, user, stored });
+    const bad = (value) => ({ value, tone: "fail" });
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f deploy.yml          # context: terran-admin")}
+${S("sys", "kubectl reads the kubeconfig:")}
+  server   https://api.example.internal:6443
+  user     grant-ward   ${S("sys", "(a client certificate and its key)")}
+${S("sys", "and builds one HTTP request:")}
+${S("spec", "POST /apis/apps/v1/namespaces/terran/deployments")}
+Content-Type: application/json
+{"kind":"Deployment","metadata":{"name":"hive"}, …}`,
+      `${S("sys", "TLS handshake, before any HTTP:")}
+server → client   certificate  CN=kube-apiserver
+client            signed by the CA in my kubeconfig?  ${S("ok", "yes")}
+client → server   certificate  ${S("spec", "O=terran-devs, CN=grant-ward")}
+${S("sys", "both sides now share session keys:")}
+  everything after this line is encrypted`,
+      `${S("sys", "authenticators, in turn:")}
+  x509 client certificate   signed by --client-ca-file?  ${S("ok", "yes")}, not expired
+                            CN → user    ${S("ok", "grant-ward")}
+                            O  → groups  ${S("ok", "terran-devs")}
+  ${S("sys", "(token authenticators: not asked, the certificate answered)")}
+${S("sys", "added by the API server:")}  group system:authenticated`,
+      `${S("sys", "the question, as the authorizers see it:")}
+  user grant-ward   groups [terran-devs system:authenticated]
+  verb ${S("spec", "create")}   apiGroup ${S("spec", "apps")}   resource ${S("spec", "deployments")}   namespace ${S("spec", "terran")}
+${S("sys", "Node authorizer:")}  no opinion (not a kubelet)
+${S("sys", "RBAC:")}  RoleBinding terran/deployers → Role deployers
+       rule: create, get, list … on apps/deployments   ${S("ok", "allow")}`,
+      `${S("sys", "mutating admission may CHANGE the object:")}
+  built-in plugins          nothing to add to a Deployment here
+  MutatingAdmissionPolicy   add-env-label:
++   metadata.labels.env: ${S("ok", "prod")}
+  mutating webhooks         none registered
+${S("sys", "the object is no longer exactly what was sent")}`,
+      `${S("sys", "is the (changed) object a valid apps/v1 Deployment?")}
+  spec.selector               present, matches the template's labels  ${S("ok", "ok")}
+  spec.template.spec.containers[0].image   present                    ${S("ok", "ok")}
+  spec.replicas               an integer ≥ 0                          ${S("ok", "ok")}
+${S("sys", "a wrong type or a missing required field stops here:")}
+  The Deployment "hive" is invalid: spec.selector: Required value`,
+      `${S("sys", "validating admission may only say yes or no:")}
+  ResourceQuota (built-in)            within the Namespace's quota   ${S("ok", "yes")}
+  ValidatingAdmissionPolicy           replicas ≤ 5                    ${S("ok", "yes")}
+  validating webhooks                 none registered
+${S("sys", "all must say yes; one no rejects the request")}`,
+      `${S("sys", "API server → etcd:")}
+  /registry/deployments/terran/hive    ${S("ok", "written")}
+${S("sys", "API server → kubectl:")}
+${S("ok", "HTTP/1.1 201 Created")}
+{"kind":"Deployment","metadata":{"name":"hive","uid":"…","resourceVersion":"48211"}, …}
+${S("sys", "kubectl prints:")}  deployment.apps/hive created
+${S("sys", "only now do controllers see the object and start Pods")}`,
+      `${S("sys", "$ kubectl apply -f deploy.yml")}
+${S("sys", "authenticators, in turn:")}
+  x509 client certificate   ${S("bad", "notAfter=Nov 30 2026: expired")}
+  ${S("sys", "no other authenticator accepts it")}
+${S("bad", "HTTP/1.1 401 Unauthorized")}
+${S("bad", "error: You must be logged in to the server (Unauthorized)")}
+${S("sys", "API server log:")}  x509: certificate has expired or is not yet valid`,
+      `${S("sys", "see it:")}
+$ kubectl config view --raw --minify -o jsonpath='{.users[0].user.client-certificate-data}' \\
+    | base64 -d | openssl x509 -noout -enddate
+${S("bad", "notAfter=Nov 30 08:00:00 2026 GMT")}
+${S("sys", "renew it:")}
+  kubeadm:  kubeadm certs renew admin.conf     ${S("sys", "(on the control plane node)")}
+  kind:     kind export kubeconfig --name &lt;cluster&gt;
+  cloud / OIDC:  log in again
+$ kubectl auth whoami    →  ${S("ok", "grant-ward")}`,
+      `${S("sys", "$ kubectl apply -f deploy.yml")}
+${S("sys", "authN:")}  ${S("ok", "grant-ward")}, groups [terran-devs system:authenticated]
+${S("sys", "RBAC:")}  bindings that name grant-ward or his groups in terran:  ${S("bad", "none")}
+${S("bad", "HTTP/1.1 403 Forbidden")}
+${S("bad", `Error from server (Forbidden): error when creating "deploy.yml":`)}
+${S("bad", `deployments.apps is forbidden: User "grant-ward" cannot create`)}
+${S("bad", `resource "deployments" in API group "apps" in the namespace "terran"`)}`,
+      `${S("sys", "an admin grants it (lesson 05-02):")}
+$ kubectl -n terran create role deployers \\
+    --verb=create,get,list,watch,update,patch --resource=deployments.apps
+$ kubectl -n terran create rolebinding deployers --role=deployers --user=grant-ward
+${S("sys", "check without running the real command:")}
+$ kubectl auth can-i create deployments -n terran --as grant-ward
+${S("ok", "yes")}`,
+      `${S("sys", "authN ok · RBAC ok · mutating ok · schema ok")}
+${S("sys", "validating webhook check.policy.example.com (failurePolicy: Fail):")}
+  POST https://policy-webhook.policy-system.svc:443/validate?timeout=10s
+  ${S("bad", "dial tcp 10.96.14.7:443: connect: connection refused")}
+${S("bad", "HTTP/1.1 500 Internal Server Error")}
+${S("bad", "Error from server (InternalError): Internal error occurred:")}
+${S("bad", `failed calling webhook "check.policy.example.com": failed to call webhook: …`)}`,
+      `${S("sys", "find it:")}
+$ kubectl get validatingwebhookconfigurations
+$ kubectl -n policy-system get pods,endpointslices     ${S("sys", "# 0 ready endpoints")}
+${S("sys", "bring the webhook back; and limit the blast radius:")}
+  replicas: 2 + a PodDisruptionBudget
+  namespaceSelector: do not match kube-system or the webhook's own Namespace
+  timeoutSeconds: 3        ${S("sys", "(default 10)")}
+  failurePolicy: Ignore    ${S("sys", "only for checks you can live without")}
+${S("sys", "or use a ValidatingAdmissionPolicy: it runs inside the API server")}`,
+    ];
+    const hide = { hidden: true };
+    K8sLab.scene($("request-scene"), {
+      id: "request", label: "kubectl outside the cluster; inside the control plane node the API server with its six stages (TLS, authentication, authorization, mutating admission, schema validation, validating admission) and etcd; on a worker node a policy webhook Pod",
+      size: { w: 624, h: 640 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "worker"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "etcd"], narrow: { label: "Control plane" } },
+        { id: "api", label: "API server (kube-apiserver): one process, six stages", kind: "plumbing", members: ["tls", "authn", "authz", "mut", "schema", "val"], narrow: { label: "kube-apiserver" } },
+        { id: "worker", label: "Worker node", members: ["hook"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 90, y: 42, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "user grant-ward", labelAt: "right" },
+        { id: "tls", x: 90, y: 250, kind: "plumbing", icon: "shield", label: "TLS", sub: "encrypted, verified" },
+        { id: "authn", x: 220, y: 250, kind: "plumbing", icon: "user", label: "Authentication", sub: "who are you?" },
+        { id: "authz", x: 350, y: 250, kind: "plumbing", icon: "table", label: "Authorization", sub: "RBAC: may you?" },
+        { id: "mut", x: 90, y: 400, kind: "controller", icon: "knobs", label: "Mutating", sub: "admission: may change" },
+        { id: "schema", x: 220, y: 400, kind: "plumbing", icon: "doc", label: "Schema", sub: "a valid object?" },
+        { id: "val", x: 350, y: 400, kind: "plumbing", icon: "search", label: "Validating", sub: "admission: yes or no" },
+        { id: "etcd", x: 350, y: 560, kind: "plumbing", icon: "etcd", shape: "cylinder", label: "etcd", sub: "the cluster store", labelAt: "left" },
+        { id: "hook", x: 540, y: 400, kind: "workload", icon: "pod", label: "Policy webhook", sub: "a Pod you run" },
+      ],
+      wires: [
+        { id: "k-tls", from: "kubectl", to: "tls", both: true, labelAt: 0.16, labelOffset: [44, 0] },
+        { id: "tls-authn", from: "tls", to: "authn" },
+        { id: "authn-authz", from: "authn", to: "authz" },
+        { id: "authz-mut", from: "authz", to: "mut", via: [[350, 326], [90, 326]], labelAt: 0.5, labelOffset: [0, -11] },
+        { id: "mut-schema", from: "mut", to: "schema" },
+        { id: "schema-val", from: "schema", to: "val" },
+        { id: "val-etcd", from: "val", to: "etcd", labelOffset: [40, 0] },
+        { id: "val-hook", from: "val", to: "hook", both: true, labelOffset: [0, -12] },
+      ],
+      packets: {
+        req: { kind: "spec", label: "the request: the object you ask for" },
+        ok: { kind: "actual", label: "accepted: stored, and the answer" },
+        no: { kind: "fail", label: "a refusal" },
+        ask: { kind: "plumbing", label: "a question to another component" },
+      },
+      metrics: [
+        { id: "code", label: "HTTP answer" },
+        { id: "stage", label: "Reached" },
+        { id: "user", label: "Known as" },
+        { id: "stored", label: "In etcd", kind: "actual" },
+      ],
+      detailTitle: "On the wire", detailClass: "wire",
+      state: { nodes: { hook: hide } },
+      steps: [
+        { name: "Send", title: "kubectl builds the request",
+          body: ["<code>grant-ward</code> runs <code>kubectl apply</code>. kubectl reads the kubeconfig: which cluster, which credentials.", "It turns the YAML into JSON and one HTTP request: <code>POST</code> to the path of Deployments in the Namespace <code>terran</code>.", "The book: \"The kubectl command-line tool generates a request to the API server with the user's credentials embedded.\""],
+          changes: [["+", "one <code>POST</code> request, on its way"]],
+          metrics: nums("–", "kubectl", "–", "no"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "tls"], cycle: 6, flows: [{ wire: "k-tls", packet: "req", once: true, period: 1.6 }] } },
+        { name: "TLS", title: "An encrypted, verified connection",
+          body: ["Before any HTTP, a TLS handshake. kubectl checks the API server's certificate against the CA in the kubeconfig: this is the real cluster.", "The client's certificate travels in the same handshake. From here on nobody on the network can read or change anything.", "The book: \"The connection between kubectl and the API server is secured by TLS.\""],
+          changes: [["+", "a TLS session; the server is verified"]],
+          metrics: nums("–", "TLS", "–", "no"), detail: DETAIL[1],
+          state: { focus: ["kubectl", "tls"], nodes: { tls: { badge: "server verified", badgeTone: "actual" } }, wires: { "k-tls": { label: "handshake", narrow: { label: "" } } },
+            flows: [{ wire: "k-tls", packet: "ask", count: 1, period: 2.2 }, { wire: "-k-tls", packet: "ask", count: 1, period: 2.2, phase: 0.5 }] } },
+        { name: "AuthN", title: "Authentication: who is this?",
+          body: ["The authenticators look at the request one after the other. The certificate one accepts: signed by the cluster's CA, not expired.", "It reads <code>CN</code> as the username and <code>O</code> as the group. The request now belongs to <code>grant-ward</code>.", "The book: \"the authentication module determines whether the request originates from grant-ward or an imposter.\""],
+          changes: [["+", "identity: user <code>grant-ward</code>, group <code>terran-devs</code>"]],
+          metrics: nums("–", "authN", "grant-ward", "no"), detail: DETAIL[2],
+          state: { focus: ["tls", "authn"], nodes: { authn: { badge: "grant-ward", badgeTone: "actual" } },
+            cycle: 6, flows: [{ wire: "tls-authn", packet: "req", once: true, period: 1.2 }] } },
+        { name: "AuthZ", title: "Authorization: may he do this?",
+          body: ["The API server asks its authorizers: may <code>grant-ward</code> <b>create</b> <b>deployments</b> in the group <b>apps</b> in the Namespace <b>terran</b>?", "RBAC finds a RoleBinding that names him and a Role with a matching rule: allowed.", "No matching rule would mean no. RBAC has only allow rules; everything else is denied (lesson 05-02)."],
+          changes: [["~", "allowed by RBAC"]],
+          metrics: nums("–", "authZ", "grant-ward", "no"), detail: DETAIL[3],
+          state: { focus: ["authn", "authz"], nodes: { authn: { badge: "grant-ward", badgeTone: "actual" }, authz: { badge: "allowed", badgeTone: "actual" } },
+            cycle: 6, flows: [{ wire: "authn-authz", packet: "req", once: true, period: 1.2 }] } },
+        { name: "Mutate", title: "Mutating admission: the object may be changed",
+          body: ["Only requests that <b>change</b> something come this far. Mutating admission controllers run first and may modify the object: fill in defaults, add a label, inject a sidecar.", "Here a policy adds the label <code>env=prod</code>, the book's example.", "So what is stored can differ from what you sent."],
+          changes: [["+", "label <code>env=prod</code>, added by a policy"]],
+          metrics: nums("–", "mutating", "grant-ward", "no"), detail: DETAIL[4],
+          state: { focus: ["authz", "mut"], nodes: { mut: { badge: "+ env=prod", badgeTone: "controller" } }, wires: { "authz-mut": { label: "writes only", labelOffset: [0, 12], narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "authz-mut", packet: "req", once: true, period: 1.6 }] } },
+        { name: "Schema", title: "Schema validation: is it a valid Deployment?",
+          body: ["The changed object is checked against the resource's schema: required fields, types, allowed values.", "This runs <b>after</b> mutation, so a mutation cannot smuggle in an invalid object.", "A failure here is the familiar <code>The Deployment \"hive\" is invalid: …</code>."],
+          changes: [["~", "the object is valid <code>apps/v1</code>"]],
+          metrics: nums("–", "schema", "grant-ward", "no"), detail: DETAIL[5],
+          state: { focus: ["mut", "schema"], nodes: { schema: { badge: "valid", badgeTone: "actual" } },
+            cycle: 6, flows: [{ wire: "mut-schema", packet: "req", once: true, period: 1.2 }] } },
+        { name: "Validate", title: "Validating admission: policy says yes or no",
+          body: ["Validating admission controllers see the final object. They cannot change it; each one approves or rejects.", "All must approve. The book: \"If any admission controller rejects a request, the request is immediately rejected.\"", "Quotas, Pod Security, your own policies and webhooks live here (lesson 05-03)."],
+          changes: [["~", "every validating controller approved"]],
+          metrics: nums("–", "validating", "grant-ward", "no"), detail: DETAIL[6],
+          state: { focus: ["schema", "val"], nodes: { val: { badge: "all approve", badgeTone: "actual" } },
+            cycle: 6, flows: [{ wire: "schema-val", packet: "req", once: true, period: 1.2 }] } },
+        { name: "Stored", title: "Written to etcd: 201 Created",
+          body: ["Only now is the Deployment written to etcd, and the API server answers <code>201 Created</code> with the stored object.", "The book: \"The request is executed only after passing authentication, authorization, and admission control checks.\"", "Controllers that watch Deployments now see <code>hive</code> and get to work. That is a new chain of API requests, through the same gates."],
+          changes: [["+", "Deployment <code>terran/hive</code> in etcd"]],
+          metrics: nums("201", "etcd", "grant-ward", "yes"), detail: DETAIL[7],
+          state: { focus: ["val", "etcd", "kubectl", "tls"], nodes: { etcd: { badge: "terran/hive", badgeTone: "actual" } }, wires: { "val-etcd": { label: "write", narrow: { label: "" } }, "k-tls": { label: "201 Created", narrow: { label: "" } } },
+            cycle: 7, flows: [{ wire: "val-etcd", packet: "ok", once: true, period: 1.2 }, { wire: "-k-tls", packet: "ok", once: true, delay: 1.4, period: 1.6 }] } },
+        { name: "401", tag: "problem", title: "Break it: an expired certificate",
+          body: ["A year later the same command fails. The client certificate in the kubeconfig has expired (an unknown CA gives the same result).", "The certificate authenticator rejects it, no other one accepts it: <code>401 Unauthorized</code>.", "The request never reaches authorization. Nothing about permissions was even looked at."],
+          changes: [["!", "<code>error: You must be logged in to the server (Unauthorized)</code>"]],
+          metrics: nums(bad("401"), bad("authN"), "–", "no"), detail: DETAIL[8],
+          state: { focus: ["kubectl", "tls", "authn"], nodes: { authn: { tone: "fail", badge: "certificate expired", badgeTone: "fail" } }, wires: { "k-tls": { tone: "fail", label: "401", narrow: { label: "" } } },
+            flows: [{ path: ["k-tls", "tls-authn"], packet: "req", count: 1, period: 2.6 }, { wire: "-k-tls", packet: "no", count: 1, period: 2.6, phase: 0.6 }] } },
+        { name: "Renew", tag: "fix", title: "Fix: a valid credential",
+          body: ["Look at the certificate's end date with <code>openssl x509 -noout -enddate</code>.", "Then renew: <code>kubeadm certs renew admin.conf</code> on a kubeadm cluster, <code>kind export kubeconfig</code> on kind, a new login on a cloud or OIDC cluster.", "<code>kubectl auth whoami</code> answers again."],
+          changes: [["~", "a certificate that is valid today"], ["~", "authentication passes"]],
+          metrics: nums("201", "etcd", "grant-ward", "yes"), detail: DETAIL[9],
+          state: { focus: ["kubectl", "tls", "authn"], nodes: { authn: { badge: "grant-ward", badgeTone: "actual" } },
+            flows: [{ path: ["k-tls", "tls-authn"], packet: "req", count: 1, period: 2.6 }] } },
+        { name: "403", tag: "problem", title: "Break it: authenticated, not authorized",
+          body: ["Someone deleted the RoleBinding. The certificate is fine: authentication passes, the API server knows this is <code>grant-ward</code>.", "RBAC finds no rule that allows him to create Deployments in <code>terran</code>: <code>403 Forbidden</code>.", "The message names the user, the verb, the resource, the API group and the Namespace: exactly what the missing rule must contain."],
+          changes: [["!", "<code>deployments.apps is forbidden: User \"grant-ward\" cannot create …</code>"]],
+          metrics: nums(bad("403"), bad("authZ"), "grant-ward", "no"), detail: DETAIL[10],
+          state: { focus: ["kubectl", "tls", "authn", "authz"], nodes: { authn: { badge: "grant-ward", badgeTone: "actual" }, authz: { tone: "fail", badge: "no rule allows it", badgeTone: "fail" } }, wires: { "k-tls": { tone: "fail", label: "403", narrow: { label: "" } } },
+            flows: [{ path: ["k-tls", "tls-authn", "authn-authz"], packet: "req", count: 1, period: 3 }, { wire: "-k-tls", packet: "no", count: 1, period: 3, phase: 0.6 }] } },
+        { name: "Grant", tag: "fix", title: "Fix: a Role and a RoleBinding",
+          body: ["An administrator creates a Role with the rule and a RoleBinding that gives it to <code>grant-ward</code>.", "<code>kubectl auth can-i create deployments -n terran --as grant-ward</code> answers <code>yes</code> before he tries again.", "Grant what the 403 named, not more."],
+          changes: [["+", "Role and RoleBinding <code>deployers</code> in <code>terran</code>"], ["~", "authorization passes"]],
+          metrics: nums("201", "etcd", "grant-ward", "yes"), detail: DETAIL[11],
+          state: { focus: ["kubectl", "tls", "authn", "authz"], nodes: { authn: { badge: "grant-ward", badgeTone: "actual" }, authz: { badge: "allowed", badgeTone: "actual" } },
+            flows: [{ path: ["k-tls", "tls-authn", "authn-authz"], packet: "req", count: 1, period: 3 }] } },
+        { name: "Webhook", tag: "problem", title: "Break it: a policy webhook is down",
+          body: ["The cluster has a validating webhook: for each write, the API server asks a Pod that you run whether the object is acceptable.", "That Pod is gone, and the webhook says <code>failurePolicy: Fail</code> (the default): no answer means no.", "Every matching write in the cluster now fails, for every user, with a 500. Nothing is wrong with the request."],
+          changes: [["!", "<code>failed calling webhook \"check.policy.example.com\"</code>"], ["!", "all matching creates and updates are blocked"]],
+          metrics: nums(bad("500"), bad("validating"), "grant-ward", "no"), detail: DETAIL[12],
+          state: { focus: ["val", "hook", "kubectl"], nodes: { hook: { hidden: false, tone: "fail", badge: "0 Pods ready", badgeTone: "fail" }, val: { tone: "fail", badge: "no answer = no", badgeTone: "fail" } },
+            groups: { worker: { tone: "fail" } },
+            wires: { "val-hook": { tone: "fail", cut: true, label: "refused", narrow: { label: "" } }, "k-tls": { tone: "fail", label: "500", narrow: { label: "" } } },
+            flows: [{ wire: "val-hook", packet: "ask", count: 2, period: 2.4 }, { wire: "-k-tls", packet: "no", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Restore", tag: "fix", title: "Fix: bring it back, and limit what it can block",
+          body: ["Find the webhook configuration and its Service: no ready endpoints. Start the webhook again.", "Then make it safe: more than one replica, a short timeout, a <code>namespaceSelector</code> that leaves out <code>kube-system</code> and its own Namespace, <code>failurePolicy: Ignore</code> where a missed check is acceptable.", "Or replace it with a <b>ValidatingAdmissionPolicy</b>, which runs inside the API server and cannot be \"down\" (lesson 05-03)."],
+          changes: [["~", "webhook: 2 Pods ready"], ["~", "writes pass again"]],
+          metrics: nums("201", "etcd", "grant-ward", "yes"), detail: DETAIL[13],
+          state: { focus: ["val", "hook", "etcd"], nodes: { hook: { hidden: false, badge: "2 Pods ready", badgeTone: "actual" }, val: { badge: "all approve", badgeTone: "actual" }, etcd: { badge: "terran/hive", badgeTone: "actual" } },
+            wires: { "val-hook": { label: "allowed: true", narrow: { label: "" } } },
+            cycle: 7, flows: [{ wire: "val-hook", packet: "ask", once: true, period: 1.2 }, { wire: "-val-hook", packet: "ok", once: true, delay: 1.3, period: 1.2 }, { wire: "val-etcd", packet: "ok", once: true, delay: 2.6, period: 1.2 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "05-01");
+
+  /* ── 4. which authenticator answers: a "👁 See it" explainer (figure kind "chain") ──
+     The first authenticator that accepts sets the identity. Nothing presented = anonymous. Something presented and wrong = 401. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const presentedBad = (d) => d.cert === "expired" || d.cert === "unknown" || d.token === "junk";
+    K8sLab.explain($("authn-rule"), {
+      says: `The API server tries its authenticators in turn. The <b>first one that accepts</b> the credential names the user. If nothing was presented, the request is <b>anonymous</b>. If something was presented and nobody accepts it: <b>401</b>.`,
+      readAloud: ["the identity is set by the first authenticator that accepts:", { say: "the client certificate,", key: "cert" }, "then", { say: "a ServiceAccount token,", key: "sa" }, "then", { say: "an OIDC token;", key: "oidc" }, { say: "anonymous only if nothing was presented;", key: "anon" }, "a wrong credential gives", { say: "401", key: "e401" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("plumbing", "client certificate"), name: "X.509, in the TLS handshake", key: "cert", means: "Signed by the cluster's client CA and not expired: CN becomes the user, O the groups.", example: "O=terran-devs, CN=grant-ward" },
+        { symbol: P("workload", "ServiceAccount token"), name: "a JWT signed by the cluster", key: "sa", means: "Header <code>Authorization: Bearer …</code>. Valid signature, not expired, its Pod still exists.", example: "system:serviceaccount:terran:hive-sa" },
+        { symbol: P("plumbing", "OIDC token"), name: "a JWT signed by your identity provider", key: "oidc", means: "Issuer and audience as configured; username and groups from its claims.", example: "oidc:grant@example.com" },
+        { symbol: P("plumbing", "anonymous"), name: "no credential at all", key: "anon", means: "User <code>system:anonymous</code>, group <code>system:unauthenticated</code>. Authentication passes; authorization will almost always say 403.", example: "curl without a header" },
+        { symbol: P("fail", "401"), name: "Unauthorized", key: "e401", means: "A credential was presented and no authenticator accepts it. The request ends here.", example: "an expired certificate" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> 401 = "I do not believe who you say you are". 403 = "I believe you, and the answer is no".`,
+      parts: [
+        { key: "cert", fig: "cert", means: "Machines, kubeadm and kind admins.", depends: "the certificate's signature and dates" },
+        { key: "sa", fig: "sa", means: "Pods.", depends: "the token's signature, expiry and bound Pod" },
+        { key: "oidc", fig: "oidc", means: "People, in production.", depends: "the provider's signature, issuer, audience, expiry" },
+        { key: "anon", fig: "anon", means: "The fallback when nothing was sent.", depends: "<code>--anonymous-auth</code> (default true)" },
+        { key: "e401", fig: "who", means: "The refusal.", depends: "a presented credential that nobody accepts" },
+      ],
+      figureTitle: "Who answers?",
+      figure: { kind: "chain", label: "The authenticators asked in order for one request: client certificate, ServiceAccount token, OIDC token, anonymous; and the identity that results",
+        data: () => ({ cert: "valid", token: "", anon: "on" }),
+        command: (d) => (d.token ? `curl -H "Authorization: Bearer <${d.token === "junk" ? "not a real token" : d.token === "sa" ? "ServiceAccount token" : "ID token"}>" https://<api-server>/api/v1/…` : d.cert ? "kubectl get pods    # client certificate from the kubeconfig" : "curl https://<api-server>/api/v1/…    # no credential"),
+        rows: [
+          { key: "cert", label: "X.509 client certificate", kind: "plumbing", value: (d) => (d.cert === "valid" ? "grant-ward" : ""),
+            show: (d) => (d.cert === "valid" ? "CN=grant-ward, O=terran-devs: accepted" : d.cert === "expired" ? "presented, but expired: not accepted" : d.cert === "unknown" ? "presented, signed by an unknown CA: not accepted" : "none presented") },
+          { key: "sa", label: "ServiceAccount token", kind: "workload", value: (d) => (d.token === "sa" ? "system:serviceaccount:terran:hive-sa" : ""),
+            show: (d) => (d.token === "sa" ? "valid signature, not expired, Pod exists: accepted" : d.token ? "not a ServiceAccount token of this cluster" : "no bearer token") },
+          { key: "oidc", label: "OIDC token", kind: "plumbing", value: (d) => (d.token === "oidc" ? "oidc:grant@example.com" : ""),
+            show: (d) => (d.token === "oidc" ? "issuer, audience and signature fit: accepted" : d.token ? "not a token of the configured issuer" : "no bearer token") },
+          { key: "anon", label: "anonymous", kind: "plumbing", value: (d) => (!presentedBad(d) && d.anon === "on" ? "system:anonymous" : ""),
+            show: (d) => (presentedBad(d) ? "not used: a credential was presented" : d.anon === "on" ? "nothing was presented: anonymous" : "switched off (--anonymous-auth=false)") },
+        ],
+        result: { key: "who", label: "The request runs as", kind: "actual", none: "nobody",
+          why: (d, row) => (row.key === "anon" ? "no credential: authentication passes, authorization decides (usually 403)" : "the first authenticator that accepted") },
+        check: (d) => {
+          if (d.cert === "valid" || d.token === "sa" || d.token === "oidc") return null;
+          if (presentedBad(d)) return { rows: [d.token === "junk" ? "oidc" : "cert"], text: "nobody: 401 Unauthorized", why: "a credential was presented and no authenticator accepts it" };
+          if (d.anon !== "on") return { rows: ["anon"], text: "nobody: 401 Unauthorized", why: "nothing presented, and anonymous requests are switched off" };
+          return null;
+        },
+        note: "Asked top to bottom. The rows after the winner are not looked at. A red result = 401." },
+      steps: [
+        { stage: "cert", title: "The certificate", html: `Client certificate: <b>{cert}</b>.` },
+        { stage: "sa", title: "A ServiceAccount token?", html: `{sa}.` },
+        { stage: "oidc", title: "An OIDC token?", html: `{oidc}.` },
+        { stage: "anon", title: "Result", html: `The request runs as <b>{who}</b> ({who.why}).` },
+      ],
+      whatIf: [
+        { label: "the certificate has expired", set: { cert: "expired" }, step: 3, html: `Presented and not accepted, and nothing else to accept: <b>{who}</b> (before: {who.before}). Scene step 9.` },
+        { label: "no credential at all (plain curl)", set: { cert: "" }, step: 3, html: `Nothing presented, so the request runs as <b>{who}</b>. Authentication passed. The 403 that follows comes from authorization.` },
+        { label: "a Pod's ServiceAccount token", set: { cert: "", token: "sa" }, step: 3, html: `The token authenticator answers: <b>{who}</b>. What it may do is whatever RBAC granted that ServiceAccount.` },
+        { label: "an OIDC ID token", set: { cert: "", token: "oidc" }, step: 3, html: `Signed by the identity provider the API server was told to trust: <b>{who}</b>. The prefix <code>oidc:</code> keeps outside names apart from <code>system:</code> names.` },
+        { label: "a made-up bearer token", set: { cert: "", token: "junk" }, step: 3, html: `Presented, and no authenticator accepts it: <b>{who}</b>. Not anonymous: a bad credential is never downgraded to "no credential".` },
+        { label: "nothing presented, anonymous switched off", set: { cert: "", anon: "off" }, step: 3, html: `With <code>--anonymous-auth=false</code> even an empty request gets <b>{who}</b>.` },
+      ],
+      whatIfReset: "Back to grant-ward's certificate",
+      whatIfHint: "Pick a credential. Watch which row answers, and whether the result is a name or a 401.",
+      why: [
+        `<b>Why a chain?</b> One cluster has many kinds of clients: kubelets with certificates, Pods with ServiceAccount tokens, people with OIDC tokens. Each module only has to understand its own credential.`,
+        `<b>Why is a wrong credential not treated as anonymous?</b> A client that tried to prove an identity and failed should hear about it (401), not silently run with fewer rights.`,
+        `<b>Why allow anonymous at all?</b> For the few endpoints everyone may read, such as health and version information. RBAC gives <code>system:unauthenticated</code> nothing else.`,
+      ],
+      again: [
+        { href: "#request-3", label: "Scene, step 3", note: "the certificate authenticator accepts grant-ward." },
+        { href: "#request-9", label: "Scene, step 9", note: "the expired certificate." },
+        { href: "#break-it", label: "Break-it A", note: "403, 401 and 403 with three <code>curl</code> requests." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

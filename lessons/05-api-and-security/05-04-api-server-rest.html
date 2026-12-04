@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05-04 · The API server: REST, JSON and kubectl proxy</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A request body (the object you want) is desired state: orange. What the API server answers and stores is actual state: green.
+       kubectl, curl, the proxy, the API server and etcd are plumbing: gray. The namespace controller is a controller: purple. Red only where a request is refused. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 190px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    /* the URL builder: the path as colored segments */
+    .url { display: flex; flex-wrap: wrap; gap: 3px; margin: 6px 0 10px; font: 13px var(--mono); }
+    .url span { border: 1.5px solid var(--c, var(--line)); border-radius: 6px; padding: 2px 6px; background: color-mix(in srgb, var(--c, transparent) 12%, var(--bg-raised)); overflow-wrap: anywhere; }
+    .url span.gone { border-style: dashed; color: var(--text-dim); text-decoration: line-through; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="05-01-api-request-authn.html">05-01 Request + authN</a>
+  <a href="05-02-rbac.html">05-02 RBAC</a>
+  <a href="05-03-admission-control.html">05-03 Admission</a>
+  <a href="05-04-api-server-rest.html">05-04 REST API</a>
+  <a href="05-05-api-groups-crds.html">05-05 Groups + CRDs</a>
+  <a href="05-06-stride-spoofing-tampering.html">05-06 STRIDE 1</a>
+  <a href="05-07-stride-disclosure-dos.html">05-07 STRIDE 2</a>
+  <a href="05-08-pod-security.html">05-08 Pod security</a>
+  <a href="05-09-supply-chain.html">05-09 Supply chain</a>
+  <a href="05-10-isolation-iam-audit.html">05-10 IAM + audit</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 05 · Lesson 04 · ~70 min</span>
+  <h1>The API server: REST, JSON and kubectl proxy</h1>
+  <p class="lede">Every <code>kubectl</code> command you have typed in this course became an HTTP request: a method, a path, and usually some JSON. This lesson takes kubectl away and talks to the API server directly with <code>curl</code>.
+    Once you can read and build those requests yourself, the jargon (RESTful, CRUD, serialization, watch, resourceVersion) turns into things you have seen on the wire.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the object in a request body</span>
+    <span class="chip c-actual">actual state: what the API server stores and answers</span>
+    <span class="chip c-controller">controllers: they watch the API and act</span>
+    <span class="chip c-plumbing">plumbing: kubectl, curl, the proxy, the API server, etcd</span>
+    <span class="chip c-fail">failure: a request that is refused</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 15, "The Kubernetes API": "Kubernetes API big picture" and "The API server". The second half of the chapter (API groups, versions, CRDs) is <a href="05-05-api-groups-crds.html">lesson 05-05</a>. The security gates every request passes were lessons <a href="05-01-api-request-authn.html">05-01</a> to <a href="05-03-admission-control.html">05-03</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="rest-flow">1. See it: the same request, with and without kubectl</h2>
+  <p>The book's hands-on: list the Pods of the Namespace <code>shield</code>, start <code>kubectl proxy</code>, repeat the request with <code>curl</code>, then create and delete the Namespace by hand.</p>
+  <div class="card">
+    <div id="rest-scene"></div>
+    <p class="muted small">Commands, paths and the <code>ns.json</code> file are the book's. <b>Added here:</b> the watch (step 6), what happens after the DELETE (step 9), and the two break-its.
+      The namespace controller runs inside <code>kube-controller-manager</code>.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>API-centric</h4><p>The book: "All resources are defined in the API, and all communication goes through the API server." kubectl, your code, kubelets, controllers: all of them send the same kind of request to the same place.</p></div>
+    <div class="card"><h4>A request = a verb + a path</h4><p>"REST requests comprise a verb and a path to a resource." <code>kubectl get pods --namespace shield</code> is <code>GET /api/v1/namespaces/shield/pods</code>.</p></div>
+    <div class="card"><h4>JSON in, JSON out</h4><p>Objects travel as JSON text over HTTP, in both directions, and are stored (serialized) in etcd. YAML is only what you type: kubectl converts it.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>A cluster has thousands of moving parts written by different people: kubelets, schedulers, controllers, operators, CI tools, dashboards. If each pair of them spoke its own protocol, nothing could be added without changing everything else.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>One uniform interface for everything: plain HTTPS, standard methods, JSON, a predictable URL for every object. Anything that can make an HTTP request can drive Kubernetes, in any language, and every request passes the same security gates.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Debugging with <code>kubectl -v=8</code>. Writing RBAC rules (they are rules about these URLs). Client libraries, Terraform, Argo CD, <code>curl</code> in a CI script, a Pod that reads a ConfigMap through the API. And every error with an HTTP code in it.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="big-picture">3. The big picture, and the words</h2>
+  <p>The book: "To master Kubernetes, you need to understand the API and how it works." It uses a lot of jargon on purpose, "so you get comfortable with it". So does this lesson; each term is tied to something you can run.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Term</th><th>Meaning</th><th>See it</th></tr>
+      <tr><td><b>API</b></td><td>the catalog of everything Kubernetes can manage: "where all Kubernetes resources are defined". RESTful, served by the API server</td><td><code>kubectl api-resources</code></td></tr>
+      <tr><td><b>Resource</b></td><td>a type defined in the API, with its own URL: <code>pods</code>, <code>deployments</code>. "If an object doesn't exist in the API, you can't deploy it."</td><td>the <code>NAME</code> column there</td></tr>
+      <tr><td><b>Object</b></td><td>one instance of a resource on your cluster: the Pod <code>hello-pod</code>. The book uses "resource" and "object" interchangeably; the definition is the resource, the running instance the object</td><td><code>kubectl get pods</code></td></tr>
+      <tr><td><b>API server</b></td><td>the program that exposes the API over HTTPS and is the only component that talks to etcd</td><td><code>kubectl cluster-info</code></td></tr>
+      <tr><td><b>REST</b></td><td>"REpresentational State Transfer… the de facto standard for communicating with web-based APIs". Systems that use it are RESTful</td><td>section 5</td></tr>
+      <tr><td><b>CRUD</b></td><td>"Create, Read, Update, Delete": the four basic operations, done with standard HTTP methods</td><td>section 5</td></tr>
+      <tr><td><b>Verb</b></td><td>an action: the book uses it for CRUD operations and for HTTP methods alike. "Any time we say verb, we're referring to an action."</td><td>RBAC rules, lesson <a href="05-02-rbac.html">05-02</a></td></tr>
+      <tr><td><b>Serialization</b></td><td>"converting an object into a string, or stream of bytes, so it can be sent over a network and persisted to a data store". The reverse is deserialization</td><td>section 4</td></tr>
+    </table>
+  </div>
+  <p>The flow, the book's Figure 15.1 in words: requests come from kubectl, from code, from API tools. "No matter how you generate requests, they always go to the API server where they're authenticated and authorized." If they pass, they are executed; "if it's a create request, the object is deployed to the cluster and persisted to the cluster store in its serialized state".</p>
+  <h3 id="analogy">The book's analogy: an online store</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Amazon</th><th>Kubernetes</th><th>What it says</th></tr>
+      <tr><td>Stuff</td><td>Resources / objects</td><td>You can only buy what is listed; you can only deploy what is defined in the API.</td></tr>
+      <tr><td>Warehouse</td><td>API</td><td>Where all of it is kept and defined.</td></tr>
+      <tr><td>Browser</td><td>kubectl</td><td>One of many clients; apps and scripts work too.</td></tr>
+      <tr><td>Amazon website</td><td>API server</td><td>The one front end everything goes through.</td></tr>
+      <tr><td>Third-party sellers</td><td>Custom resources (CRDs)</td><td>Others add their own stuff; you use the same browser and website (lesson <a href="05-05-api-groups-crds.html">05-05</a>).</td></tr>
+      <tr><td>Choosing type, length, color of a USB cable</td><td>Setting an object's properties</td><td>A Pod has metadata (name, labels, Namespace, annotations…), a restart policy, a service account name, a runtime class, containers, volumes, and more.</td></tr>
+      <tr><td>Tracking the delivery</td><td>Watching the object</td><td>"The API server lets you watch it being created."</td></tr>
+      <tr><td>Ordering more, sending back</td><td>Creating more, deleting</td><td>All through the same front end.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's Figure 15.2 and its table (first four rows), with its text for the rest. The life of a Pod in these terms: "you send a Pod YAML file to the API server. Assuming the YAML is valid, and you're authorized to create Pods, it gets deployed to the cluster. After that, you can query the API server to get its current status. When it's time to delete it, you send the delete request to the API server." The book: "this is just an analogy, and not everything matches perfectly."</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="serialization">4. Serialization: objects as JSON</h2>
+  <div class="grid">
+    <div class="card"><h4>On the wire</h4><p>"Kubernetes serializes objects, such as Pods and Services, as JSON strings and sends them over the network via HTTP." Both directions: clients serialize what they post; the API server serializes its responses.</p></div>
+    <div class="card"><h4>In the store</h4><p>"Kubernetes also serializes them for storage in the cluster store." What lies in etcd under <code>/registry/…</code> is the serialized object (lesson <a href="../04-state-and-config/04-04-secrets.html">04-04</a> read one).</p></div>
+    <div class="card"><h4>Not only JSON</h4><p>"Kubernetes also supports Protobuf… faster, more efficient, and scales better than JSON. But it's not as user-friendly when it comes to introspection and troubleshooting." JSON for external clients, Protobuf for internal traffic, and for built-in types in etcd.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>HTTP header</th><th>Who sends it</th><th>Meaning</th><th>Typical values</th></tr>
+      <tr><td><code>Content-Type</code></td><td>whoever sends a body: the client on POST / PUT / PATCH, the server on every response</td><td>"the body I am sending is in this format"</td><td><code>application/json</code> · <code>application/yaml</code> · <code>application/vnd.kubernetes.protobuf</code> · the patch types of section 9</td></tr>
+      <tr><td><code>Accept</code></td><td>the client</td><td>"answer me in one of these formats"</td><td><code>application/json</code> (the default when you ask for nothing special) · <code>*/*</code> = anything · <code>application/json;as=Table;g=meta.k8s.io;v=v1</code> = the columns that <code>kubectl get</code> prints</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book: "When clients send requests to the API server, they use the Content-Type header to list the serialization schemas they support… Kubernetes will honor this with a serialized response in JSON."
+    In HTTP, and in the Kubernetes documentation, the header that says what you want <b>back</b> is <code>Accept</code>; <code>Content-Type</code> describes the body you <b>send</b>. The book's own <code>curl -v</code> output shows it: the request has <code>Accept: */*</code> and the response has <code>Content-Type: application/json</code>.
+    A format the server cannot produce gives <code>406 Not Acceptable</code>; a body in a format it cannot read gives <code>415 Unsupported Media Type</code>.
+    <br><b>Today:</b> a third binary format, CBOR, is in alpha (since Kubernetes 1.32, off by default). Custom resources are always stored as JSON.</div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="api-server">5. The API server: a RESTful HTTPS front end</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>API server <code>kube-apiserver</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>"The API server exposes the API over a RESTful HTTPS interface." The book's picture: "a bit like Grand Central station for Kubernetes: everything talks to everything else via REST API calls to the API server."</dd>
+        <dt>Why built</dt><dd>One place for security, validation and storage. No component reads or writes etcd itself; no component talks to another one directly.</dd>
+        <dt>Where</dt><dd>On the control plane. "Some clusters run [it] as a set of Pods in the kube-system Namespace": on kubeadm and kind a static Pod per control plane node. On hosted Kubernetes it is hidden from you.</dd>
+        <dt>How</dt><dd>It terminates TLS, authenticates and authorizes every request, "internal and external sources all have to pass through the same", runs admission, validates, then reads or writes etcd and answers in JSON.</dd>
+        <dt>Not for</dt><dd>Doing the work. It stores "a Deployment with 3 replicas"; controllers and kubelets, watching it, make that true (lesson <a href="../01-big-picture/01-03-declarative-model.html">01-03</a>).</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Who talks to it</h4>
+      <ul>
+        <li>"All kubectl commands go to the API server (creating, retrieving, updating, and deleting objects)."</li>
+        <li>"All kubelets watch the API server for new tasks and report the status to the API server."</li>
+        <li>"All control plane services communicate with each other via the API server."</li>
+      </ul>
+      <h4>Your job, if you run it yourself</h4>
+      <p>"You need to ensure the control plane is highly available and has enough performance to ensure the API server can respond to requests quickly." A slow or missing API server means no changes, no scheduling, no healing; running Pods keep running.</p>
+    </div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl cluster-info
+<span class="out">Kubernetes control plane is running at https://127.0.0.1:41873
+CoreDNS is running at https://127.0.0.1:41873/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy</span></pre>
+  <p class="muted small">"It's common for the API server to be exposed on port 443 or 6443, but you can configure it to operate on whatever port you require." The book's Docker Desktop output shows <code>https://kubernetes.docker.internal:6443</code>. Here: a kind cluster, whose API server listens on 6443 inside the node container; kind publishes it on a random port of <code>127.0.0.1</code> (example output).
+    The second line is itself an API path: the API server can proxy to a Service.</p>
+
+  <h3 id="rest">REST and CRUD</h3>
+  <p>"The API is RESTful. This is jargon for a modern web API that accepts CRUD-style requests via standard HTTP methods."</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>K8s CRUD verb</th><th>HTTP method</th><th>On which URL</th><th>kubectl example (the book's)</th><th>Success</th></tr>
+      <tr><td>create</td><td>POST</td><td>the collection: <code>…/pods</code></td><td><code>kubectl create -f &lt;filename&gt;</code></td><td>201 Created</td></tr>
+      <tr><td>get</td><td>GET</td><td>one object: <code>…/pods/hello-pod</code></td><td><code>kubectl get pod hello-pod</code></td><td>200 OK</td></tr>
+      <tr><td>list</td><td>GET</td><td>the collection</td><td><code>kubectl get pods</code></td><td>200 OK</td></tr>
+      <tr><td>watch</td><td>GET with <code>?watch=1</code></td><td>the collection (or one object)</td><td><code>kubectl get pods --watch</code></td><td>200 OK, a stream</td></tr>
+      <tr><td>update</td><td>PUT</td><td>one object</td><td><code>kubectl replace -f &lt;filename&gt;</code></td><td>200 OK</td></tr>
+      <tr><td>patch</td><td>PATCH</td><td>one object</td><td><code>kubectl edit deployment &lt;deployment-name&gt;</code> · <code>kubectl apply</code> · <code>kubectl patch</code> · <code>kubectl scale</code></td><td>200 OK</td></tr>
+      <tr><td>delete</td><td>DELETE</td><td>one object</td><td><code>kubectl delete ingress &lt;ig-name&gt;</code></td><td>200 OK (or 202 Accepted)</td></tr>
+      <tr><td>deletecollection</td><td>DELETE</td><td>the collection</td><td><code>kubectl delete pods --all</code></td><td>200 OK</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's table has four rows (create · get, list, watch · update with PUT/PATCH · delete); the split into separate rows, the URL column and the extra kubectl examples are added.
+    The book: "CRUD verb names, method names, and kubectl sub-command names don't always match. For example, a kubectl edit command uses the update CRUD verb and sends an HTTP PATCH request." In RBAC terms that PATCH is the verb <code>patch</code>; <code>-v=8</code> in section 7 shows what each command really sends.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Code</th><th>Name</th><th>When you see it</th></tr>
+      <tr><td>200 · 201 · 202</td><td>OK · Created · Accepted</td><td>read or change done · object created · deletion started, still running</td></tr>
+      <tr><td>400</td><td>Bad Request</td><td>the body is not valid JSON, or has an unknown field with strict field validation</td></tr>
+      <tr><td>401 · 403</td><td>Unauthorized · Forbidden</td><td>not authenticated (lesson <a href="05-01-api-request-authn.html">05-01</a>) · authenticated, not allowed (lesson <a href="05-02-rbac.html">05-02</a>)</td></tr>
+      <tr><td>404</td><td>Not Found</td><td>no such object, or no such resource type in this API (a typo in the path, a version that is not served)</td></tr>
+      <tr><td>409</td><td>Conflict</td><td>create: the name already exists · update: your copy is older than the stored one</td></tr>
+      <tr><td>410</td><td>Gone</td><td>a watch or a paged list asked for a <code>resourceVersion</code> that is too old</td></tr>
+      <tr><td>415 · 406</td><td>Unsupported Media Type · Not Acceptable</td><td>wrong or missing <code>Content-Type</code> · an <code>Accept</code> the server cannot satisfy</td></tr>
+      <tr><td>422</td><td>Unprocessable Entity</td><td>valid JSON, invalid object: <code>The Deployment "x" is invalid: …</code></td></tr>
+      <tr><td>429</td><td>Too Many Requests</td><td>API Priority and Fairness is shedding load: retry later</td></tr>
+      <tr><td>500 · 503 · 504</td><td>server errors</td><td>a failing admission webhook · the API server or etcd is not ready · a timeout</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book as a table. An error body is itself an object: <code>{"kind": "Status", "status": "Failure", "message": "…", "reason": "NotFound", "code": 404}</code>.</p>
+
+  <h3 id="url-builder">Building the path</h3>
+  <div class="formula wrap rule" id="url-rule">
+    <span class="eq"><span class="s-plumbing" data-sym="root">/api</span> or <span class="s-plumbing" data-sym="root">/apis/GROUP</span> &nbsp;<span class="s-plumbing" data-sym="ver">/VERSION</span> &nbsp;<span class="s-podnet" data-sym="ns">/namespaces/NAMESPACE</span> &nbsp;<span class="s-workload" data-sym="res">/RESOURCE</span> &nbsp;<span class="s-spec" data-sym="name">/NAME</span> &nbsp;<span class="s-controller" data-sym="sub">/SUBRESOURCE</span></span>
+  </div>
+  <p>The core group lives under <code>/api/v1</code>; every other group under <code>/apis/&lt;group&gt;/&lt;version&gt;</code>. A namespaced resource adds <code>/namespaces/&lt;name&gt;</code>. Then the resource (plural), then, for one object, its name. The same five pieces appear in every <code>apiVersion</code>, every RBAC rule and every audit log line; lesson <a href="05-05-api-groups-crds.html">05-05</a> explains why there are two roots.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="proxy">6. Hands-on: <code>kubectl proxy</code> and <code>curl</code></h2>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods --namespace shield
+<span class="out">No resources found in shield namespace.</span>
+<span class="cm"># the request behind it:   GET /api/v1/namespaces/shield/pods</span>
+<span class="pr">$ </span>kubectl proxy --port 9000 &amp;
+<span class="out">[1] 27533
+Starting to serve on 127.0.0.1:9000</span>
+<span class="pr">$ </span>curl -X GET http://localhost:9000/api/v1/namespaces/shield/pods
+<span class="out">{
+  "kind": "PodList",
+  "apiVersion": "v1",
+  "metadata": {
+    "resourceVersion": "9524"
+  },
+  "items": []
+}</span>
+<span class="pr">$ </span>curl -X GET http://localhost:9000/api/v1/namespaces
+<span class="out">{
+  "kind": "NamespaceList",
+  "apiVersion": "v1",
+  "metadata": {
+    "resourceVersion": "9541"
+  },
+  "items": [
+    {
+      "metadata": {
+        "name": "kube-system",
+        "uid": "f5d39dd2-ccfe-4523-b634-f48ba3135663",
+        "resourceVersion": "10",
+…</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>kubectl proxy</td><td>starts a small HTTP server on your machine that forwards every request to the API server and "handles all authentication": it adds your kubeconfig credentials and does the TLS</td><td></td><td>So <code>curl</code> needs no certificate, no token and no <code>https</code>. Anyone who can reach the port is <b>you</b>: it listens on <code>127.0.0.1</code> only, and should stay that way.</td></tr>
+      <tr><td>--port 9000</td><td>the local port</td><td>8001</td><td>"Feel free to use a different port."</td></tr>
+      <tr><td>&amp;</td><td>shell: run it in the background, so the terminal stays free</td><td></td><td><code>[1] 27533</code> = job number and process ID. Stop it later with <code>kill %1</code> (the book looks the PID up and uses <code>kill -9</code>; lesson <a href="05-05-api-groups-crds.html">05-05</a>, clean-up).</td></tr>
+      <tr><td>curl -X GET URL</td><td>one HTTP request with the method GET</td><td>GET is curl's default</td><td>The URL = the proxy's address + the REST path.</td></tr>
+      <tr><td>"kind": "PodList"</td><td>a list is its own kind: metadata of the list, plus <code>items</code></td><td></td><td>"An empty list because there are no Pods in the shield Namespace." Also when the Namespace does not exist: listing in a missing Namespace is not an error.</td></tr>
+      <tr><td>metadata.resourceVersion</td><td>the version of the cluster's data this list was read at</td><td></td><td>The starting point for a watch (section 8). Each item also has its own.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">"Kubernetes uses JSON as its preferred serialization schema… the previous kubectl get pods --namespace shield command will… result in HTTP 200 (OK) response code, and Kubernetes will respond with a serialized JSON list of all Pods in the shield Namespace." The UID and version numbers are the book's example values. Without a proxy, the same works with a token (lesson <a href="05-01-api-request-authn.html">05-01</a>, break-it A) or with <code>kubectl get --raw</code> below.</p>
+
+  <h3 id="headers">The headers: <code>curl -v</code></h3>
+  <pre class="code"><span class="pr">$ </span>curl -v -X GET http://localhost:9000/api/v1/namespaces/shield/pods
+<span class="out">&gt; GET /api/v1/namespaces/shield/pods HTTP/1.1          </span><span class="cm">&lt;&lt;== HTTP GET method to the REST path of Pods</span>
+<span class="out">&gt; Accept: */*                                           </span><span class="cm">&lt;&lt;== accept all serialization schemas</span>
+<span class="out">&gt;
+&lt; HTTP/1.1 200 OK                                       </span><span class="cm">&lt;&lt;== accepted request, starting response</span>
+<span class="out">&lt; Content-Type: application/json                        </span><span class="cm">&lt;&lt;== responding using JSON serialization</span>
+<span class="out">&lt; X-Kubernetes-Pf-Flowschema-Uid: d50...
+&lt; X-Kubernetes-Pf-Prioritylevel-Uid: 828...
+&lt;
+{                                                       </span><span class="cm">&lt;&lt;== start of response (serialized object)</span>
+<span class="out">  "kind": "PodList",
+  "apiVersion": "v1",
+  "metadata": {
+    "resourceVersion": "34217"
+  },
+  "items": []
+}</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>-v</td><td>verbose: prints the request and response headers</td><td>"Lines starting with &gt; are header data sent by curl. Lines starting with &lt; are header data returned by the API server." The book trims the output.</td></tr>
+      <tr><td>Accept: */*</td><td>curl says it takes any format</td><td>The API server then answers in its default, JSON.</td></tr>
+      <tr><td>Content-Type: application/json</td><td>the format of the response body</td><td></td></tr>
+      <tr><td>X-Kubernetes-Pf-Flowschema-Uid · -Prioritylevel-Uid</td><td>"priority and fairness settings specific to Kubernetes": which FlowSchema matched your request, and which priority level it was queued in</td><td><b>API Priority and Fairness</b> (stable since 1.29) protects the API server from overload: requests are sorted into priority levels with their own queues, so a runaway script cannot starve the kubelets. <code>kubectl get flowschemas,prioritylevelconfigurations</code>.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="raw">Two shortcuts: <code>kubectl get --raw</code> and <code>-v</code></h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get --raw /api/v1/namespaces/shield/pods
+<span class="out">{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"34220"},"items":[]}</span>
+<span class="pr">$ </span>kubectl get --raw '/readyz?verbose' | tail -1
+<span class="out">readyz check passed</span>
+<span class="pr">$ </span>kubectl get pods --namespace shield -v=6
+<span class="out">I1202 10:05:01.150 … "Response" verb="GET" url="https://127.0.0.1:41873/api/v1/namespaces/shield/pods?limit=500" status="200 OK" milliseconds=12
+No resources found in shield namespace.</span>
+<span class="pr">$ </span>kubectl get pods --namespace shield -v=8
+<span class="out">I1202 10:05:09.412 … "Request" verb="GET" url="https://127.0.0.1:41873/api/v1/namespaces/shield/pods?limit=500" headers=&lt;
+        Accept: application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json
+        User-Agent: kubectl/v1.37.0 (linux/amd64) kubernetes/…
+ &gt;
+I1202 10:05:09.424 … "Response" status="200 OK" headers=&lt;
+        Content-Type: application/json
+        X-Kubernetes-Pf-Flowschema-Uid: …
+ &gt; milliseconds=12
+I1202 10:05:09.424 … "Response body" body=&lt;
+        {"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{"resourceVersion":"34222"},"columnDefinitions":[…],"rows":[]}
+ &gt;</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl get --raw PATH</td><td>sends a GET to exactly that path, with your kubeconfig credentials, and prints the body untouched</td><td>No proxy needed. Also for non-resource paths: <code>/version</code>, <code>/healthz</code>, <code>/readyz</code>, <code>/metrics</code>, <code>/openapi/v3</code>. Pipe into <code>jq</code> to read it.</td></tr>
+      <tr><td>-v=6</td><td>log level 6: one line per HTTP request: method, URL, status, time</td><td>Works on every kubectl command. The quickest answer to "what did kubectl just do?".</td></tr>
+      <tr><td>-v=8</td><td>adds request and response headers and the (shortened) bodies</td><td><code>-v=9</code>: full bodies. Higher levels print bearer tokens masked, but treat the output as sensitive.</td></tr>
+      <tr><td>?limit=500</td><td>kubectl asks for lists in pages of 500</td><td>A large list comes back with a <code>continue</code> token for the next page.</td></tr>
+      <tr><td>as=Table</td><td>kubectl asks the server for the table view: the <code>NAME READY STATUS…</code> columns are computed by the API server, not by kubectl</td><td>That is how custom resources can define their own columns (lesson <a href="05-05-api-groups-crds.html">05-05</a>).</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book ("kubectl -v=8 shows the real requests" is the course's addition to its sentence about verb names). Example output, shortened; the log line format differs a little between kubectl versions. Try <code>kubectl edit</code>, <code>kubectl scale</code> and <code>kubectl apply</code> with <code>-v=6</code>: all three send a PATCH.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="crud">7. Hands-on: create and delete with <code>curl</code></h2>
+  <p class="code-label">ns.json (the book's, from the api folder of its repository)</p>
+  <pre class="code">{
+  "kind": "Namespace",
+  "apiVersion": "v1",
+  "metadata": {
+    "name": "shield",
+    "labels": {
+      "chapter": "api"
+    }
+  }
+}</pre>
+  <p>The book: "You can create it with the <code>kubectl apply -f ns.json</code> command, but don't." kubectl accepts JSON files as well as YAML. Behind the scenes it "would form a request to the API server using the HTTP POST method. This is why you'll occasionally hear people refer to POSTing to the API server."</p>
+  <pre class="code"><span class="cm"># the request, simplified                         # the response</span>
+POST https://&lt;api-server&gt;/api/v1/namespaces        HTTP/1.1 201 Created
+Content-Type: application/json                     Content-Type: application/json
+Accept: application/json
+                                                   { …the stored object… }
+{ …the contents of ns.json… }</pre>
+  <div class="book-vs"><b>The book; more exactly</b> The book prints the response to this POST as <code>HTTP/1.1 200 (OK)</code>. A successful create answers <b><code>201 Created</code></b> (the book's own verb table in chapter 14 says so too). 200 is the answer to reads, updates and deletes. Check with <code>curl -v</code>.</div>
+  <pre class="code"><span class="pr">$ </span>curl -X POST -H "Content-Type: application/json" \
+  --data-binary @ns.json http://localhost:9000/api/v1/namespaces
+<span class="out">{
+  "kind": "Namespace",
+  "apiVersion": "v1",
+  "metadata": {
+    "name": "shield",
+…</span>
+<span class="pr">$ </span>kubectl get namespaces
+<span class="out">NAME              STATUS   AGE
+kube-system       Active   47h
+kube-public       Active   47h
+kube-node-lease   Active   47h
+default           Active   47h
+shield            Active   14s</span>
+<span class="pr">$ </span>curl -X DELETE \
+  -H "Content-Type: application/json" http://localhost:9000/api/v1/namespaces/shield
+<span class="out">{
+  "kind": "Namespace",
+  "apiVersion": "v1",
+  "metadata": {
+    "name": "shield",
+…
+  },
+  "spec": {
+    "finalizers": [
+      "kubernetes"
+    ]
+  },
+  "status": {
+    "phase": "Terminating"
+  }
+}</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>-X POST</td><td>"forces curl to use the HTTP POST method"</td><td>GET (POST when you send data)</td><td>POST "creates a new object of the specified resource type".</td></tr>
+      <tr><td>-H "Content-Type: application/json"</td><td>"tells the API server the request contains serialized JSON"</td><td>with <code>--data</code>: <code>application/x-www-form-urlencoded</code></td><td>Without it: <code>415 Unsupported Media Type</code>.</td></tr>
+      <tr><td>--data-binary @ns.json</td><td>the request body: the file, byte for byte</td><td>no body</td><td><code>@</code> = read from this file. Plain <code>--data</code> would strip the line breaks. Run it "from the directory containing the ns.json file". Windows: a backtick instead of the backslash, and a backtick before the <code>@</code>.</td></tr>
+      <tr><td>…/api/v1/namespaces</td><td>the <b>collection</b>: create always posts to the collection, the name is in the body</td><td></td><td>Posting to <code>…/namespaces/shield</code> is a 405 Method Not Allowed. "If the shield Namespace already exists, you'll need to delete it before continuing" (else: 409, break-it B).</td></tr>
+      <tr><td>the response</td><td>the object as stored: your fields, plus <code>uid</code>, <code>resourceVersion</code>, <code>creationTimestamp</code>, defaults, <code>status</code></td><td></td><td>Verify with <code>kubectl get namespaces</code>, as the book does.</td></tr>
+      <tr><td>-X DELETE …/namespaces/shield</td><td>delete <b>one object</b>: the name is in the path</td><td></td><td>The book sends a <code>Content-Type</code> header here too; with no body it is not needed.</td></tr>
+      <tr><td>spec.finalizers: ["kubernetes"] · status.phase: Terminating</td><td>the answer to the DELETE is the object, <b>still there</b>, marked for deletion</td><td></td><td>See below.</td></tr>
+    </table>
+  </div>
+  <h3 id="finalizers">Why the Namespace is "Terminating", not gone</h3>
+  <div class="grid">
+    <div class="card"><h4>Delete is a request, not an event</h4><p>The API server sets <code>metadata.deletionTimestamp</code> on the object and returns it. The object stays in etcd as long as it carries <b>finalizers</b>: names of things that must clean up first.</p></div>
+    <div class="card"><h4>Someone does the cleaning</h4><p>For a Namespace the finalizer is <code>kubernetes</code>, and the namespace controller owns it: it deletes every object inside the Namespace, then removes the finalizer. "Once the last finalizer is removed, the resource is actually removed from etcd."</p></div>
+    <div class="card"><h4>When it hangs</h4><p>A Namespace stuck in <code>Terminating</code> means something inside cannot be deleted, usually an object with its own finalizer whose controller is gone. <code>kubectl describe namespace NAME</code> lists what is left in its conditions. Fix that; do not just strip finalizers.</p></div>
+  </div>
+  <p class="muted small">Not in the book beyond the output. Other finalizers you have met: <code>kubernetes.io/pvc-protection</code> (a PVC in use is not deleted, lesson <a href="../04-state-and-config/04-02-storage-hands-on.html">04-02</a>) and <code>foregroundDeletion</code> (an owner waits for its dependents).</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="watch">8. Watch and <code>resourceVersion</code></h2>
+  <p>The book: "The API server lets you watch it being created", and "all kubelets watch the API server for new tasks". A watch is how every controller in Kubernetes learns about changes without asking again and again.</p>
+  <pre class="code"><span class="pr">$ </span>curl -s http://localhost:9000/api/v1/namespaces | grep -m1 resourceVersion
+<span class="out">    "resourceVersion": "9541"</span>
+<span class="pr">$ </span>curl -N 'http://localhost:9000/api/v1/namespaces?watch=1&amp;resourceVersion=9541'
+<span class="out">{"type":"ADDED","object":{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"shield","resourceVersion":"9560",…},"status":{"phase":"Active"}}}
+{"type":"MODIFIED","object":{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"shield","resourceVersion":"9611","deletionTimestamp":"…",…},"status":{"phase":"Terminating"}}}
+{"type":"DELETED","object":{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"shield","resourceVersion":"9634",…}}}</span>
+<span class="pr">$ </span>kubectl get namespaces --watch --output-watch-events      <span class="cm"># the same, with kubectl</span>
+<span class="out">EVENT      NAME     STATUS        AGE
+ADDED      shield   Active        0s
+MODIFIED   shield   Terminating   31s
+DELETED    shield   Terminating   37s</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>resourceVersion</td><td>a version stamp that changes on every write. On an object: the version of that object. On a list: the point in time the list was read at</td><td>"Resource versions must be passed unmodified back to the server." Do not compute with them.</td></tr>
+      <tr><td>?watch=1</td><td>turns the GET into a stream: the connection stays open and the server writes one JSON line per change</td><td>The RBAC verb is <code>watch</code>.</td></tr>
+      <tr><td>&amp;resourceVersion=9541</td><td>"send me everything that changed <b>after</b> this version"</td><td>List first, then watch from the list's version: nothing is missed in between. This list-then-watch pair is the core loop of every controller.</td></tr>
+      <tr><td>"type"</td><td><code>ADDED</code>, <code>MODIFIED</code>, <code>DELETED</code> (and <code>BOOKMARK</code>, <code>ERROR</code>)</td><td>Each event carries the whole object, at its new version.</td></tr>
+      <tr><td>curl -N</td><td>no buffering: print each line when it arrives</td><td>Stop with Ctrl+C. The quotes keep the shell from reading <code>&amp;</code> as "background".</td></tr>
+      <tr><td>--watch · --output-watch-events</td><td>kubectl's watch · also show the event type</td><td><code>-w</code> for short.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>410 Gone</h4><p>The API server keeps only a short history: "clusters using etcd 3 preserve changes in the last 5 minutes by default". Ask for an older version and the watch ends with <code>410 Gone</code>. The client must list again and start a new watch from there.</p></div>
+    <div class="card"><h4>Optimistic concurrency</h4><p>An update with PUT must carry the <code>resourceVersion</code> you read. If someone changed the object since, yours is stale: <code>409 Conflict</code>, "the object has been modified". Nothing is locked; the loser reads again and retries (scene steps 10 and 11).</p></div>
+    <div class="card"><h4>Bookmarks and streaming lists</h4><p>With <code>allowWatchBookmarks=true</code> the server sometimes sends a <code>BOOKMARK</code> event that only carries a newer version, so a quiet watch can restart from a recent point. Newer clients can also get the initial list through the watch itself (<code>sendInitialEvents</code>, beta).</p></div>
+  </div>
+  <p class="muted small">Not in the book beyond "watch". Example output; your version numbers differ.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="apply">9. Patch, apply and field managers</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Way to change an object</th><th>HTTP</th><th><code>Content-Type</code></th><th>What you send</th><th>kubectl</th></tr>
+      <tr><td>update (replace)</td><td>PUT</td><td><code>application/json</code></td><td>the whole object, with the <code>resourceVersion</code> you read</td><td><code>kubectl replace</code></td></tr>
+      <tr><td>JSON merge patch</td><td>PATCH</td><td><code>application/merge-patch+json</code></td><td>only the fields to change; a list is replaced as a whole</td><td><code>kubectl patch --type=merge</code></td></tr>
+      <tr><td>JSON patch</td><td>PATCH</td><td><code>application/json-patch+json</code></td><td>a list of operations: <code>add</code>, <code>replace</code>, <code>remove</code>, <code>test</code> at a path</td><td><code>kubectl patch --type=json</code></td></tr>
+      <tr><td>strategic merge patch</td><td>PATCH</td><td><code>application/strategic-merge-patch+json</code></td><td>like a merge patch, but lists are merged by a key (containers by <code>name</code>). Built-in types only</td><td><code>kubectl patch</code> (default), <code>kubectl edit</code>, client-side <code>kubectl apply</code></td></tr>
+      <tr><td><b>server-side apply</b></td><td>PATCH</td><td><code>application/apply-patch+yaml</code></td><td>the fields <b>you</b> care about, plus your name as <code>fieldManager</code>. Creates the object if it is not there</td><td><code>kubectl apply --server-side</code></td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>Server-side apply</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An apply where the <b>API server</b> does the merging and remembers, field by field, <b>who</b> set what. Stable since Kubernetes 1.22.</dd>
+        <dt>Why built</dt><dd>Several writers share one object: you set the image, the autoscaler sets <code>replicas</code>, a controller writes <code>status</code>. Without ownership each <code>apply</code> can silently undo the others.</dd>
+        <dt>Where</dt><dd><code>kubectl apply --server-side</code>, GitOps tools such as Argo CD and Flux, most controllers written today.</dd>
+        <dt>How</dt><dd>Every field you send is recorded under your manager name in <code>metadata.managedFields</code>. Changing a field that another manager owns is a <b>conflict</b>, unless the values are equal (then you share it). A field you stop sending is removed, if nobody else owns it.</dd>
+        <dt>Not for</dt><dd>Read-modify-write logic ("add one to the counter"): that needs PUT with a <code>resourceVersion</code>.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>The older way: client-side apply</h4>
+      <p>Plain <code>kubectl apply</code> computes the patch on your machine. To know what <b>you</b> removed, it stores your whole last manifest in an annotation on the object, <code>kubectl.kubernetes.io/last-applied-configuration</code>, and compares three versions: last applied, the file, the live object.</p>
+      <p>It works, it is still the default, and it shows up in <code>managedFields</code> as the manager <code>kubectl-client-side-apply</code>. It cannot see other writers. Switching is one flag: "field management of the object transfers from client-side apply to kubectl server-side apply, without encountering conflicts."</p>
+    </div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply --server-side -f colors.yml
+<span class="out">configmap/colors serverside-applied</span>
+<span class="pr">$ </span>kubectl get configmap colors -o yaml --show-managed-fields
+<span class="out">apiVersion: v1
+data:
+  color: blue
+  size: large
+kind: ConfigMap
+metadata:
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:data:
+        f:color: {}
+        f:size: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-12-02T10:05:00Z"
+  name: colors
+…</span>
+<span class="pr">$ </span>kubectl apply --server-side --field-manager=painter -f colors-red.yml
+<span class="out">error: Apply failed with 1 conflict: conflict with "kubectl": .data.color
+Please review the fields above--they currently have other managers. Here
+are the ways you can resolve this warning:
+* If you intend to manage all of these fields, please re-run the apply
+  command with the `--force-conflicts` flag.
+* If you do not intend to manage all of the fields, please edit your
+  manifest to remove references to the fields that should keep their
+  current managers.
+* You may co-own fields by updating your manifest to match the existing
+  value; in this case, you'll become the manager if the other manager(s)
+  stop managing the field (remove it from their configuration).</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apply --server-side</td><td>sends the file as an apply patch; the server merges</td><td>client-side</td><td>The RBAC verb is <code>patch</code> (and <code>create</code> when the object is new).</td></tr>
+      <tr><td>--field-manager=NAME</td><td>who you are, for field ownership</td><td><code>kubectl</code></td><td>Two tools that use the same name are one manager.</td></tr>
+      <tr><td>--show-managed-fields</td><td>prints <code>metadata.managedFields</code></td><td>hidden</td><td>"kubectl get omits managed fields by default." A raw <code>curl</code> shows them: they are the long blocks in the book's Namespace list (lesson <a href="05-05-api-groups-crds.html">05-05</a>).</td></tr>
+      <tr><td>managedFields[] · manager, operation, fieldsV1</td><td>one entry per writer: its name, <code>Apply</code> or <code>Update</code> (any other write), and the set of fields it owns (<code>f:data</code> → <code>f:color</code>)</td><td></td><td>Maintained by the API server; you never write it.</td></tr>
+      <tr><td>--force-conflicts</td><td>take the conflicting fields over</td><td>off</td><td>Right for a controller that owns the object; for a human, read the message first: someone else set that field.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book (it shows <code>managedFields</code> in one output and moves on). <code>colors.yml</code> is a three-line ConfigMap of this course; the conflict text is example output. Also useful and related: <code>--dry-run=server</code> (the request passes every gate and is not stored: <code>?dryRun=All</code>), and field validation: for an unknown or duplicate field the API's own default is a warning; kubectl asks for the strict mode by default (<code>--validate=strict</code>), which turns it into an error.</p>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="questions">10. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I find the path of any resource?</h4><p><code>kubectl get &lt;resource&gt; -v=6</code> prints the URL kubectl used. Or build it from <code>kubectl api-resources</code>: the APIVERSION column gives group and version, NAMESPACED says whether the <code>/namespaces/…</code> part is there.</p></div>
+    <div class="card"><h4>Why does a Pod's YAML come back so much longer?</h4><p>The stored object has what you sent, plus defaults from the schema, fields added at admission, system fields (<code>uid</code>, <code>resourceVersion</code>, <code>creationTimestamp</code>, <code>managedFields</code>) and the whole <code>status</code> that controllers write.</p></div>
+    <div class="card"><h4>Where is <code>status</code> written?</h4><p>Through a <b>subresource</b>: <code>…/pods/hello-pod/status</code>. A normal update ignores changes to <code>status</code>, and an update of <code>/status</code> ignores <code>spec</code>. So a user cannot fake status, and the kubelet cannot change your spec. Other subresources: <code>/log</code>, <code>/exec</code>, <code>/scale</code>, <code>/eviction</code>.</p></div>
+    <div class="card"><h4>Can a Pod call the API?</h4><p>Yes: <code>https://kubernetes.default.svc</code> from inside the cluster, with the ServiceAccount token and CA from <code>/var/run/secrets/kubernetes.io/serviceaccount</code> (lesson <a href="05-01-api-request-authn.html">05-01</a>). Same paths, same gates.</p></div>
+    <div class="card"><h4>Is there a description of the whole API?</h4><p>The API server publishes its own schema: <code>kubectl get --raw /openapi/v3</code>. <code>kubectl explain</code> and client generators read it. Discovery, "what do you serve?", is <code>/api</code> and <code>/apis</code> (lesson <a href="05-05-api-groups-crds.html">05-05</a>).</p></div>
+    <div class="card"><h4>What does "the same URIs work in a browser" need?</h4><p>The proxy. With <code>kubectl proxy</code> running, the book's paths open in a browser or in Postman at <code>http://localhost:9000/…</code>. Directly against the API server the browser would have no credentials: 403 as <code>system:anonymous</code>.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What the API server is NOT</strong>
+    Not a place where work happens: it validates and stores; controllers and kubelets act. Not a general database: objects must be small (etcd's default limit is about 1.5 MiB per request), and listing everything all the time is the classic way to overload it; use watches.
+    Not open to anyone on the network: every path here went through TLS, authentication and authorization, even when <code>kubectl proxy</code> hid that from you. And not a message bus: a watch tells you what changed in the store, nothing else.
+  </div>
+
+  <!-- ─────────────────────────────── 11 -->
+  <h2 id="break-it">11. Break it → fix it</h2>
+  <div class="tryit">
+    <strong>A. The proxy is not running</strong>
+    <pre class="code"><span class="pr">$ </span>curl http://localhost:9000/api/v1/namespaces
+<span class="out">curl: (7) Failed to connect to localhost port 9000 after 0 ms: Could not connect to server</span></pre>
+    Not an API error: there is no HTTP code, nothing listens on the port. <b>Fix:</b> <code>jobs</code> shows whether the proxy is still there; start it again with <code>kubectl proxy --port 9000 &amp;</code>. A new terminal has its own job list: look with <code>ps aux | grep "kubectl proxy"</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. POST twice</strong>
+    <pre class="code"><span class="pr">$ </span>curl -s -X POST -H "Content-Type: application/json" --data-binary @ns.json http://localhost:9000/api/v1/namespaces | grep -E '"(message|reason|code)"'
+<span class="out">  "message": "namespaces \"shield\" already exists",
+  "reason": "AlreadyExists",
+  "code": 409</span></pre>
+    Create is not repeatable: the second POST of the same name is a conflict. That is why scripts and pipelines use <b>apply</b>, which means "make it look like this" and works whether the object exists or not.
+    <b>Fix:</b> <code>kubectl apply -f ns.json</code>, or delete first, as the book says.
+  </div>
+  <div class="tryit">
+    <strong>C. No <code>Content-Type</code></strong>
+    <pre class="code"><span class="pr">$ </span>curl -s -X POST --data-binary @ns.json http://localhost:9000/api/v1/namespaces | grep -E '"(reason|code)"'
+<span class="out">  "reason": "UnsupportedMediaType",
+  "code": 415</span></pre>
+    curl labeled the body as a web form. The API server does not guess. <b>Fix:</b> <code>-H "Content-Type: application/json"</code>.
+  </div>
+  <div class="tryit">
+    <strong>D. A stale update</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get configmap colors -o yaml &gt; mine.yml         <span class="cm"># you read version 9701</span>
+<span class="pr">$ </span>kubectl patch configmap colors --type=merge -p '{"data":{"size":"small"}}'   <span class="cm"># someone else writes: 9715</span>
+<span class="pr">$ </span>kubectl replace -f mine.yml                               <span class="cm"># your PUT still says 9701</span>
+<span class="out">Error from server (Conflict): error when replacing "mine.yml": Operation cannot be fulfilled on configmaps "colors": the object has been modified; please apply your changes to the latest version and try again</span></pre>
+    The API server protected the other writer's change. <b>Fix:</b> read again and redo your edit; or send a patch or an apply, which name only the fields you change and need no <code>resourceVersion</code>.
+  </div>
+  <div class="tryit">
+    <strong>E. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete configmap colors --ignore-not-found
+<span class="pr">$ </span>kubectl delete namespace shield --ignore-not-found
+<span class="pr">$ </span>kill %1                         <span class="cm"># the proxy; keep it if you go straight on to lesson 05-05</span></pre>
+    The book: "Leave the kubectl proxy process running, as you'll use it again later in the chapter."
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who sends what to the API server, how a path is built, and what comes back. Each number is a step of <a href="#rest-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Kubernetes is <b>API-centric</b>: every resource is defined in the API, and all communication goes through the <b>API server</b>, a RESTful HTTPS front end on the control plane (port 443 or 6443).</li>
+      <li><b>REST</b> = a verb plus a path. <b>CRUD</b> maps to HTTP: create = POST, get/list/watch = GET, update = PUT, patch = PATCH, delete = DELETE. kubectl's sub-command names do not always match (<code>edit</code> sends a PATCH).</li>
+      <li>Objects are <b>serialized</b> as JSON on the wire and in etcd (Protobuf internally). <code>Content-Type</code> = what a body is; <code>Accept</code> = what you want back.</li>
+      <li>Paths: <code>/api/v1/namespaces/&lt;ns&gt;/pods</code> (core group), <code>/apis/&lt;group&gt;/&lt;version&gt;/…</code> (all others). Collection for list and create; <code>…/&lt;name&gt;</code> for one object.</li>
+      <li><code>kubectl proxy --port 9000 &amp;</code> serves the API on localhost and adds your credentials, so <code>curl</code> can GET, POST (<code>-H "Content-Type: application/json" --data-binary @ns.json</code>) and DELETE. <code>kubectl get --raw</code> and <code>-v=6</code> / <code>-v=8</code> show the same without a proxy.</li>
+      <li>A DELETE marks the object; <b>finalizers</b> hold it (<code>Terminating</code>) until their owners have cleaned up.</li>
+      <li><b>Watch</b> = a GET that stays open and streams ADDED / MODIFIED / DELETED from a <code>resourceVersion</code>. Stale version: 410 on a watch, 409 on an update.</li>
+      <li><b>Server-side apply</b> records who owns which field in <code>managedFields</code> and reports conflicts instead of overwriting.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/05-04_api_server_rest/</code></strong>
+    You start <code>kubectl proxy</code> and repeat the book's requests with <code>curl</code>: list Pods and Namespaces, read the headers with <code>-v</code>, POST the book's <code>ns.json</code>, watch the Namespace appear in a second terminal, and DELETE it by hand.
+    You compare <code>kubectl get --raw</code> and <code>-v=6</code> / <code>-v=8</code> with what you typed into curl, fill in <code>colors.yml</code>, apply it server-side under your own field-manager name and provoke a conflict. Break-its: POST twice, no Content-Type, a stale <code>kubectl replace</code>.
+    <code>check.py</code> reads the Namespace and the ConfigMap with their <code>managedFields</code>, which show that the Namespace really was created by curl.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 15: "The Kubernetes API", "Kubernetes API big picture" and "The API server" (pages 228–238)</strong>
+    This lesson covers the big picture, resources and objects, JSON serialization, the Amazon analogy, the API server, REST and CRUD, <code>kubectl cluster-info</code>, <code>kubectl proxy</code>, the <code>curl</code> requests with their outputs, <code>ns.json</code>, and POST and DELETE, flag by flag.
+    Added here, beyond the book: the HTTP status code table, the URL builder, <code>kubectl get --raw</code>, <code>-v=6</code> and <code>-v=8</code>, API Priority and Fairness behind the two headers, finalizers, watch and <code>resourceVersion</code>, optimistic concurrency, the patch types, server-side apply and field managers, subresources, and the break-its.
+    Sharpened and labeled in place: <code>Content-Type</code> against <code>Accept</code>; <code>201 Created</code> for a POST; CBOR; the address printed by <code>kubectl cluster-info</code> on kind.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 15 ·
+      <a href="https://kubernetes.io/docs/reference/using-api/api-concepts/">kubernetes.io: Kubernetes API Concepts</a> (resource URIs; the verbs; watch and the event lines; "410 Gone"; "preserve changes in the last 5 minutes by default"; bookmarks; chunking with <code>limit</code> and <code>continue</code>; "Resource versions must be passed unmodified back to the server"; "By default, Kubernetes returns objects in JSON serialization"; Protobuf; CBOR "Alpha since Kubernetes v1.32"; the Table representation; "406 Not acceptable"; dry-run; field validation; "409 Conflict"; the patch content types; deletion and finalizers; streaming lists) ·
+      <a href="https://kubernetes.io/docs/reference/using-api/server-side-apply/">kubernetes.io: Server-Side Apply</a> ("a stable feature… since the 1.22 release"; <code>managedFields</code>; conflicts and the three ways to resolve them; "kubectl sets the manager identity to "kubectl" by default"; <code>--show-managed-fields</code>; moving from client-side apply; the <code>patch</code> and <code>create</code> permissions) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/kubernetes-api/">kubernetes.io: The Kubernetes API</a> (OpenAPI at <code>/openapi/v3</code>; persistence in etcd) ·
+      <a href="https://kubernetes.io/docs/concepts/cluster-administration/flow-control/">kubernetes.io: API Priority and Fairness</a> (the <code>X-Kubernetes-PF-…</code> headers; FlowSchema and PriorityLevelConfiguration) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/">kubernetes.io: Finalizers</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_proxy/">kubernetes.io: kubectl proxy</a> (default port 8001) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/quick-reference/">kubernetes.io: kubectl Quick Reference</a> (output verbosity <code>-v</code> levels).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="05-03-admission-control.html"><small>◀ Back</small>05-03 · Admission control (mutating, validating, policies)</a>
+    <a class="next" href="05-05-api-groups-crds.html"><small>Next ▶</small>05-05 · API groups, versions, deprecation and CRDs</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="05-04-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: the book's requests with kubectl, then with curl through kubectl proxy (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (method, code, rv, stored) => ({ method, code, rv, stored });
+    const bad = (value) => ({ value, tone: "fail" });
+    const hide = { hidden: true };
+    const DETAIL = [
+      `${S("sys", "$ kubectl get pods --namespace shield")}
+${S("sys", "kubectl turns the command into one request:")}
+${S("spec", "GET")} ${S("ok", "/api/v1/namespaces/shield/pods")}
+Host: 127.0.0.1:41873
+Accept: application/json;as=Table;…
+${S("sys", "+ TLS and your client certificate (lesson 05-01)")}
+${S("sys", "verb = GET   path = core group, v1, Namespace shield, resource pods")}`,
+      `${S("ok", "HTTP/1.1 200 OK")}
+Content-Type: application/json
+{"kind":"Table","apiVersion":"meta.k8s.io/v1",
+ "metadata":{"resourceVersion":"9524"},
+ "columnDefinitions":[…],"rows":[]}
+${S("sys", "kubectl prints:")}
+No resources found in shield namespace.`,
+      `${S("sys", "$ kubectl proxy --port 9000 &")}
+[1] 27533
+Starting to serve on 127.0.0.1:9000
+${S("sys", "http://localhost:9000/…   (plain HTTP, your machine only)")}
+      │  the proxy adds: TLS + the credentials from your kubeconfig
+      ▼
+${S("sys", "https://&lt;api-server&gt;:6443/…")}`,
+      `${S("sys", "$ curl -v -X GET http://localhost:9000/api/v1/namespaces/shield/pods")}
+> GET /api/v1/namespaces/shield/pods HTTP/1.1
+> Accept: */*
+< ${S("ok", "HTTP/1.1 200 OK")}
+< Content-Type: application/json
+< X-Kubernetes-Pf-Flowschema-Uid: d50...
+{ "kind": "PodList", "apiVersion": "v1",
+  "metadata": { "resourceVersion": "9524" }, "items": [] }`,
+      `${S("sys", "$ curl -X POST -H \"Content-Type: application/json\" \\")}
+${S("sys", "    --data-binary @ns.json http://localhost:9000/api/v1/namespaces")}
+> ${S("spec", "POST /api/v1/namespaces")}
+> Content-Type: application/json
+> ${S("spec", `{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"shield","labels":{"chapter":"api"}}}`)}
+< ${S("ok", "HTTP/1.1 201 Created")}
+< {"kind":"Namespace", "metadata":{"name":"shield","uid":"…","resourceVersion":"9560",…},
+    "spec":{"finalizers":["kubernetes"]},"status":{"phase":"Active"}}`,
+      `${S("sys", "the namespace controller (and you, in a second terminal) hold a watch:")}
+GET /api/v1/namespaces?watch=1&resourceVersion=9541
+${S("sys", "the connection stays open; one line per change:")}
+${S("ok", `{"type":"ADDED","object":{"kind":"Namespace","metadata":{"name":"shield","resourceVersion":"9560"},…}}`)}
+${S("sys", "$ kubectl get namespaces --watch --output-watch-events")}
+EVENT   NAME     STATUS   AGE
+ADDED   shield   Active   0s`,
+      `${S("sys", "$ curl -X POST -H \"Content-Type: application/json\" --data-binary @ns.json \\")}
+${S("sys", "    http://localhost:9000/api/v1/namespaces        # the same request again")}
+< ${S("bad", "HTTP/1.1 409 Conflict")}
+{ "kind": "Status", "status": "Failure",
+  ${S("bad", `"message": "namespaces \\"shield\\" already exists",`)}
+  ${S("bad", `"reason": "AlreadyExists", "code": 409`)} }`,
+      `${S("sys", "$ kubectl apply --server-side -f ns.json")}
+> ${S("spec", "PATCH /api/v1/namespaces/shield?fieldManager=kubectl")}
+> Content-Type: application/apply-patch+yaml
+< ${S("ok", "HTTP/1.1 200 OK")}                ${S("sys", "(201 if it had not existed)")}
+namespace/shield serverside-applied
+${S("sys", "run it ten times: the same answer. \"Make it look like this.\"")}`,
+      `${S("sys", "$ curl -X DELETE http://localhost:9000/api/v1/namespaces/shield")}
+< ${S("ok", "HTTP/1.1 200 OK")}
+{ "kind": "Namespace", "metadata": { "name": "shield", "deletionTimestamp": "…" },
+  "spec": { "finalizers": [ ${S("ctl", `"kubernetes"`)} ] },
+  "status": { "phase": ${S("ctl", `"Terminating"`)} } }
+${S("sys", "watchers:")}  {"type":"MODIFIED", … "phase":"Terminating"}
+${S("sys", "namespace controller: deletes what is inside, removes the finalizer")}
+${S("sys", "watchers:")}  {"type":"DELETED", …}        ${S("sys", "now it is gone from etcd")}`,
+      `${S("sys", "you read the object at version 9701; a colleague changes it: 9715")}
+${S("sys", "$ kubectl replace -f mine.yml")}
+> PUT /api/v1/namespaces/default/configmaps/colors
+> {"metadata":{"name":"colors","resourceVersion":${S("bad", `"9701"`)}}, …}
+< ${S("bad", "HTTP/1.1 409 Conflict")}
+${S("bad", `Operation cannot be fulfilled on configmaps "colors": the object has been`)}
+${S("bad", "modified; please apply your changes to the latest version and try again")}`,
+      `${S("sys", "either: read again, redo the edit, replace")}
+$ kubectl get configmap colors -o yaml > mine.yml     ${S("sys", "# now at 9715")}
+${S("sys", "or: name only the fields you change; no resourceVersion needed")}
+$ kubectl patch configmap colors --type=merge -p '{"data":{"color":"red"}}'
+> PATCH …/configmaps/colors     Content-Type: application/merge-patch+json
+< ${S("ok", "HTTP/1.1 200 OK")}
+${S("sys", "both changes are in: the colleague's size, your color")}`,
+    ];
+    K8sLab.scene($("rest-scene"), {
+      id: "rest", label: "kubectl, curl and a local kubectl proxy outside the cluster; in the control plane node the API server, etcd and the namespace controller",
+      size: { w: 624, h: 470 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "etcd", "ctl"], narrow: { label: "Control plane" } },
+      ],
+      nodes: [
+        { id: "kubectl", x: 80, y: 44, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "a command", labelAt: "right" },
+        { id: "curl", x: 372, y: 44, kind: "plumbing", icon: "client", label: "curl", sub: "you, by hand", labelAt: "left" },
+        { id: "proxy", x: 530, y: 44, kind: "plumbing", icon: "proxy", label: "kubectl proxy", sub: "127.0.0.1:9000", labelAt: "below" },
+        { id: "api", x: 310, y: 300, kind: "plumbing", icon: "apiserver", label: "API server", sub: "RESTful HTTPS" },
+        { id: "etcd", x: 510, y: 300, kind: "plumbing", icon: "etcd", shape: "cylinder", label: "etcd", sub: "serialized objects" },
+        { id: "ctl", x: 110, y: 300, kind: "controller", icon: "loop", label: "Namespace controller", sub: "watches the API" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true, labelAt: 0.3, labelOffset: [-46, 0] },
+        { id: "c-p", from: "curl", to: "proxy", both: true, labelOffset: [0, -12] },
+        { id: "p-api", from: "proxy", to: "api", both: true, labelAt: 0.3, labelOffset: [50, 0] },
+        { id: "api-etcd", from: "api", to: "etcd", both: true, labelOffset: [0, -12] },
+        { id: "api-ctl", from: "api", to: "ctl", both: true, labelOffset: [0, -12] },
+      ],
+      packets: {
+        req: { kind: "spec", label: "a request (method + path, maybe a JSON body)" },
+        res: { kind: "actual", label: "the answer: a code and JSON" },
+        ev: { kind: "controller", label: "a watch event" },
+        no: { kind: "fail", label: "a refusal" },
+      },
+      metrics: [
+        { id: "method", label: "Method" },
+        { id: "code", label: "HTTP answer" },
+        { id: "rv", label: "Version" },
+        { id: "stored", label: "ns shield", kind: "actual" },
+      ],
+      detailTitle: "On the wire", detailClass: "wire",
+      state: { nodes: { curl: hide, proxy: hide } },
+      steps: [
+        { name: "Command", title: "A kubectl command is a verb and a path",
+          body: ["<code>kubectl get pods --namespace shield</code>. kubectl looks up where Pods live in the API and builds one request.", "The book: \"The kubectl command converts the command to the REST request\": <code>GET /api/v1/namespaces/shield/pods</code>.", "Everything kubectl does is one or more such requests. <code>-v=6</code> prints them."],
+          changes: [["+", "<code>GET /api/v1/namespaces/shield/pods</code>"]],
+          metrics: nums("GET", "–", "–", "no"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api"], wires: { "k-api": { label: "HTTPS", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "req", once: true, period: 1.5 }] } },
+        { name: "JSON", title: "The answer: 200 OK and JSON",
+          body: ["The API server reads the Pods of that Namespace from etcd and <b>serializes</b> the answer as JSON.", "HTTP code <code>200 OK</code>, header <code>Content-Type: application/json</code>, then the list. It is empty: there are no Pods there.", "kubectl deserializes it and prints a table, or the line you know."],
+          changes: [["~", "an empty list, read at version 9524"]],
+          metrics: nums("GET", "200", "9524", "no"), detail: DETAIL[1],
+          state: { focus: ["kubectl", "api", "etcd"], wires: { "k-api": { label: "200 + JSON", narrow: { label: "" } }, "api-etcd": { label: "read", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "api-etcd", packet: "req", once: true, period: 0.9 }, { wire: "-api-etcd", packet: "res", once: true, delay: 1, period: 0.9 }, { wire: "-k-api", packet: "res", once: true, delay: 2, period: 1.4 }] } },
+        { name: "Proxy", title: "kubectl proxy: the API on localhost",
+          body: ["<code>kubectl proxy --port 9000 &amp;</code> starts a small local server. The book: it will \"expose the API on your localhost adapter and handle all authentication\".", "Whatever you send to <code>http://localhost:9000</code> is forwarded to the API server over TLS, with your kubeconfig's credentials added.", "Now any HTTP tool can talk to the cluster as you."],
+          changes: [["+", "a proxy on <code>127.0.0.1:9000</code>"]],
+          metrics: nums("–", "–", "9524", "no"), detail: DETAIL[2],
+          state: { focus: ["proxy", "api"], nodes: { curl: { hidden: false }, proxy: { hidden: false, badge: "adds your credentials", badgeTone: "plumbing" } }, wires: { "p-api": { label: "HTTPS", narrow: { label: "" } } },
+            flows: [{ wire: "p-api", packet: "req", count: 1, period: 2.6 }] } },
+        { name: "curl", title: "The same GET, typed by hand",
+          body: ["<code>curl -X GET http://localhost:9000/api/v1/namespaces/shield/pods</code>: the method, and the proxy's address plus the REST path.", "The answer is the raw JSON: <code>\"kind\": \"PodList\"</code>, a <code>resourceVersion</code>, <code>\"items\": []</code>.", "<code>curl -v</code> also shows the headers: <code>&gt;</code> what curl sent, <code>&lt;</code> what the API server returned."],
+          changes: [["~", "the PodList, as JSON"]],
+          metrics: nums("GET", "200", "9524", "no"), detail: DETAIL[3],
+          state: { focus: ["curl", "proxy", "api"], nodes: { curl: { hidden: false }, proxy: { hidden: false } }, wires: { "c-p": { label: "HTTP", narrow: { label: "" } }, "p-api": { label: "HTTPS", narrow: { label: "" } } },
+            cycle: 7, flows: [{ path: ["c-p", "p-api"], packet: "req", once: true, period: 1.8 }, { path: ["-p-api", "-c-p"], packet: "res", once: true, delay: 2, period: 1.8 }] } },
+        { name: "POST", title: "Create: POST the JSON to the collection",
+          body: ["<code>ns.json</code> describes a Namespace <code>shield</code>. <code>curl -X POST</code> sends it to <code>/api/v1/namespaces</code>, with <code>Content-Type: application/json</code>.", "The request passes the security gates, the object is validated and \"persisted to the cluster store in its serialized state\".", "The answer is <code>201 Created</code> and the stored object: your fields plus a <code>uid</code>, a <code>resourceVersion</code>, a status."],
+          changes: [["+", "Namespace <code>shield</code>, version 9560"]],
+          metrics: nums("POST", "201", "9560", "yes"), detail: DETAIL[4],
+          state: { focus: ["curl", "proxy", "api", "etcd"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, etcd: { badge: "+ namespaces/shield", badgeTone: "actual" } }, wires: { "api-etcd": { label: "write", narrow: { label: "" } } },
+            cycle: 8, flows: [{ path: ["c-p", "p-api", "api-etcd"], packet: "req", once: true, period: 2.4 }, { path: ["-p-api", "-c-p"], packet: "res", once: true, delay: 2.6, period: 1.8 }] } },
+        { name: "Watch", title: "Watchers hear about it at once",
+          body: ["Controllers do not poll. Each one holds a <b>watch</b>: a GET with <code>?watch=1</code> that stays open.", "The moment the Namespace is stored, the API server writes one line into every such connection: <code>{\"type\":\"ADDED\", …}</code>.", "The watch started from a <code>resourceVersion</code>, so nothing between the list and the watch can be missed."],
+          changes: [["+", "event <code>ADDED</code> for <code>shield</code>"]],
+          metrics: nums("GET ?watch", "200", "9560", "yes"), detail: DETAIL[5],
+          state: { focus: ["api", "ctl", "etcd"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, ctl: { badge: "ADDED shield", badgeTone: "controller" } }, wires: { "api-ctl": { label: "watch stream", narrow: { label: "" } } },
+            flows: [{ wire: "api-ctl", packet: "ev", count: 1, period: 2.2 }] } },
+        { name: "Twice", tag: "problem", title: "Break it: POST the same file again",
+          body: ["Run the same <code>curl -X POST</code> a second time.", "<code>409 Conflict</code>, reason <code>AlreadyExists</code>. POST means \"create a new object\"; the name is taken.", "A script that only knows how to create fails on its second run."],
+          changes: [["!", "<code>namespaces \"shield\" already exists</code>"]],
+          metrics: nums("POST", bad("409"), "9560", "yes"), detail: DETAIL[6],
+          state: { focus: ["curl", "proxy", "api"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, api: { tone: "fail", badge: "AlreadyExists", badgeTone: "fail" } }, wires: { "p-api": { tone: "fail", label: "409", narrow: { label: "" } } },
+            flows: [{ path: ["c-p", "p-api"], packet: "req", count: 1, period: 2.8 }, { path: ["-p-api", "-c-p"], packet: "no", count: 1, period: 2.8, phase: 0.55 }] } },
+        { name: "Apply", tag: "fix", title: "Fix: apply instead of create",
+          body: ["<code>kubectl apply</code> says \"make it look like this\". With <code>--server-side</code> it is one PATCH with the content type <code>application/apply-patch+yaml</code>.", "The object does not exist: it is created. It exists: only the differences are changed. Run it as often as you like.", "The API server also notes which fields you set: field managers, section 9."],
+          changes: [["~", "the same result on every run"]],
+          metrics: nums("PATCH", "200", "9560", "yes"), detail: DETAIL[7],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, api: { badge: "nothing to change", badgeTone: "actual" } }, wires: { "k-api": { label: "apply", narrow: { label: "" } } },
+            flows: [{ wire: "k-api", packet: "req", count: 1, period: 2.6 }, { wire: "-k-api", packet: "res", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "DELETE", title: "Delete: marked first, removed later",
+          body: ["<code>curl -X DELETE …/namespaces/shield</code>. The answer is <code>200</code> and the object, <b>still there</b>: <code>\"phase\": \"Terminating\"</code>, finalizer <code>kubernetes</code>.", "The namespace controller sees the change through its watch, deletes everything inside the Namespace, then removes the finalizer.", "Only then does the API server remove the object from etcd, and watchers get <code>DELETED</code>."],
+          changes: [["~", "<code>shield</code>: Active → Terminating"], ["-", "Namespace <code>shield</code>, a few seconds later"]],
+          metrics: nums("DELETE", "200", "9634", "no"), detail: DETAIL[8],
+          state: { focus: ["curl", "proxy", "api", "ctl", "etcd"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, ctl: { badge: "empties it, lifts finalizer", badgeTone: "controller" }, etcd: { badge: "shield removed", badgeTone: "plumbing" } },
+            wires: { "api-ctl": { label: "MODIFIED", narrow: { label: "" } } },
+            cycle: 9, flows: [{ path: ["c-p", "p-api"], packet: "req", once: true, period: 1.8 }, { wire: "api-ctl", packet: "ev", once: true, delay: 2, period: 1.2 }, { wire: "-api-ctl", packet: "req", once: true, delay: 3.4, period: 1.2 }, { wire: "api-etcd", packet: "req", once: true, delay: 4.8, period: 1.2 }] } },
+        { name: "Stale", tag: "problem", title: "Break it: an update with an old version",
+          body: ["You saved an object to a file, at version 9701. A colleague changed it meanwhile: 9715.", "<code>kubectl replace -f mine.yml</code> sends a PUT with the whole object, <code>resourceVersion: \"9701\"</code> included.", "<code>409 Conflict</code>: \"the object has been modified\". Without this check your PUT would have erased the colleague's change."],
+          changes: [["!", "<code>Operation cannot be fulfilled … the object has been modified</code>"]],
+          metrics: nums("PUT", bad("409"), { value: "9701≠9715", tone: "fail" }, "–"), detail: DETAIL[9],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, api: { tone: "fail", badge: "your copy is stale", badgeTone: "fail" }, etcd: { badge: "stored: 9715", badgeTone: "plumbing" } }, wires: { "k-api": { tone: "fail", label: "409", narrow: { label: "" } } },
+            flows: [{ wire: "k-api", packet: "req", count: 1, period: 2.6 }, { wire: "-k-api", packet: "no", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Retry", tag: "fix", title: "Fix: read again, or send only your change",
+          body: ["The classic loop: get the latest version, apply your edit to it, PUT again. Client libraries have a helper for exactly this.", "Or avoid the problem: a <b>patch</b> or an <b>apply</b> names only the fields you change and carries no <code>resourceVersion</code>.", "Both writers' changes survive."],
+          changes: [["~", "409 → 200"], ["~", "both changes are stored"]],
+          metrics: nums("PATCH", "200", "9722", "–"), detail: DETAIL[10],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { curl: { hidden: false }, proxy: { hidden: false }, etcd: { badge: "stored: 9722", badgeTone: "actual" } }, wires: { "k-api": { label: "200 OK", narrow: { label: "" } } },
+            flows: [{ path: ["k-api", "api-etcd"], packet: "req", count: 1, period: 2.8 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "05-04");
+
+  /* ── 5. the URL builder: a "👁 See it" explainer (figure kind "html") ──
+     group / version / namespace / resource / name (/ subresource) → the REST path, the kubectl command and the RBAC words. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const model = (S) => {
+      const core = S.group === "";
+      const root = core ? "/api" : `/apis/${S.group}`;
+      const nsPart = S.namespaced === "yes" && S.ns ? `/namespaces/${S.ns}` : "";
+      const path = `${root}/${S.version}${nsPart}/${S.res}${S.name ? `/${S.name}` : ""}${S.sub ? `/${S.sub}` : ""}${S.watch === "yes" ? "?watch=1" : ""}`;
+      const verb = S.watch === "yes" ? "watch" : S.method === "GET" ? (S.name ? "get" : "list") : S.method === "POST" ? "create" : S.method === "PUT" ? "update" : S.method === "PATCH" ? "patch" : S.name ? "delete" : "deletecollection";
+      return { core, root, nsPart, path, verb, apiVersion: core ? S.version : `${S.group}/${S.version}`, rbacRes: S.sub ? `${S.res}/${S.sub}` : S.res };
+    };
+    K8sLab.explain($("url-rule"), {
+      says: `Every object has one address. Core-group resources start with <code>/api/v1</code>, all others with <code>/apis/&lt;group&gt;/&lt;version&gt;</code>. A namespaced resource adds <code>/namespaces/&lt;name&gt;</code>; then comes the resource, and for one object its name.`,
+      readAloud: [{ say: "slash api, or slash apis slash the group,", key: "root" }, { say: "slash the version,", key: "ver" }, { say: "slash namespaces slash the Namespace, if the resource is namespaced,", key: "ns" }, { say: "slash the resource,", key: "res" }, { say: "slash the name, for one object,", key: "name" }, { say: "slash a subresource, for a part of it", key: "sub" }],
+      symbolsTitle: "Path segments",
+      symbols: [
+        { symbol: P("plumbing", "/api · /apis/GROUP"), name: "the root", key: "root", means: "<code>/api</code> (singular, no group name) = the core group. <code>/apis/&lt;group&gt;</code> = a named group.", example: "/apis/apps" },
+        { symbol: P("plumbing", "/VERSION"), name: "the API version", key: "ver", means: "<code>v1</code>, <code>v2</code>, <code>v1beta1</code>.", example: "/v1" },
+        { symbol: P("podnet", "/namespaces/NS"), name: "the Namespace", key: "ns", means: "\"Two additional segments\", only for namespaced resources. Left out: all Namespaces (for a list), or a cluster-scoped resource.", example: "/namespaces/shield" },
+        { symbol: P("workload", "/RESOURCE"), name: "the resource type", key: "res", means: "Plural, lower case. The path up to here is the <b>collection</b>: list, watch, create.", example: "/pods" },
+        { symbol: P("spec", "/NAME"), name: "one object", key: "name", means: "With a name: get, update, patch, delete.", example: "/hello-pod" },
+        { symbol: P("controller", "/SUBRESOURCE"), name: "a part with its own URL", key: "sub", means: "<code>status</code>, <code>scale</code>, <code>log</code>, <code>exec</code>.", example: "/log" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> group + version = the object's <code>apiVersion</code>; group + resource = what an RBAC rule names; the method and "with or without a name" give the verb.`,
+      parts: [
+        { key: "root", fig: "root", means: "Which family of resources.", depends: "the resource's API group" },
+        { key: "ver", fig: "ver", means: "Which version of that family.", depends: "what the cluster serves" },
+        { key: "ns", fig: "ns", means: "Where, for namespaced resources.", depends: "<code>NAMESPACED</code> in <code>kubectl api-resources</code>, and <code>-n</code>" },
+        { key: "res", fig: "res", means: "What kind of thing.", depends: "the resource's plural name" },
+        { key: "name", fig: "name", means: "Which one.", depends: "whether you address one object or all" },
+        { key: "sub", fig: "sub", means: "Which part of it.", depends: "the operation: logs, scale, status" },
+      ],
+      figureTitle: "Build it",
+      figure: { kind: "html", label: "A kubectl command, the REST path built from group, version, Namespace, resource and name, and the verb and RBAC words that belong to it",
+        data: () => ({ cmd: "kubectl get pods --namespace shield", method: "GET", group: "", version: "v1", namespaced: "yes", ns: "shield", res: "pods", name: "", sub: "", watch: "no" }),
+        stages: ["root", "ver", "ns", "res", "name", "all"],
+        render: (S, shown, h) => {
+          const M = model(S);
+          const seg = (at, fig, kind, text, gone) => (shown >= at ? `<span data-fig="${fig}" data-at="${at}"${gone ? " class=\"gone\"" : ""} style="--c: var(--${kind})">${h.esc(text)}</span>` : "");
+          return h.cmd(S.cmd)
+            + h.title(`${h.esc(S.method)} …`)
+            + `<div class="url">${seg(1, "root", "plumbing", M.root)}${seg(2, "ver", "plumbing", `/${S.version}`)}${seg(3, "ns", "podnet", M.nsPart || "/namespaces/…", !M.nsPart)}${seg(4, "res", "workload", `/${S.res}`)}${seg(5, "name", "spec", S.name ? `/${S.name}` : "/name", !S.name)}${S.sub ? seg(5, "sub", "controller", `/${S.sub}`) : ""}${S.watch === "yes" ? seg(5, "name", "controller", "?watch=1") : ""}</div>`
+            + (shown >= 1 ? h.row({ fig: "root ver", at: 1, n: "", label: "apiVersion in YAML", kind: "plumbing", state: shown < 2 ? "off" : "win", value: `<code>${h.esc(M.apiVersion)}</code>${M.core ? " (core group: no group name)" : ""}` }) : "")
+            + (shown >= 3 ? h.row({ fig: "ns", at: 3, n: "", label: "scope", kind: "podnet", state: "win", value: S.namespaced !== "yes" ? "cluster-scoped: no Namespace segment" : S.ns ? `namespaced, in <code>${h.esc(S.ns)}</code>` : "namespaced, all Namespaces at once" }) : "")
+            + (shown >= 6 ? h.out({ fig: "res name sub", at: 6, html: `<code>${h.esc(S.method)} ${h.esc(M.path)}</code>`, note: `verb: ${M.verb} · RBAC rule: apiGroups ["${h.esc(S.group)}"], resources ["${h.esc(M.rbacRes)}"], verbs ["${M.verb}"]` }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { path: M.path, "path.before": B.path, verb: M.verb, apiv: M.apiVersion, root: M.root }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "path", kind: "actual", value: M.path, before: B ? B.path : undefined }, { label: "verb", kind: "spec", value: M.verb, before: B ? B.verb : undefined }]; } },
+      steps: [
+        { stage: "root", title: "The root", html: `<code>{root}</code>: core group or named group.` },
+        { stage: "ver", title: "The version", html: `Together with the group: <code>apiVersion: {apiv}</code>.` },
+        { stage: "ns", title: "The Namespace", html: `Two segments, only when the resource is namespaced and you name one.` },
+        { stage: "res", title: "The resource", html: `Up to here: the collection.` },
+        { stage: "name", title: "The name", html: `With a name: one object. A crossed-out segment is not in this path.` },
+        { stage: "all", title: "The request", html: `<code>{path}</code>, verb <b>{verb}</b>.` },
+      ],
+      whatIf: [
+        { label: "kubectl get deployments -n shield", set: { cmd: "kubectl get deployments --namespace shield", group: "apps", res: "deployments" }, step: 5, html: `A named group: the root becomes <code>/apis/apps</code>. <code>{path}</code> (before: <code>{path.before}</code>).` },
+        { label: "kubectl get pod hello-pod -n shield", set: { cmd: "kubectl get pod hello-pod --namespace shield", name: "hello-pod" }, step: 5, html: `One object: the name is the last segment, and the verb is <b>{verb}</b>, not list. <code>{path}</code>` },
+        { label: "kubectl get nodes", set: { cmd: "kubectl get nodes", namespaced: "no", ns: "", res: "nodes" }, step: 5, html: `Nodes are cluster-scoped: no Namespace segment. <code>{path}</code>` },
+        { label: "kubectl get pods -A", set: { cmd: "kubectl get pods --all-namespaces", ns: "" }, step: 5, html: `A namespaced resource without the Namespace segment = every Namespace at once: <code>{path}</code>. RBAC needs a ClusterRoleBinding for this.` },
+        { label: "kubectl logs hello-pod -n shield", set: { cmd: "kubectl logs hello-pod --namespace shield", name: "hello-pod", sub: "log" }, step: 5, html: `A subresource after the name: <code>{path}</code>. The RBAC resource is <code>pods/log</code>.` },
+        { label: "kubectl get pods -n shield --watch", set: { cmd: "kubectl get pods --namespace shield --watch", watch: "yes" }, step: 5, html: `The same collection with <code>?watch=1</code>: the verb is <b>{verb}</b>, and the answer is a stream.` },
+        { label: "kubectl create -f ns.json", set: { cmd: "kubectl create -f ns.json", method: "POST", namespaced: "no", ns: "", res: "namespaces" }, step: 5, html: `Create posts to the <b>collection</b>; the name is in the body: <code>POST {path}</code>, verb <b>{verb}</b>.` },
+        { label: "kubectl delete ingress shop -n shield", set: { cmd: "kubectl delete ingress shop --namespace shield", method: "DELETE", group: "networking.k8s.io", res: "ingresses", name: "shop" }, step: 5, html: `<code>DELETE {path}</code>, verb <b>{verb}</b>. The group name contains dots; it is still one segment.` },
+        { label: "kubectl get storageclasses", set: { cmd: "kubectl get storageclasses", group: "storage.k8s.io", namespaced: "no", ns: "", res: "storageclasses" }, step: 5, html: `Named group and cluster-scoped: <code>{path}</code>. The book's third example in its RBAC table.` },
+      ],
+      whatIfReset: "Back to the book's get pods --namespace shield",
+      whatIfHint: "Pick a command. Watch which segment changes, appears or is crossed out.",
+      why: [
+        `<b>Why is the path so regular?</b> So that clients need no table of URLs: knowing group, version, resource and scope is enough. kubectl asks the API server for exactly those four facts (discovery) and builds every path itself.`,
+        `<b>Why two roots?</b> History. The first resources were "just in the API", under <code>/api/v1</code>. Groups came later, under <code>/apis</code>, and the old paths could not be moved without breaking every client (lesson 05-05).`,
+        `<b>Why does RBAC use the same words?</b> The authorizer sees only the request: method and path. Its rules must be written in what a path contains.`,
+      ],
+      again: [
+        { href: "#rest-1", label: "Scene, step 1", note: "kubectl builds this path." },
+        { href: "#raw", label: "kubectl -v=6", note: "prints the path of any command." },
+        { href: "05-02-rbac.html#rules", label: "05-02: rules", note: "apiGroups and resources are these segments." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

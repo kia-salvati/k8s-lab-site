@@ -1,0 +1,715 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>00-02 · Images, layers and registries</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: images, layers and containers are blue (your workload); the name you write (a tag, a digest) is orange
+       (what you ask for); registries, manifests and the local store are gray (plumbing). */
+    #anatomy + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); }
+    .an-box .where { font: 11.5px var(--mono); color: var(--text-dim); overflow-wrap: anywhere; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .refs td:first-child, .refs td:nth-child(2) { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="00-01-why-containers.html">00-01 Why containers</a>
+  <a href="00-02-images-registries.html">00-02 Images</a>
+  <a href="00-03-namespaces-cgroups.html">00-03 Namespaces + cgroups</a>
+  <a href="00-04-run-and-build.html">00-04 Run + build</a>
+  <a href="00-05-why-orchestration.html">00-05 Why orchestration</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 00 · Lesson 02 · ~45 min</span>
+  <h1>Images, layers and registries</h1>
+  <p class="lede">An <b>image</b> is the package a container starts from: your app plus everything it needs, cut into <b>layers</b>, each named by the hash of its content.
+    A <b>registry</b> is the server that stores images. Every Pod you will ever write has an <code>image:</code> line; this lesson is what that line means.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: images, layers, containers</span>
+    <span class="chip c-spec">what you ask for: the image name, a tag, a digest</span>
+    <span class="chip c-plumbing">plumbing: registry, manifest, local store</span>
+    <span class="chip c-actual">verified, running</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">The book defines containerization in one sentence (chapter 1), says Docker, containerd and Kubernetes all use OCI images (chapter 1), and draws a three-layer image
+    in its security chapter (Figure 17.1). This lesson teaches what stands behind those three mentions.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="anatomy">1. See it: what is inside an image</h2>
+  <p>An image is not one big file. It is a small tree of JSON documents that point at compressed archives. Every arrow is a <b>digest</b>: the SHA-256 hash of the thing it points at.</p>
+  <div class="card" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-plumbing a" style="--i:0">
+        <b>Registry</b> <span class="where">docker.io · registry.k8s.io · ghcr.io · quay.io</span>
+        <p>a server that stores and serves images over HTTPS</p>
+        <div class="an-box c-plumbing a" style="--i:1">
+          <b>Repository</b> <span class="where">library/nginx</span>
+          <p>all versions of one image. Tags are movable name tags; each points at one digest</p>
+          <div class="an-row">
+            <div class="an-box c-spec a" style="--i:2"><b>Tags</b><p><code>1.29</code> · <code>stable</code> · <code>latest</code></p></div>
+            <div class="an-box c-plumbing a" style="--i:3"><b>Image index</b><p>multi-arch: one manifest digest per platform (linux/amd64, linux/arm64 …)</p></div>
+          </div>
+          <div class="an-box c-workload a" style="--i:4">
+            <b>Image</b> <span class="where">one platform</span>
+            <p>= 1 manifest + 1 config + N layers</p>
+            <div class="an-row">
+              <div class="an-box c-plumbing a" style="--i:5"><b>Manifest</b><p>the packing list: digest and size of the config and of every layer</p></div>
+              <div class="an-box c-plumbing a" style="--i:6"><b>Config</b><p>how to run it: command, environment, user, working directory, exposed ports</p></div>
+            </div>
+            <div class="an-row">
+              <div class="an-box c-workload a" style="--i:7"><b>Layer 1</b><p>base: a minimal OS userland (no kernel)</p></div>
+              <div class="an-box c-workload a" style="--i:8"><b>Layer 2</b><p>libraries and dependencies</p></div>
+              <div class="an-box c-workload a" style="--i:9"><b>Layer 3</b><p>your app</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">Layers 1 to 3 are the book's Figure 17.1: "the base layer has the core OS and filesystem components, the middle layer has the libraries and dependencies, and the top layer has your app.
+      The combination of the three is the image." Real images have anywhere from 1 to dozens of layers; the idea is the same. Each layer is a tar archive of <b>files added or changed</b> since the layer below.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="pull-flow">2. See it: one <code>podman pull</code>, from a name to a running container</h2>
+  <p>You type a name. Follow it through the registry and onto your disk, then see two ways the name can lie to you, and the fix. Ten steps.</p>
+  <div class="card">
+    <div id="pull-scene"></div>
+    <p class="muted small">Digests are shortened and made up for the picture (<code>sha256:4c1e…</code> stands for 64 hex characters). Sizes are round example numbers.
+      A Kubernetes node does exactly these steps too: there the kubelet asks <b>containerd</b> to pull (<a href="../01-big-picture/01-02-architecture.html#runtime">lesson 01-02</a>).</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Content-addressed</h4><p>Everything below the tag is named by its own hash. Change one byte and the name changes. So a digest can never point at different content, and a download can always be verified.</p></div>
+    <div class="card"><h4>Layers are shared</h4><p>Ten images built on the same base store that base layer <b>once</b>, in the registry and on your disk. Pulling the eleventh downloads only what is new.</p></div>
+    <div class="card"><h4>Tags are the only thing that moves</h4><p>A tag is a pointer that the image's publisher may move at any time. <code>latest</code> is not "the newest": it is just the tag you get when you write none.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Shipping software meant an installer, a README with 14 steps, and a server that had drifted from the one next to it.
+      VM images fixed drift but were gigabytes each, and every small change meant copying all of it again.</p></div>
+    <div class="card"><h4>Why images were built this way</h4><p><b>Layers</b> so that a 2 MB code change ships 2 MB, not the whole OS. <b>Hashes</b> so that what you tested is byte for byte what runs.
+      <b>One open format</b> (OCI) so that any tool can build an image and any runtime can run it.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>In every <code>image:</code> field of every Kubernetes object. In CI, where a build pushes an image and a deploy pins it. In an outage review, where the question is
+      "which exact image was running?"</p></div>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book: "containerd is a stripped-down version of Docker optimized for Kubernetes, and it fully supports applications containerized by Docker.
+    In fact, Docker, containerd, and Kubernetes all work with images and containers that implement the Open Container Initiative (OCI) standards."
+    The detail: containerd began as the part <b>inside</b> Docker that pulls images and runs containers; Docker donated it to the CNCF in 2017, and Docker Engine still uses it underneath.
+    The OCI publishes three specs: the <b>image</b> format (this lesson), the <b>distribution</b> API a registry speaks (this lesson), and the <b>runtime</b> spec for starting a container (<a href="00-03-namespaces-cgroups.html">lesson 00-03</a>).
+    An image built by Docker, podman, Buildah or a CI builder runs under any of them.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="names">4. Reading an image name</h2>
+  <p>Four parts. Only the repository is required; the rest have defaults, and the defaults are where surprises come from.</p>
+  <div class="formula wrap rule" id="ref-formula">
+    <span class="eq">image reference = [ <span class="s-plumbing" data-sym="registry">registry</span> / ] <span class="s-workload" data-sym="repo">repository</span>
+      [ : <span class="s-spec" data-sym="tag">tag</span> ] [ @ <span class="s-spec" data-sym="digest">digest</span> ]</span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields refs" style="min-width: 640px">
+      <tr><th>You write</th><th>It means</th><th>Good to know</th></tr>
+      <tr><td>nginx</td><td>docker.io/library/nginx:latest</td><td>Docker and Kubernetes fill in Docker Hub, the <code>library/</code> namespace of official images, and the tag <code>latest</code>. podman asks its short-name list first (below).</td></tr>
+      <tr><td>nginx:1.29</td><td>docker.io/library/nginx:1.29</td><td>A version tag. Still movable: <code>1.29</code> moves with every patch release.</td></tr>
+      <tr><td>nigelpoulton/k8sbook:1.0</td><td>docker.io/nigelpoulton/k8sbook:1.0</td><td>The book's sample app: a user's repository on Docker Hub.</td></tr>
+      <tr><td>registry.k8s.io/pause:3.10</td><td>registry <code>registry.k8s.io</code>, repository <code>pause</code>, tag <code>3.10</code></td><td>The Kubernetes project's own registry. A first part with a dot or a port is a registry host.</td></tr>
+      <tr><td>ghcr.io/org/app:v2</td><td>GitHub's registry, repository <code>org/app</code></td><td>Others you will meet: <code>quay.io</code>, <code>gcr.io</code>, <code>public.ecr.aws</code>, <code>mcr.microsoft.com</code>, your company's own.</td></tr>
+      <tr><td>nginx@sha256:4c1e…</td><td>exactly that manifest, forever</td><td>A digest reference. No tag is consulted.</td></tr>
+      <tr><td>nginx:1.29@sha256:4c1e…</td><td>the digest. The tag is a comment for humans</td><td>The runtime uses the digest and ignores the tag.</td></tr>
+      <tr><td>localhost/lab-web:1.0</td><td>an image that exists only on this machine</td><td>podman names locally built images <code>localhost/…</code>. No registry called "localhost" is asked.</td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>podman and short names</strong>
+    Docker always turns a bare <code>nginx</code> into <code>docker.io/library/nginx</code>. podman does not assume one registry: it looks the name up in a list of known aliases
+    (<code>/etc/containers/registries.conf.d/000-shortnames.conf</code> on Fedora maps <code>nginx</code>, <code>busybox</code>, <code>alpine</code>, <code>python</code> and many more to Docker Hub),
+    and for an unknown short name it asks you which of its search registries you mean. In scripts there is nobody to ask and the pull fails. <b>Write the full name.</b> This course always does.
+  </div>
+
+  <h3 id="tag-digest">Tag or digest?</h3>
+  <div class="pair">
+    <div class="card comp c-spec">
+      <h4>Tag <code>:1.29 · :latest</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A human-readable name inside a repository that points at one manifest digest.</dd>
+        <dt>Why built</dt><dd>People cannot remember 64 hex characters, and "give me the current 1.29" is a real need.</dd>
+        <dt>Where</dt><dd>Stored in the registry. Your machine remembers which digest the tag had <b>when you pulled</b>.</dd>
+        <dt>How</dt><dd>The publisher pushes a new image and moves the tag to it. The old image is still there, reachable by digest.</dd>
+        <dt>Not for</dt><dd>Knowing exactly what runs. Two machines that pulled the same tag on different days can hold different images.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-spec">
+      <h4>Digest <code>@sha256:…</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The SHA-256 hash of the manifest's bytes. The manifest holds the digests of the config and layers, so one hash fixes the entire image.</dd>
+        <dt>Why built</dt><dd>So a name can never change meaning, and every byte downloaded can be checked against it.</dd>
+        <dt>Where</dt><dd>Printed by <code>podman pull</code>, shown by <code>podman images --digests</code>, written into a Pod's status as <code>imageID</code>.</dd>
+        <dt>How</dt><dd>The client downloads the manifest, hashes it, and refuses it if the hash differs. Then the same for the config and each layer.</dd>
+        <dt>Not for</dt><dd>Getting security fixes by itself. A pinned digest never updates: something (you, or a bot that opens pull requests) has to move the pin on purpose.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="callout" id="pull-policy">
+    <strong>Preview: what Kubernetes does with this (<code>imagePullPolicy</code>)</strong>
+    A node keeps the images it has pulled. Whether the kubelet asks the registry again is the container's <code>imagePullPolicy</code>.
+    Its default depends on how you wrote the image: tag <code>:latest</code> or <b>no tag</b> → <code>Always</code> (ask the registry on every start);
+    any other tag, or a digest → <code>IfNotPresent</code> (use the node's copy if it has one).
+    So with a moving tag and <code>IfNotPresent</code>, two nodes can run two different images under one name: exactly <a href="#pull-9">step 9</a> of the scene. You set and read this field in
+    <a href="../02-workloads/02-03-pod-manifests.html#pod-yml">lesson 02-03</a>.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="layers">5. Layers: stacked, read-only, shared</h2>
+  <p>At run time the kernel's <b>overlay filesystem</b> shows the layers as one directory tree. A container adds one thin writable layer on top. One rule decides what a container sees:</p>
+  <div class="formula wrap rule" id="cow-formula">
+    <span class="eq">a path's content = the <span class="s-actual" data-sym="top">topmost</span> <span class="s-workload" data-sym="layer">layer</span> that has that path</span>
+    <span class="eq">a write = <span class="s-spec" data-sym="copy">copy the file up</span> into the container's <span class="s-spec" data-sym="rw">writable layer</span>, change the copy</span>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Union</h4><p>All layers are merged into one view. If two layers have <code>/etc/nginx/nginx.conf</code>, the upper one wins and hides the lower one.</p></div>
+    <div class="card"><h4>Copy-on-write</h4><p>Image layers are never changed. The first write to a file copies it into the container's own layer. Reads of everything else still come from the shared layers.</p></div>
+    <div class="card"><h4>Whiteout</h4><p>Deleting a file that lives in a lower layer cannot remove it there. The upper layer gets a marker (in the archive: a file named <code>.wh.&lt;name&gt;</code>) that hides it.</p></div>
+  </div>
+  <div class="callout warn">
+    <strong>Two consequences you will hit</strong>
+    <b>A deleted file still costs space.</b> If one build step adds a 100 MB archive and a later step deletes it, the image carries both: the 100 MB layer and a whiteout.
+    Delete in the <b>same</b> step that creates (<a href="00-04-run-and-build.html">lesson 00-04</a>).
+    <b>A secret in a layer stays in the image.</b> "Removing" it in a later layer only hides it; anyone with the image can read the lower layer.
+  </div>
+  <div class="book-vs"><b>The book; here</b> The book meets layers in chapter 17 for a security reason: keep a small number of <b>approved base images</b> (for example a hardened Alpine), and build every app on one of them,
+    so a base-layer fix reaches all apps by rebuilding. That advice only makes sense once you know that the base is a shared layer: this section. The policy side comes in Module 05.</div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="parts">6. Registry and repository, part by part</h2>
+  <div class="pair">
+    <div class="card comp c-plumbing" id="registry">
+      <h4>Registry <code>HTTPS · /v2/…</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A server that stores image content and serves it over a small HTTP API (the OCI distribution spec).</dd>
+        <dt>Why built</dt><dd>So the machine that builds an image and the hundred machines that run it need nothing in common but a URL.</dd>
+        <dt>Where</dt><dd>Public: Docker Hub (<code>docker.io</code>), <code>ghcr.io</code>, <code>quay.io</code>, <code>registry.k8s.io</code>. Private: every cloud sells one; many companies run Harbor or similar.</dd>
+        <dt>How</dt><dd>Two kinds of things: <b>manifests</b>, fetched by tag or digest (<code>GET /v2/&lt;repo&gt;/manifests/&lt;ref&gt;</code>), and <b>blobs</b>, fetched by digest (<code>GET /v2/&lt;repo&gt;/blobs/&lt;digest&gt;</code>).</dd>
+        <dt>Not for</dt><dd>Running anything. And not automatically trustworthy: anyone can push to a public registry. The book: official images are vetted; community images are not.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="multi-arch">
+      <h4>Image index <code>multi-arch</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A manifest of manifests: a list of image manifests, each with a <code>platform</code> (OS + CPU architecture).</dd>
+        <dt>Why built</dt><dd>So <b>one name</b> works on an x86-64 server, an ARM cloud instance and an Apple-silicon laptop. Each machine picks its own entry.</dd>
+        <dt>Where</dt><dd>Almost every official image. Docker's older name for it: <b>manifest list</b>.</dd>
+        <dt>How</dt><dd>The tag points at the index. The client reads it, picks the entry that matches its platform, and fetches that manifest by digest.</dd>
+        <dt>Not for</dt><dd>Making one image run everywhere. Each entry is a separate build. No entry for your platform = the pull fails.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="callout">
+    <strong>Two digests for "one" image</strong>
+    A multi-arch tag has the digest of the <b>index</b>; each platform's image has the digest of its own <b>manifest</b>. <code>podman image inspect</code> shows both under <code>RepoDigests</code>.
+    Pin either: the index digest keeps working across CPU types, the manifest digest fixes one platform. The <b>image ID</b> you see in <code>podman images</code> is a third hash: that of the <b>config</b>.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How big is an image, really?</h4><p>Three numbers. Compressed size (what travels), unpacked size (what <code>podman images</code> shows), and the <b>unique</b> size after shared layers are counted once (<code>podman system df -v</code>).</p></div>
+    <div class="card"><h4>Why does the base image contain an "OS" if there is no kernel?</h4><p>Your app needs a C library, a shell perhaps, CA certificates, <code>/etc/passwd</code>. That userland is the base layer. The kernel is the host's (<a href="00-01-why-containers.html">lesson 00-01</a>).</p></div>
+    <div class="card"><h4>Where do images live on my machine?</h4><p>Rootless podman: under <code>~/.local/share/containers/storage</code>. A Kubernetes node: in containerd's store under <code>/var/lib/containerd</code>. Two separate stores: an image you built with podman is not on your nodes until you push or load it.</p></div>
+    <div class="card"><h4>How small can a base be?</h4><p><code>scratch</code> is the empty image: zero layers. A statically linked binary on <code>scratch</code> is a complete image. Fewer files = fewer vulnerabilities to patch.</p></div>
+    <div class="card"><h4>Is a pulled image safe because the hash matched?</h4><p>The hash proves you got what the registry has. It says nothing about who built it or what is inside. Signatures and scanning are separate tools (Module 05).</p></div>
+    <div class="card"><h4>Why not always use <code>latest</code>?</h4><p>You cannot say what is running, you cannot roll back to "the previous latest", and Kubernetes asks the registry on every container start (it downloads only the layers it does not have yet, so only when the tag moved). Fine for a quick test; wrong for anything you must reproduce.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: take an image apart</h2>
+  <div class="book-vs"><b>The book; here</b> The book never opens an image; it writes <code>image: nigelpoulton/k8sbook:1.0</code> and moves on. Here you inspect one with <b>podman</b> and <b>skopeo</b>
+    (a small tool that talks to registries without pulling; Fedora: <code>sudo dnf install skopeo</code>).</div>
+
+  <h3>Pull, and read what happened</h3>
+  <pre class="code"><span class="pr">$ </span>podman pull docker.io/library/busybox:1.37
+<span class="out">Trying to pull docker.io/library/busybox:1.37...
+Getting image source signatures
+Copying blob 90b9666d4aed done   |
+Copying config ff7a7936e9 done   |
+Writing manifest to image destination
+ff7a7936e9306ce4a789cf5523922da5e585dc1216e400efb3b6872a5137ee6b</span>
+<span class="pr">$ </span>podman images --digests docker.io/library/busybox
+<span class="out">REPOSITORY                 TAG   DIGEST                                                                   IMAGE ID      CREATED      SIZE
+docker.io/library/busybox  1.37  sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec  ff7a7936e930  5 weeks ago  4.52 MB</span></pre>
+  <p class="muted small">Example output. The tag's digest <code>sha256:a7dbc319…89ec</code> is what Docker Hub showed for <code>busybox:1.37</code> on 2026-12-02; the tag moves with every rebuild, so yours may differ: that is the point of this lesson.
+    The blob, config and image IDs here are illustrative.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line / column</th><th>What it is</th><th>Good to know</th></tr>
+      <tr><td>Copying blob …</td><td>one layer being downloaded and verified</td><td>One line per layer. <code>skipped: already exists</code> = you already have that layer from another image.</td></tr>
+      <tr><td>Copying config …</td><td>the image's config JSON</td><td>Its hash is the <b>image ID</b>.</td></tr>
+      <tr><td>Writing manifest</td><td>the packing list is stored, and the tag is recorded locally</td><td></td></tr>
+      <tr><td>DIGEST</td><td>the digest this tag had when you pulled</td><td>Use it to pin: <code>busybox@sha256:…</code>.</td></tr>
+      <tr><td>IMAGE ID</td><td>first 12 hex characters of the config's hash</td><td>Two tags with the same ID are the same image.</td></tr>
+      <tr><td>SIZE</td><td>unpacked size on disk</td><td>The download was about half: layers travel gzip-compressed.</td></tr>
+    </table>
+  </div>
+
+  <h3>The index and the manifest, straight from the registry</h3>
+  <pre class="code"><span class="pr">$ </span>skopeo inspect --raw docker://docker.io/library/busybox:1.37 | python3 -m json.tool
+<span class="out">{
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [
+        {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4",
+            "size": 610,
+            "platform": { "architecture": "amd64", "os": "linux" }
+        },
+        {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c",
+            "size": 610,
+            "platform": { "architecture": "arm64", "os": "linux", "variant": "v8" }
+        },
+        …
+    ]
+}</span>
+<span class="pr">$ </span>skopeo inspect --raw docker://docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4 | python3 -m json.tool
+<span class="out">{
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "config": {
+        "mediaType": "application/vnd.oci.image.config.v1+json",
+        "digest": "sha256:ff7a7936e9306ce4a789cf5523922da5e585dc1216e400efb3b6872a5137ee6b",
+        "size": 459
+    },
+    "layers": [
+        {
+            "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+            "digest": "sha256:90b9666d4aed1893ff122f390d8a1a8a0e3c1b8d6a0e6c1c5a5b2b2e9d4f5a11",
+            "size": 2211514
+        }
+    ]
+}</span></pre>
+  <p class="muted small">Example output, shortened. The two platform digests and the amd64 layer size (2,211,514 bytes) are the values Docker Hub listed on 2026-12-02; <code>size</code> of the manifests, the config digest and the layer digest are illustrative. The shape is what matters.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>What breaks without it</th></tr>
+      <tr><td>mediaType</td><td>says what kind of document or blob this is: index, manifest, config, layer</td><td>The client cannot tell an index from a manifest. (Older images use Docker's own types, <code>application/vnd.docker.distribution.manifest…</code>; every tool reads both.)</td></tr>
+      <tr><td>manifests[].platform</td><td>OS and CPU architecture of one entry of the index</td><td>No match for your machine: <code>no image found … for architecture</code>.</td></tr>
+      <tr><td>config.digest</td><td>points at the config JSON (command, env, user, the list of layer hashes)</td><td>The runtime does not know what to start.</td></tr>
+      <tr><td>layers[].digest</td><td>points at one compressed layer archive, bottom layer first</td><td>A missing or altered blob fails verification; the pull is refused.</td></tr>
+      <tr><td>size</td><td>bytes of the thing the digest points at</td><td>Lets a client check and show progress before it downloads.</td></tr>
+    </table>
+  </div>
+
+  <h3>The config and the layers, on your machine</h3>
+  <pre class="code"><span class="pr">$ </span>podman image inspect docker.io/library/busybox:1.37 --format '{{.Config.Cmd}} {{.Architecture}}/{{.Os}} layers: {{len .RootFS.Layers}}'
+<span class="out">[sh] amd64/linux layers: 1</span>
+<span class="pr">$ </span>podman image inspect docker.io/library/busybox:1.37 --format '{{range .RepoDigests}}{{println .}}{{end}}'
+<span class="out">docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
+docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec</span>
+<span class="pr">$ </span>podman pull docker.io/library/python:3.13-alpine
+<span class="pr">$ </span>podman history docker.io/library/python:3.13-alpine
+<span class="out">ID            CREATED      CREATED BY                                     SIZE     COMMENT
+9ef1a599f863  3 weeks ago  CMD ["python3"]                                0 B      buildkit.dockerfile.v0
+&lt;missing&gt;     3 weeks ago  RUN /bin/sh -c set -eux;  for src in idle3 …   36 B     buildkit.dockerfile.v0
+&lt;missing&gt;     3 weeks ago  RUN /bin/sh -c set -eux;   apk add --no-cac…   38.4 MB  buildkit.dockerfile.v0
+&lt;missing&gt;     3 weeks ago  ENV PYTHON_VERSION=3.13.9                      0 B      buildkit.dockerfile.v0
+&lt;missing&gt;     3 weeks ago  RUN /bin/sh -c set -eux;  apk add --no-cach…   1.1 MB   buildkit.dockerfile.v0
+&lt;missing&gt;     3 weeks ago  ENV PATH=/usr/local/bin:/usr/local/sbin:/us…   0 B      buildkit.dockerfile.v0
+&lt;missing&gt;     5 weeks ago  CMD ["/bin/sh"]                                0 B      buildkit.dockerfile.v0
+&lt;missing&gt;     5 weeks ago  ADD alpine-minirootfs-3.22.2-x86_64.tar.gz …   8.6 MB   buildkit.dockerfile.v0</span>
+<span class="pr">$ </span>podman image tree docker.io/library/python:3.13-alpine</pre>
+  <p class="muted small">Example output, shortened; versions, sizes and IDs are illustrative and change with every rebuild of the image. Read <code>history</code> from the bottom up: an Alpine base layer, then the steps of the image's build file.
+    Lines with <code>0 B</code> changed only the <b>config</b> (an environment variable, the default command); they add no layer. <code>&lt;missing&gt;</code> is normal: intermediate build images are not shipped.
+    <code>podman image tree</code> draws the same layers with their sizes and shows which are shared with other images.</p>
+
+  <h3>Pin it</h3>
+  <pre class="code"><span class="pr">$ </span>podman pull docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+<span class="pr">$ </span>podman run --rm docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec echo pinned
+<span class="out">pinned</span></pre>
+  <p class="muted small">This command gives the same bytes today, next year, and on every machine, for as long as the registry keeps that manifest. Use the digest your own <code>podman images --digests</code> printed if this one is gone.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The same name, another image (<code>latest</code> drift)</strong>
+    <p>You cannot make Docker Hub move a tag, but you can move one yourself. A local tag behaves exactly like a registry tag.</p>
+    <pre class="code"><span class="pr">$ </span>podman tag docker.io/library/busybox:1.37 localhost/lab-drift:latest
+<span class="pr">$ </span>podman run --rm localhost/lab-drift:latest cat /etc/os-release       <span class="cm"># No such file: busybox has none</span>
+<span class="pr">$ </span>podman image inspect localhost/lab-drift:latest --format '{{.Id}}'
+<span class="out">ff7a7936e9306ce4a789cf5523922da5e585dc1216e400efb3b6872a5137ee6b</span>
+<span class="pr">$ </span>podman tag docker.io/library/alpine:3.22 localhost/lab-drift:latest   <span class="cm"># "the publisher pushed a new latest"</span>
+<span class="pr">$ </span>podman run --rm localhost/lab-drift:latest cat /etc/os-release       <span class="cm"># now: Alpine Linux</span>
+<span class="pr">$ </span>podman image inspect localhost/lab-drift:latest --format '{{.Id}}'
+<span class="out">9234e8fb04c47cfe0f49931e4ac7eb76fa904e33b7f8576aec0501c085f02516</span></pre>
+    Same command, same name, different software. Nothing warned you. <b>Fix:</b> refer to the image by something that cannot move.
+    <pre class="code"><span class="pr">$ </span>podman run --rm ff7a7936e930 echo "by image ID: always busybox"
+<span class="pr">$ </span>podman run --rm docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec echo "by digest"
+<span class="pr">$ </span>podman rmi localhost/lab-drift:latest                                 <span class="cm"># removes the tag only; alpine:3.22 stays</span></pre>
+    IDs are example values: use the ones your machine prints.
+  </div>
+  <div class="tryit">
+    <strong>B. A tag that does not exist</strong>
+    <pre class="code"><span class="pr">$ </span>podman pull docker.io/library/busybox:1.99
+<span class="out">Trying to pull docker.io/library/busybox:1.99...
+Error: initializing source docker://busybox:1.99: reading manifest 1.99 in docker.io/library/busybox: manifest unknown</span></pre>
+    The registry has the repository but no manifest under that tag. In Kubernetes the same mistake shows as a Pod stuck in <code>ErrImagePull</code>, then <code>ImagePullBackOff</code>.
+    <b>Fix:</b> list the real tags: <code>skopeo list-tags docker://docker.io/library/busybox</code>. Example output; wording varies by version.
+  </div>
+  <div class="tryit">
+    <strong>C. A short name nobody can resolve</strong>
+    <pre class="code"><span class="pr">$ </span>podman pull lab-web-that-has-no-alias &lt; /dev/null
+<span class="out">Error: short-name resolution enforced but cannot prompt without a TTY</span></pre>
+    Interactively, podman would list its search registries and ask. A script has no terminal, so it stops. <b>Fix:</b> the full name, registry included.
+    Example output; the exact wording depends on your <code>registries.conf</code> and podman version.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: registry ⊃ repository ⊃ tags, the image and its layers, and the path of one pull. Screenshot it or print it.
+    Each number is a step of <a href="#pull-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Image</b> = manifest + config + layers. <b>Containerization</b> = package app and dependencies as an image, run it as a container (the book).</li>
+      <li><b>Layer</b> = a tar archive of files added or changed. Typical stack: base OS userland → libraries → your app (the book's Figure 17.1). Layers are read-only and shared between images.</li>
+      <li><b>Union + copy-on-write</b>: a path comes from the topmost layer that has it; a container's writes go to its own thin layer; a delete is a whiteout, not a removal.</li>
+      <li><b>Reference</b> = <code>[registry/]repository[:tag][@digest]</code>. No registry → Docker Hub (podman: its alias list, then it asks). No tag → <code>latest</code>.</li>
+      <li><b>Tag</b> = movable pointer. <b>Digest</b> = hash of the manifest = immutable. With both, the digest wins. Pin digests for anything you must reproduce.</li>
+      <li><b>Image index</b> = one name, one manifest per platform. A pull picks your OS and CPU.</li>
+      <li><b>Registry</b> = HTTP server of manifests (by tag or digest) and blobs (by digest). <b>OCI</b> standards make images work across Docker, podman, containerd and Kubernetes.</li>
+      <li>Kubernetes: <code>:latest</code> or no tag → <code>imagePullPolicy: Always</code>; otherwise <code>IfNotPresent</code>.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/00-02_images_registries/</code></strong>
+    You pull an image by tag, read its digest, layers and config, pull it again <b>by digest</b>, and run a container from the pinned reference.
+    Then you make a <code>latest</code> tag drift and watch the image ID change under the same name. <code>check.py</code> reads podman's image and container records and checks the digests for you.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book: assumed knowledge (chapter 1, pages 3 and 6; chapter 17, page 275)</strong>
+    Every manifest in the book has an <code>image:</code> line, and chapters 4, 6 and 17 assume you can read one. This lesson covers the book's rows: containerization = packaging app + dependencies as an image and running it as a container;
+    containerd is a stripped-down Docker that runs Docker-built images, with OCI standards shared by Docker, containerd and Kubernetes; and Figure 17.1, image layering (base OS → libraries and dependencies → app).
+    Added here, beyond the book: the manifest, config and index documents, digests, the registry API, the overlay filesystem, copy-on-write and whiteouts, short-name resolution, the pull-policy defaults, and all of section 8.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 1, ch 17 ·
+      <a href="https://github.com/opencontainers/image-spec/blob/main/manifest.md">OCI image spec: Image Manifest</a> ·
+      <a href="https://github.com/opencontainers/image-spec/blob/main/image-index.md">OCI image spec: Image Index</a> ·
+      <a href="https://github.com/opencontainers/image-spec/blob/main/config.md">OCI image spec: Image Configuration</a> ·
+      <a href="https://github.com/opencontainers/image-spec/blob/main/layer.md">OCI image spec: Layers</a> (changesets, whiteouts) ·
+      <a href="https://github.com/opencontainers/image-spec/blob/main/descriptor.md">OCI image spec: Descriptors and digests</a> ·
+      <a href="https://github.com/opencontainers/distribution-spec/blob/main/spec.md">OCI distribution spec</a> (the registry API) ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-pull.1.html">docs.podman.io: podman-pull</a> ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-image-inspect.1.html">docs.podman.io: podman-image-inspect</a> ·
+      <a href="https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md">containers-registries.conf(5)</a> (short names) ·
+      <a href="https://docs.kernel.org/filesystems/overlayfs.html">kernel.org: Overlay Filesystem</a> ·
+      <a href="https://kubernetes.io/docs/concepts/containers/images/">kubernetes.io: Images</a> (image names, <code>imagePullPolicy</code> defaults) ·
+      <a href="https://hub.docker.com/_/busybox">Docker Hub: busybox</a> (tag <code>1.37</code> and its digests, checked 2026-12-02).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="00-01-why-containers.html"><small>◀ Back</small>00-01 · Apps, VMs and containers</a>
+    <a class="next" href="00-03-namespaces-cgroups.html"><small>Next ▶</small>00-03 · Namespaces and cgroups</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="00-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, num } = K8sLab;
+
+  /* ── 2. One pull: a stepped system scene (K8sLab.scene) ──
+     Round example sizes: the three layers unpack to 75 + 110 + 2 = 187 MB and travel as 30 + 40 + 1 = 71 MB. Digests are made up and shortened. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const m = (points, down, disk, ctrs) => ({ points, down, disk, ctrs });
+    const NAME = "docker.io/library/nginx:latest";
+    const LAYERS = ["l1", "l2", "l3"];
+    const show = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: false }]));
+
+    K8sLab.scene($("pull-scene"), {
+      id: "pull", label: "One image pull: podman asks a registry for a tag, gets an image index, a manifest and the layers, stores the layers locally and starts a container with a writable layer on top",
+      size: { w: 624, h: 730 }, narrow: { layout: "column", gap: 88, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "reg", label: "Registry · docker.io", kind: "plumbing", members: ["repo"] },
+        { id: "repo", label: "Repository · library/nginx", members: ["tag", "index", "man", "blobs"], narrow: { label: "Repo · library/nginx" } },
+        { id: "store", label: "Your machine · local image store", members: ["ctr", "img"], narrow: { label: "Your machine" } },
+        { id: "ctr", label: "Container", kind: "workload", members: ["rw"] },
+        { id: "img", label: "Image · read-only layers", kind: "workload", members: ["l3", "l2", "l1"], narrow: { label: "Image · read-only" } },
+      ],
+      nodes: [
+        { id: "cli", x: 70, y: 350, kind: "plumbing", icon: "tool", label: "podman", sub: "you type a name" },
+        { id: "tag", x: 236, y: 150, kind: "spec", icon: "target", label: "Tag", sub: "latest", labelAt: "above", badgeAt: [0, 48] },
+        { id: "index", x: 356, y: 150, kind: "plumbing", icon: "table", label: "Image index", sub: "per platform", labelAt: "above", badgeAt: [0, 48] },
+        { id: "man", x: 476, y: 150, kind: "plumbing", icon: "doc", label: "Manifest", sub: "packing list", labelAt: "above", badgeAt: [0, 48] },
+        { id: "blobs", x: 548, y: 258, kind: "plumbing", icon: "db", shape: "cylinder", label: "Blobs", sub: "config + layers", labelAt: "left" },
+        { id: "rw", x: 400, y: 412, kind: "spec", icon: "doc", shape: "flat", label: "Writable layer", sub: "this container's changes", labelAt: "left" },
+        { id: "l3", x: 400, y: 540, kind: "workload", icon: "image", shape: "flat", label: "Layer 3: app", sub: "2 MB", labelAt: "left" },
+        { id: "l2", x: 400, y: 606, kind: "workload", icon: "image", shape: "flat", label: "Layer 2: libraries", sub: "110 MB", labelAt: "left" },
+        { id: "l1", x: 400, y: 672, kind: "workload", icon: "image", shape: "flat", label: "Layer 1: base OS", sub: "75 MB", labelAt: "left" },
+      ],
+      wires: [
+        { id: "cli-tag", from: "cli", to: "tag", both: true, via: [[70, 150]], labelAt: 0.75, labelOffset: [0, -14] },
+        { id: "tag-index", from: "tag", to: "index" },
+        { id: "index-man", from: "index", to: "man" },
+        { id: "man-blobs", from: "man", to: "blobs", via: [[548, 150]] },
+        { id: "blobs-l3", from: "blobs", to: "l3", via: [[548, 540]] },
+        { id: "blobs-l2", from: "blobs", to: "l2", via: [[548, 606]] },
+        { id: "blobs-l1", from: "blobs", to: "l1", via: [[548, 672]] },
+        { id: "rw-l3", from: "rw", to: "l3", dashed: true },
+      ],
+      packets: { ask: { kind: "spec", label: "a request by name (tag or digest)" }, doc: { kind: "plumbing", label: "JSON: index, manifest" }, blob: { kind: "workload", label: "layer data" } },
+      metrics: [
+        { id: "points", label: "latest → ", kind: "spec" },
+        { id: "down", label: "Downloaded", unit: "MB" },
+        { id: "disk", label: "On disk", unit: "MB" },
+        { id: "ctrs", label: "Containers", kind: "actual" },
+      ],
+      detailTitle: "On the wire", detailClass: "wire",
+      state: { nodes: { rw: { hidden: true }, l1: { hidden: true }, l2: { hidden: true }, l3: { hidden: true } } },
+      steps: [
+        { name: "Name", title: "A name is an address in four parts",
+          body: [`<code>${NAME}</code> = registry <b>docker.io</b>, repository <b>library/nginx</b>, tag <b>latest</b>.`, "podman opens an HTTPS connection to the registry and asks for the manifest of that repository under that tag.", "Nothing is on your machine yet."],
+          changes: [["+", "one HTTPS request by tag"]],
+          metrics: m("?", 0, 0, 0),
+          detail: `${S("sys", "$ podman pull")} ${S("spec", NAME)}\n\n${S("sys", "registry")}    docker.io\n${S("wl", "repository")}  library/nginx\n${S("spec", "tag")}         latest\n\n${S("spec", "GET /v2/library/nginx/manifests/latest")}`,
+          state: { focus: ["cli", "tag"], wires: { "cli-tag": { label: "by tag" } }, flows: [{ wire: "cli-tag", packet: "ask", count: 2, period: 2.2 }] } },
+        { name: "Tag", title: "The tag is a pointer to a digest",
+          body: ["The registry looks up what <code>latest</code> points at right now and answers with that document and its <b>digest</b>.", "The digest is the SHA-256 hash of the document's bytes. podman hashes what it received and compares.", "For most public images the tag points at an <b>image index</b>, not at an image."],
+          tip: { label: "Good to know", html: "<code>podman pull</code> prints this digest. From here on, nothing is addressed by tag again: every next request is by digest." },
+          changes: [["~", "latest → sha256:4c1e…"]],
+          metrics: m("4c1e…", 0, 0, 0),
+          detail: `${S("ok", "200 OK")}\nDocker-Content-Digest: ${S("spec", "sha256:4c1e…")}\nContent-Type: application/vnd.oci.image.index.v1+json\n\nsha256( body ) = 4c1e…  ${S("ok", "✓ matches")}`,
+          state: { focus: ["cli", "tag", "index"], nodes: { tag: { badge: "→ 4c1e…" } }, flows: [{ wire: "-cli-tag", packet: "doc", count: 2, period: 2.2 }, { wire: "tag-index", packet: "ask", count: 1, period: 2.2 }] } },
+        { name: "Platform", title: "The index: one name, one image per platform",
+          body: ["The index lists one manifest per OS and CPU architecture.", "podman picks the entry for <b>this</b> machine (linux/amd64 here) and asks for that manifest <b>by digest</b>.", "This is how one name works on a server, a Raspberry Pi and a laptop. No entry for your platform: the pull fails."],
+          changes: [["~", "index → manifest sha256:9a2f… (linux/amd64)"]],
+          metrics: m("4c1e…", 0, 0, 0),
+          detail: `${S("sys", "image index sha256:4c1e…")}\n  linux/amd64   ${S("spec", "sha256:9a2f…")}  ${S("ok", "← this machine")}\n  linux/arm64   sha256:77d0…\n  linux/arm/v7  sha256:e1b3…\n\n${S("spec", "GET /v2/library/nginx/manifests/sha256:9a2f…")}`,
+          state: { focus: ["index", "man"], nodes: { index: { badge: "linux/amd64" }, tag: { badge: "→ 4c1e…" } }, flows: [{ wire: "index-man", packet: "ask", count: 2, period: 2 }] } },
+        { name: "Manifest", title: "The manifest: the packing list",
+          body: ["The manifest names the image's parts by digest and size: one <b>config</b> and, bottom first, the <b>layers</b>.", "The config says how to run the image: command, environment variables, user, working directory.", "One hash (the manifest's) now fixes every byte of the image, because it contains all the other hashes."],
+          changes: [["+", "1 config, 3 layers to fetch"]],
+          metrics: m("4c1e…", 0, 0, 0),
+          detail: `${S("sys", "manifest sha256:9a2f…")}\n  config   sha256:c0f1…     7 kB\n  ${S("wl", "layer 1")}  sha256:aa11…    30 MB  ${S("sys", "base OS")}\n  ${S("wl", "layer 2")}  sha256:bb22…    40 MB  ${S("sys", "libraries")}\n  ${S("wl", "layer 3")}  sha256:cc33…     1 MB  ${S("sys", "app")}`,
+          state: { focus: ["man", "blobs"], nodes: { man: { badge: "1 config + 3 layers" }, tag: { badge: "→ 4c1e…" } }, flows: [{ wire: "man-blobs", packet: "ask", count: 3, period: 2 }] } },
+        { name: "Layers", title: "Download each blob, verify each hash",
+          body: ["Each layer is a gzip-compressed tar archive, fetched by digest. podman hashes every one as it arrives; a mismatch is refused.", "A layer you already have (from another image on the same base) is <b>not</b> downloaded again.", "71 MB travel; unpacked they take 187 MB."],
+          tip: { label: "How to see it", html: "One <code>Copying blob …</code> line per layer. <code>skipped: already exists</code> marks a shared layer." },
+          changes: [["+", "3 layers on disk"], ["~", "downloaded 0 → 71 MB"], ["~", "on disk 0 → 187 MB"]],
+          metrics: m("4c1e…", 71, 187, 0),
+          detail: `${S("spec", "GET /v2/library/nginx/blobs/sha256:aa11…")}   ${S("ok", "✓ hash matches")}\n${S("spec", "GET /v2/library/nginx/blobs/sha256:bb22…")}   ${S("ok", "✓")}\n${S("spec", "GET /v2/library/nginx/blobs/sha256:cc33…")}   ${S("ok", "✓")}\n\n${S("sys", "Copying blob aa11… done")}\n${S("sys", "Copying blob bb22… done")}\n${S("sys", "Copying blob cc33… done")}`,
+          state: { focus: ["blobs", ...LAYERS], nodes: { ...show(...LAYERS), tag: { badge: "→ 4c1e…" }, l1: { hidden: false, badge: "✓ aa11…", badgeTone: "actual" }, l2: { hidden: false, badge: "✓ bb22…", badgeTone: "actual" }, l3: { hidden: false, badge: "✓ cc33…", badgeTone: "actual" } },
+            flows: [{ wire: "blobs-l1", packet: "blob", count: 3, period: 2 }, { wire: "blobs-l2", packet: "blob", count: 3, period: 2, phase: 0.3 }, { wire: "blobs-l3", packet: "blob", count: 1, period: 2, phase: 0.6 }] } },
+        { name: "Stack", tag: "idea", title: "The image on disk: a stack of read-only layers",
+          body: ["The layers are unpacked into separate directories and stacked: base OS at the bottom, then libraries, then the app.", "Each layer holds only the files it <b>adds or changes</b>. The kernel's overlay filesystem will show the stack as one tree.", "The stack is read-only and identified by content. Another image on the same base reuses layer 1 as it is."],
+          changes: [["+", "image stored: 3 read-only layers"]],
+          metrics: m("4c1e…", 71, 187, 0),
+          detail: `${S("wl", "layer 3")}  /usr/share/nginx/html/index.html …\n${S("wl", "layer 2")}  /usr/sbin/nginx  /etc/nginx/nginx.conf  libssl …\n${S("wl", "layer 1")}  /bin/sh  /lib  /etc/passwd …\n\n${S("sys", "$ podman images")}\ndocker.io/library/nginx  latest  c0f1…  187 MB`,
+          state: { focus: LAYERS, groups: { img: { lit: true } }, nodes: { ...show(...LAYERS), tag: { badge: "→ 4c1e…" } } } },
+        { name: "Run", title: "A container = the image + one thin writable layer",
+          body: ["<code>podman run</code> does not copy the image. It adds an empty <b>writable layer</b> on top and mounts the stack as the container's <code>/</code>.", "Reads fall through to the first layer that has the file. The first <b>write</b> to a file copies it up into the writable layer: <b>copy-on-write</b>.", "Remove the container and only that thin layer is deleted."],
+          changes: [["+", "1 container, 1 writable layer"], ["~", "on disk: + a few kB"]],
+          metrics: m("4c1e…", 71, 187, 1),
+          detail: `${S("sys", "$ podman run -d --name web")} ${S("spec", NAME)}\n\n${S("spec", "writable")}  (empty)\n${S("wl", "layer 3")}   index.html\n${S("wl", "layer 2")}   nginx, nginx.conf   ${S("ok", "← read from here")}\n${S("wl", "layer 1")}   /bin/sh, libc\n\noverlay: lowerdir=l3:l2:l1, upperdir=writable`,
+          state: { focus: ["rw", ...LAYERS], nodes: { ...show(...LAYERS, "rw"), tag: { badge: "→ 4c1e…" }, rw: { hidden: false, badge: "running", badgeTone: "actual" } }, wires: { "rw-l3": { label: "reads fall through" } } } },
+        { name: "Share", title: "Three containers, still one image",
+          body: ["Start two more containers from the same image. Each gets its own writable layer; all three read the same 187 MB.", "Disk used: 187 MB plus three thin layers, not 3 × 187 MB.", "The same sharing happens between different images with a common base. It is why pulls after the first are fast."],
+          changes: [["~", "containers 1 → 3"], ["~", "on disk 187 → 187.1 MB"]],
+          metrics: m("4c1e…", 71, 187.1, 3),
+          detail: `${S("sys", "$ podman ps --size")}\nweb    2B (virtual 187MB)\nweb-2  2B (virtual 187MB)\nweb-3  2B (virtual 187MB)\n\n${S("sys", "virtual")} = image + writable layer; the image is counted once`,
+          state: { focus: ["rw", ...LAYERS], groups: { ctr: { label: "3 containers" } }, nodes: { ...show(...LAYERS, "rw"), tag: { badge: "→ 4c1e…" }, rw: { hidden: false, label: "3 writable layers", sub: "one per container", badge: "3 running", badgeTone: "actual" } }, wires: { "rw-l3": { label: "shared, read-only" } } } },
+        { name: "Drift", tag: "problem", title: "Break it: latest moved, and nobody told you",
+          body: ["The publisher releases a new version and moves <code>latest</code> to it. The registry's tag now points at <b>sha256:d7e9…</b>.", "Your machine still has the old image under the same name, and <code>podman run</code> will not ask again. A colleague who pulls today gets the new one.", "Same name, two different programs. A bug \"only on some machines\" starts here. So does a Kubernetes rollout where half the nodes run the old image."],
+          tip: { label: "How to see it", html: "<code>podman images --digests</code> on both machines: the DIGEST column differs. In Kubernetes: the Pod's <code>status.containerStatuses[].imageID</code>." },
+          changes: [["!", "latest → sha256:d7e9… in the registry"], ["!", "your copy: still 4c1e…"]],
+          metrics: m({ value: "d7e9…", tone: "fail" }, 71, 187.1, 3),
+          detail: `${S("sys", "registry, today")}       latest → ${S("bad", "sha256:d7e9…")}\n${S("sys", "your machine")}          latest → sha256:4c1e…   ${S("sys", "(pulled last month)")}\n${S("sys", "colleague's machine")}   latest → ${S("bad", "sha256:d7e9…")}   ${S("sys", "(pulled today)")}\n\n${S("bad", "one name, two images")}`,
+          state: { focus: ["cli", "tag", "rw"], groups: { repo: { tone: "fail", label: "Repository · latest was moved", narrow: { label: "Repo · tag moved" } } },
+            nodes: { ...show(...LAYERS, "rw"), tag: { tone: "fail", badge: "→ d7e9… (was 4c1e…)", badgeTone: "fail" }, rw: { hidden: false, label: "3 writable layers", sub: "still the old image", badge: "from 4c1e…" } },
+            wires: { "cli-tag": { tone: "fail", label: "latest = ?" } } } },
+        { name: "Pin", tag: "fix", title: "Fix: pin the digest",
+          body: [`Write the digest into the reference: <code>docker.io/library/nginx@sha256:4c1e…</code>. A digest cannot move: it <b>is</b> the content's hash.`, "Every machine now runs byte-identical software, and a rollback is just the previous digest.", "The price: no silent updates. Updating becomes a visible change (a new digest in your file), which is what you want in production."],
+          tip: { label: "Middle ground", html: "A precise version tag (<code>:1.29.3</code>) is better than <code>latest</code>, but still movable. Tag <b>and</b> digest (<code>:1.29.3@sha256:…</code>) reads well and stays exact." },
+          changes: [["+", "reference by digest: immutable"], ["~", "the tag no longer matters"]],
+          metrics: m("pinned", 71, 187.1, 3),
+          detail: `${S("sys", "$ podman run -d")} ${S("spec", "docker.io/library/nginx@sha256:4c1e…")}\n\n${S("spec", "GET /v2/library/nginx/manifests/sha256:4c1e…")}\n${S("ok", "200 OK")}   the same bytes, on every machine, every time\n\n${S("sys", "registry tag")}  latest → d7e9…   ${S("sys", "(not consulted)")}`,
+          state: { focus: ["cli", "index", "rw", ...LAYERS], nodes: { ...show(...LAYERS, "rw"), tag: { badge: "not consulted" }, index: { badge: "4c1e… ✓", badgeTone: "actual" }, rw: { hidden: false, label: "3 writable layers", sub: "one per container", badge: "from 4c1e… ✓", badgeTone: "actual" } },
+            wires: { "cli-tag": { label: "by digest" } }, flows: [{ path: ["cli-tag", "tag-index"], packet: "ask", count: 2, period: 2.6 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 00-02-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "00-02");
+
+  /* ── 4. Reading a reference: a "👁 See it" explainer (figure kind "chain", two chains) ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const ALIASES = { nginx: "docker.io/library/nginx", busybox: "docker.io/library/busybox", alpine: "docker.io/library/alpine", python: "docker.io/library/python" };
+    K8sLab.explain($("ref-formula"), {
+      says: `Two questions are answered from a reference, each from left to right: <b>where</b> does the image live, and <b>which version</b> of it do you mean? Whatever you leave out is filled in by a default.`,
+      readAloud: ["an image reference is", { say: "an optional registry", key: "registry" }, "then", { say: "the repository", key: "repo" }, "then", { say: "an optional tag after a colon", key: "tag" }, "and", { say: "an optional digest after an at sign", key: "digest" }],
+      symbolsTitle: "Parts of the name",
+      symbols: [
+        { symbol: P("plumbing", "registry"), name: "registry host", key: "registry", means: "The server. Recognized by a dot, a port or the word localhost before the first slash.", example: "registry.k8s.io" },
+        { symbol: P("workload", "repository"), name: "repository", key: "repo", means: "The image's path on that server. Docker Hub's official images live under library/.", example: "library/nginx" },
+        { symbol: P("spec", ": tag"), name: "tag", key: "tag", means: "A movable label inside the repository.", example: ":1.29" },
+        { symbol: P("spec", "@ digest"), name: "digest", key: "digest", means: "The manifest's SHA-256 hash. Immutable.", example: "@sha256:4c1e…" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> square brackets mean optional. A digest beats a tag; a tag beats the default <code>latest</code>.`,
+      parts: [
+        { key: "registry", fig: "explicit alias search", means: "Where to ask.", depends: "what you wrote, else the tool's defaults" },
+        { key: "repo", fig: "explicit alias search", means: "Which image there.", depends: "you. Always required" },
+        { key: "tag", fig: "tagrow deflt", means: "Which version, by a name that can move.", depends: "the publisher, at pull time" },
+        { key: "digest", fig: "digestrow", means: "Which version, exactly.", depends: "the content only" },
+      ],
+      figure: { kind: "chain", label: "How podman resolves an image reference: first the registry, then the version",
+        data: () => ({ ref: "nginx", registry: "", repo: "nginx", tag: "", digest: "" }),
+        command: (d) => `podman pull ${d.ref}`,
+        chains: [
+          { title: "Where does it live?", result: { key: "where", label: "Asks", kind: "plumbing", why: (d, row) => (row.key === "search" ? "no registry given, no alias: podman must ask you" : `${row.key === "explicit" ? "the name says so" : "podman's short-name alias list"}`) },
+            rows: [
+              { key: "explicit", label: "a registry in the name", kind: "plumbing", value: (d) => (d.registry ? `${d.registry}/${d.repo}` : ""), none: "none written" },
+              { key: "alias", label: "short-name alias", kind: "plumbing", value: (d) => (!d.registry && ALIASES[d.repo] ? ALIASES[d.repo] : ""), none: "no alias for this name" },
+              { key: "search", label: "search registries", kind: "plumbing", value: () => "asks you (no terminal: error)" },
+            ] },
+          { title: "Which version?", result: { key: "version", label: "Fetches the manifest", kind: "spec", why: (d, row) => (row.key === "digestrow" ? "immutable: the same bytes every time" : row.key === "tagrow" ? "whatever that tag points at today" : "no tag written: the default tag") },
+            rows: [
+              { key: "digestrow", label: "@digest", kind: "spec", value: (d) => d.digest, none: "none written" },
+              { key: "tagrow", label: ":tag", kind: "spec", value: (d) => (d.tag ? `tag ${d.tag}` : ""), none: "none written" },
+              { key: "deflt", label: "default", kind: "spec", value: () => "tag latest" },
+            ] },
+        ],
+        note: "Each question is checked from top to bottom. The first place that says something wins." },
+      steps: [
+        { stage: "explicit", title: "A registry in the name?", html: `<code>{ref}</code>: is there a host before the first slash? <b>{explicit}</b>.` },
+        { stage: "alias", title: "A known short name?", html: `podman's alias list says: <b>{alias}</b>.` },
+        { stage: "search", title: "Else: ask", html: `Result: podman asks <b>{where}</b>.` },
+        { stage: "digestrow", title: "A digest?", html: `<b>{digestrow}</b>. A digest, if present, ends the question.` },
+        { stage: "tagrow", title: "A tag?", html: `<b>{tagrow}</b>.` },
+        { stage: "deflt", title: "Else: latest", html: `It fetches: <b>{version}</b> ({version.why}).` },
+      ],
+      whatIf: [
+        { label: "nginx:1.29", set: { ref: "nginx:1.29", tag: "1.29" }, step: 5, html: `Still Docker Hub by alias. Version: <b>{version}</b> (before: {version.before}). Better than latest, but 1.29 moves with every patch release.` },
+        { label: "registry.k8s.io/pause:3.10", set: { ref: "registry.k8s.io/pause:3.10", registry: "registry.k8s.io", repo: "pause", tag: "3.10" }, step: 5, html: `The name carries its registry: podman asks <b>{where}</b> and nothing is guessed.` },
+        { label: "nginx:1.29@sha256:4c1e…", set: { ref: "nginx:1.29@sha256:4c1e…", tag: "1.29", digest: "sha256:4c1e…" }, step: 5, html: `Tag and digest: <b>{version}</b> wins ({version.why}). The tag row is never looked at; it is a note for humans.` },
+        { label: "my-team-app (no alias)", set: { ref: "my-team-app", repo: "my-team-app" }, step: 2, html: `No registry, no alias: <b>{where}</b>. In a script this is an error. Docker would silently try docker.io/library/my-team-app.` },
+      ],
+      whatIfReset: "Back to plain nginx",
+      whatIfHint: "Pick a reference. Watch which row answers each question.",
+      why: [
+        `<b>Why defaults at all?</b> So <code>podman run nginx</code> works on day one. The price is that the short form hides two decisions.`,
+        `<b>Why does the digest win over the tag?</b> A tag can change; a digest cannot. When both are present, only one of them can be trusted to mean the same thing tomorrow.`,
+        `<b>Why does podman ask instead of assuming Docker Hub?</b> If a name is silently tried on several registries, whoever registers that name on the first one decides what you run.`,
+      ],
+      again: [
+        { href: "#pull-1", label: "Scene, step 1", note: "the name becomes a request." },
+        { href: "#pull-10", label: "Scene, step 10", note: "pinning by digest." },
+      ],
+    });
+  }
+
+  /* ── 5. Union + copy-on-write: a "👁 See it" explainer (figure kind "html") ──
+     Files: /bin/sh in layer 1, /etc/nginx/nginx.conf in layer 2, index.html in layer 3. edit / del = what the container did. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const IMAGE_MB = 187, RW_KB = 2;
+    const conf = "/etc/nginx/nginx.conf";
+    const model = (S) => {
+      const rw = [];
+      if (S.edit) rw.push(`${conf} (your edited copy)`);
+      if (S.del) rw.push(`.wh.sh  (whiteout: hides /bin/sh)`);
+      const confFrom = S.edit ? "writable layer" : "layer 2";
+      const shFrom = S.del ? "hidden by the whiteout" : "layer 1";
+      const rwkb = S.n * (RW_KB + (S.edit ? 3 : 0));
+      return { rw, confFrom, shFrom, rwkb };
+    };
+    K8sLab.explain($("cow-formula"), {
+      says: `The layers are stacked; the container looks <b>down from the top</b> and takes the first copy of a path it finds. Writes never touch the image: they land in the container's own layer.`,
+      readAloud: [
+        ["a path's content is", { say: "the topmost", key: "top" }, { say: "layer", key: "layer" }, "that has that path"],
+        ["a write is:", { say: "copy the file up", key: "copy" }, "into the container's", { say: "writable layer", key: "rw" }, "and change the copy"],
+      ],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("workload", "layer"), name: "image layer", key: "layer", means: "A read-only directory of files added or changed by one build step.", example: "layer 2: nginx + its config" },
+        { symbol: P("spec", "writable layer"), name: "container layer", key: "rw", means: "One per container, empty at start, deleted with the container.", example: "upperdir" },
+        { symbol: P("spec", "copy up"), name: "copy-on-write", key: "copy", means: "Before the first change, the whole file is copied from its layer into the writable layer.", example: "a 1-byte edit of a 50 MB file copies 50 MB" },
+        { symbol: P("actual", "topmost"), name: "lookup order", key: "top", means: "Writable layer first, then the image layers from the newest to the base.", example: "rw → 3 → 2 → 1" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> upper hides lower. Nothing in an image layer is ever modified or removed.`,
+      parts: [
+        { key: "rw", fig: "rw", means: "Where this container's changes live.", depends: "what the container wrote" },
+        { key: "layer", fig: "l3 l2 l1", means: "Shared by every container of this image.", depends: "the image only" },
+        { key: "top", fig: "view", means: "What the container's processes see as /.", depends: "all layers, top first" },
+        { key: "copy", fig: "rw", means: "Turns a shared file into a private one.", depends: "the first write" },
+      ],
+      figure: { kind: "html", label: "An image's three layers, a container's writable layer on top, and the merged view the container sees",
+        data: () => ({ edit: 0, del: 0, n: 1 }), stages: ["layers", "rw", "view"], digits: 0,
+        render: (S, shown, h) => {
+          const M = model(S);
+          return h.title(`Looking for <code>${conf}</code> and <code>/bin/sh</code>, from the top`)
+            + h.row({ fig: "rw", at: 2, n: "rw", label: S.n > 1 ? `writable × ${S.n}` : "writable layer", kind: "spec", state: shown < 2 ? "off" : S.edit ? "win" : "skip",
+              value: `<code>${h.esc(M.rw.length ? M.rw.join(" · ") : "(empty)")}</code>` })
+            + h.row({ fig: "l3", at: 1, n: 3, label: "layer 3: app", kind: "workload", state: shown < 1 ? "off" : "skip", value: "<code>/usr/share/nginx/html/index.html</code>" })
+            + h.row({ fig: "l2", at: 1, n: 2, label: "layer 2: libraries", kind: "workload", state: shown < 1 ? "off" : S.edit ? "skip" : shown >= 3 ? "win" : "", value: `<code>${conf}</code> · <code>/usr/sbin/nginx</code>` })
+            + h.row({ fig: "l1", at: 1, n: 1, label: "layer 1: base OS", kind: "workload", state: shown < 1 ? "off" : S.del ? "skip" : "", value: "<code>/bin/sh</code> · <code>/lib/libc.so</code>" })
+            + (shown >= 3 ? h.out({ fig: "view", at: 3, tone: S.del ? "plain" : "", html: `The container sees: <code>nginx.conf</code> from <b>${M.confFrom}</b> · <code>/bin/sh</code>: <b>${M.shFrom}</b>`,
+              note: `Image layers changed: none. Disk: ${IMAGE_MB} MB image (once) + ${S.n} writable layer${S.n > 1 ? "s" : ""}.` }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { confFrom: M.confFrom, "confFrom.before": B.confFrom, shFrom: M.shFrom, "shFrom.before": B.shFrom, rwkb: M.rwkb, "rwkb.before": B.rwkb, naive: S.n * IMAGE_MB }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [
+          { label: "nginx.conf from", kind: "actual", value: M.confFrom, before: B && B.confFrom !== M.confFrom ? B.confFrom : undefined },
+          { label: "writable layers, kB", kind: "spec", value: M.rwkb, before: B && B.rwkb !== M.rwkb ? B.rwkb : undefined },
+          { label: "image, MB (stored once)", kind: "workload", value: IMAGE_MB }]; } },
+      steps: [
+        { stage: "layers", title: "The image", html: `Three read-only layers. Each holds only what its build step added.` },
+        { stage: "rw", title: "A container starts", html: `One empty writable layer goes on top. Nothing was copied.` },
+        { stage: "view", title: "The merged view", html: `Top-down lookup: <code>nginx.conf</code> comes from <b>{confFrom}</b>, <code>/bin/sh</code>: <b>{shFrom}</b>.` },
+      ],
+      whatIf: [
+        { label: "The container edits nginx.conf", set: { edit: 1 }, step: 2, html: `The file is copied up, then changed. The container now reads it from the <b>{confFrom}</b> (before: {confFrom.before}). Layer 2 is untouched: a new container sees the original again. The writable layer grew to {rwkb} kB.` },
+        { label: "The container deletes /bin/sh", set: { del: 1 }, step: 2, html: `Layer 1 cannot be changed, so a <b>whiteout</b> goes into the writable layer. <code>/bin/sh</code>: <b>{shFrom}</b>. The image is not one byte smaller.` },
+        { label: "5 containers from this image", set: { n: 5 }, step: 2, html: `Five writable layers, <b>{rwkb} kB</b> together (before: {rwkb.before} kB), on top of <b>one</b> 187 MB image: not {naive} MB. The layers are shared.` },
+        { label: "Edit and delete, 5 containers", set: { edit: 1, del: 1, n: 5 }, step: 2, html: `Each container has its own copy of the edited file and its own whiteout: {rwkb} kB of writable layers in total, the image still stored once. The other containers and the image see none of it.` },
+      ],
+      whatIfReset: "Back to one fresh container",
+      whatIfHint: "Pick one. Watch which layer answers, and the disk number.",
+      why: [
+        `<b>Why read-only layers?</b> Only something that never changes can be shared safely between images and containers, and named by its hash.`,
+        `<b>Why copy the whole file?</b> The overlay works per file, not per block. So write-heavy data (a database) belongs on a volume, not in the writable layer.`,
+        `<b>Why can a later layer not shrink the image?</b> A layer can only add to the stack. Hiding a file below costs a whiteout; the bytes stay in the lower layer.`,
+      ],
+      again: [
+        { href: "#pull-7", label: "Scene, step 7", note: "the writable layer appears." },
+        { href: "00-04-run-and-build.html", label: "00-04 Run and build", note: "each build instruction makes one of these layers." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

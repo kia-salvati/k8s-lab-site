@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03-06 · Service registration and discovery</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: amber = the Service (its name and ClusterIP), teal = Pod IPs, gray = plumbing (cluster DNS, kubelet, kube-proxy, the kernel). */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="03-01-service-theory.html">03-01 Services</a>
+  <a href="03-02-services-hands-on.html">03-02 Expose</a>
+  <a href="03-03-ingress-theory.html">03-03 Ingress</a>
+  <a href="03-04-ingress-hands-on.html">03-04 Routing</a>
+  <a href="03-05-gateway-api.html">03-05 Gateway API</a>
+  <a href="03-06-service-discovery.html">03-06 Discovery</a>
+  <a href="03-07-dns-troubleshooting.html">03-07 DNS</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 03 · Lesson 06 · ~50 min</span>
+  <h1>Service registration and discovery</h1>
+  <p class="lede">An app calls another app by a short name: <code>cer</code>. Nobody told it an IP address. Kubernetes <b>registered</b> that name when the Service was created, and <b>resolves</b> it whenever a container asks.
+    This lesson follows both halves, down to the kernel rule that turns a virtual IP into a real Pod.</p>
+
+  <div class="colorkey">
+    <span class="chip c-svcnet">the Service: its name and ClusterIP</span>
+    <span class="chip c-podnet">Pod IPs</span>
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the Service you post</span>
+    <span class="chip c-plumbing">plumbing: cluster DNS, kubelet, kube-proxy, the node's kernel</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 10, "Service discovery deep dive", sections "Setting the scene", "The service registry", "Service registration" and "Service discovery". Namespaces and troubleshooting are <a href="03-07-dns-troubleshooting.html">lesson 03-07</a>.
+    You need Services first: <a href="03-01-service-theory.html">lesson 03-01</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="discover-flow">1. See it: a name is registered, then found</h2>
+  <div class="card">
+    <div id="discover-scene"></div>
+    <p class="muted small">The apps and Service names are the book's: <code>enterprise</code> (Service <code>ent</code>) calls <code>cerritos</code> (Service <code>cer</code>). The book gives <code>cer</code> the ClusterIP <code>192.168.200.217</code>; the picture uses <code>10.96.200.217</code>, from a kind cluster's Service range.
+      Steps 10–11 are added here.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Registration is automatic</h4><p>You create a Service. The cluster DNS notices it by itself and creates the DNS records. Your app contains no registration code.</p></div>
+    <div class="card"><h4>Discovery is plain DNS</h4><p>Every container is set up to ask the cluster DNS. The app does an ordinary name lookup, as it would anywhere, and gets the Service's ClusterIP.</p></div>
+    <div class="card"><h4>The last step is in the kernel</h4><p>The ClusterIP is virtual: no route leads to it. The node's kernel catches the packet and rewrites it to a Pod IP, by rules that kube-proxy wrote.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>"Finding things on busy platforms like Kubernetes is hard; service discovery makes it easy." Most clusters run hundreds or thousands of microservices. Each sits behind its own Service for a reliable name and IP.
+      When one app talks to another, it really talks to the <b>Service in front of it</b> (the book's Figure 10.1: app-a → Service → app-b).</p></div>
+    <div class="card"><h4>Two things an app needs</h4><p>(1) A way to know the <b>name</b> of the other app, meaning the name of its Service. (2) A way to convert that name into an <b>IP address</b>.
+      Developers are responsible for the first; Kubernetes is responsible for the second.</p></div>
+    <div class="card"><h4>Four steps, one of them yours</h4><p>The book's Figure 10.2: (1) the developer configures app-a to talk to app-b; (2) app-a asks Kubernetes for app-b's IP; (3) Kubernetes returns it; (4) app-a sends requests to that IP.
+      "Step 1 is the only manual step."</p></div>
+  </div>
+  <div class="callout">
+    <strong>Where you meet it</strong>
+    In every connection string inside a cluster: <code>http://cart:8080</code>, <code>postgres://db.data:5432</code>, <code>redis.cache.svc.cluster.local:6379</code>. And in every "could not resolve host" error at 3 a.m.
+    Knowing the path a name takes is what turns that error into a two-minute fix (next lesson).
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="registry">3. The service registry is the cluster DNS</h2>
+  <p>A <b>service registry</b> keeps a list of Service names and their IP addresses; apps use it to turn names into IPs. Every Kubernetes cluster has a built-in <b>cluster DNS</b> that is this registry.</p>
+  <div class="grid">
+    <div class="card"><h4>What it is made of</h4><p>A Kubernetes-native application: two or more Pods, managed by a Deployment, fronted by a Service (the book's Figure 10.3). The Deployment is usually called <code>coredns</code> (or <code>kube-dns</code>). The Service is <b>always called <code>kube-dns</code></b>.
+      All in the Namespace <code>kube-system</code>, all labeled <code>k8s-app=kube-dns</code>.</p></div>
+    <div class="card"><h4>The software</h4><p>Usually <b>CoreDNS</b>, image <code>registry.k8s.io/coredns/coredns</code>. GKE and some other clusters use a different image and call the Pods and the Deployment <code>kube-dns</code>.
+      The Service kept the old name <code>kube-dns</code> when CoreDNS replaced the original kube-dns software, so nothing that depended on the name broke.</p></div>
+    <div class="card"><h4>It eats its own cooking</h4><p>The cluster DNS is reached through a ClusterIP Service like any other app: <code>10.96.0.10</code> on a kubeadm or kind cluster (the tenth address of the Service range). That IP is what every container is told to ask.</p></div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME                       READY   STATUS    RESTARTS   AGE
+coredns-76f75df574-d6nn5   1/1     Running   0          13d
+coredns-76f75df574-n7qzk   1/1     Running   0          13d</span>
+<span class="pr">$ </span>kubectl get deploy -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME      READY   UP-TO-DATE   AVAILABLE   AGE
+coredns   2/2     2            2           13d</span>
+<span class="pr">$ </span>kubectl get svc -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME       TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)                  AGE
+kube-dns   ClusterIP   10.96.0.10   &lt;none&gt;        53/UDP,53/TCP,9153/TCP   13d</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it shows</th><th>Good to know</th></tr>
+      <tr><td>-n kube-system</td><td>the Namespace of the cluster's own components</td><td>Not searched unless you name it.</td></tr>
+      <tr><td>-l k8s-app=kube-dns</td><td>only objects with this label: the same label on the Pods, the Deployment and the Service</td><td>One label finds all the DNS pieces, whatever the software is called.</td></tr>
+      <tr><td>coredns Pods</td><td>the DNS servers. Each one can answer every query</td><td>Two for availability. They watch the API server and keep all records in memory.</td></tr>
+      <tr><td>Deployment coredns 2/2</td><td>keeps the right number of DNS Pods running</td><td>Delete a Pod and it is replaced: the fix of last resort in lesson <a href="03-07-dns-troubleshooting.html">03-07</a>.</td></tr>
+      <tr><td>Service kube-dns</td><td>the stable address in front of them. "It gets a different IP on each cluster"</td><td>On clusters built with kubeadm (kind too) it is the 10th IP of the Service range: <code>10.96.0.10</code>.</td></tr>
+      <tr><td>53/UDP, 53/TCP</td><td>DNS: UDP for normal queries, TCP for large answers</td><td></td></tr>
+      <tr><td>9153/TCP</td><td>CoreDNS's metrics, for monitoring (Prometheus format)</td><td>Not used by apps.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book says the cluster DNS runs "on the control plane of every Kubernetes cluster". It is part of the cluster's <b>system</b> software, but its Pods are ordinary Pods in <code>kube-system</code>, scheduled like any others.
+    They often land on a control plane node (they tolerate its taint, and on a new cluster that node is ready first), yet they may run on any node. <code>kubectl get pods -n kube-system -l k8s-app=kube-dns -o wide</code> shows where yours are.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="registration">4. Service registration</h2>
+  <p>"The most important thing to know about service registration on Kubernetes is that it's automatic!" There are three steps:</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Step</th><th>Who</th><th>Example: a web app other apps will call <code>valkyrie-web</code></th></tr>
+      <tr><td>1. Give the Service a name</td><td>the developer</td><td>You put the app behind a Service called <code>valkyrie-web</code> and post it to the API server. Kubernetes makes sure the name is unique (in its Namespace).</td></tr>
+      <tr><td>2. Give the Service an IP</td><td>Kubernetes</td><td>The API server assigns a ClusterIP.</td></tr>
+      <tr><td>3. Register name and IP in the cluster DNS</td><td>Kubernetes</td><td>The cluster DNS sees the new Service and creates its records.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Why it can be automatic</h4><p>The cluster DNS is a <b>Kubernetes-native application that watches the API server</b> for new Services. Every time it sees one, it takes the name and IP and registers them.
+      So applications need no registration logic: put them behind a Service, and that is it. Delete the Service, and the records are gone.</p></div>
+    <div class="card"><h4>The whole flow (the book's Figure 10.4)</h4><p>You post a Service manifest → it is <b>authenticated and authorized</b> → Kubernetes allocates a <b>ClusterIP</b> and stores the Service in the cluster store → the cluster DNS creates the <b>DNS A and SRV records</b> →
+      <b>EndpointSlices</b> are created with the healthy Pod IPs that match the selector → <b>kube-proxy</b> on every node sees the new objects and writes local rules so traffic to the ClusterIP reaches Pods.</p></div>
+  </div>
+
+  <h3 id="records">Which DNS records a Service gets</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Record</th><th>Name</th><th>Answers with</th><th>For</th></tr>
+      <tr><td>A (IPv4) · AAAA (IPv6)</td><td><code>cer.default.svc.cluster.local</code></td><td>the Service's <b>ClusterIP</b></td><td>every normal Service. This is the record apps use</td></tr>
+      <tr><td>SRV</td><td><code>_http._tcp.cer.default.svc.cluster.local</code></td><td>the <b>port number</b> and the Service's name</td><td>every <b>named</b> port of a Service: <code>_&lt;port name&gt;._&lt;protocol&gt;.…</code>. Lets a client discover the port too</td></tr>
+      <tr><td>A / AAAA, headless Service (<code>clusterIP: None</code>)</td><td><code>cer-headless.default.svc.cluster.local</code></td><td>the IPs of <b>all Ready Pods</b> behind it, one record each</td><td>clients that pick a Pod themselves; StatefulSets (lesson <a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>)</td></tr>
+      <tr><td>CNAME, <code>type: ExternalName</code></td><td><code>my-db.default.svc.cluster.local</code></td><td>another DNS name, outside the cluster</td><td>aliases for external services</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book names A and SRV records and stops there. Not registered: Pods by their own name. A Pod gets a DNS name of its own only through a headless Service together with <code>hostname</code> and <code>subdomain</code> (StatefulSets do that for you).
+    What every Pod does have is a name made from its <b>IP address</b>: <code>&lt;ip-with-dashes&gt;.&lt;namespace&gt;.pod.cluster.local</code>, for example <code>10-244-1-9.default.pod.cluster.local</code> → 10.244.1.9. It is no use for discovery (you need the IP to build the name); it exists for things like wildcard TLS certificates. The line <code>pods insecure</code> in the CoreDNS configuration (lesson <a href="03-07-dns-troubleshooting.html#corefile">03-07</a>) switches it on: "insecure" because CoreDNS answers for any IP-shaped name without checking that such a Pod exists.
+    Besides DNS there is an older discovery channel: environment variables such as <code>CER_SERVICE_HOST</code> and <code>CER_SERVICE_PORT</code>, set in each container for the Services that existed when the Pod started. DNS has no such ordering problem.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="discovery">5. Service discovery</h2>
+  <p>The book's example: two apps, each behind a ClusterIP Service. Both Services have a ClusterIP, and the cluster DNS has registered both (the book's Figure 10.5).</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>App</th><th>Service name</th><th>ClusterIP (the book's)</th></tr>
+      <tr><td>Enterprise</td><td><code>ent</code></td><td>192.168.201.240</td></tr>
+      <tr><td>Cerritos</td><td><code>cer</code></td><td>192.168.200.217</td></tr>
+    </table>
+  </div>
+  <p>The enterprise app must send requests to cerritos. Its developers configured it with the name of the Service in front of cerritos: <code>cer</code>. The app sends to <code>cer</code>. Something must now turn <code>cer</code> into an IP.
+    "Fortunately, Kubernetes configures every container to ask the cluster DNS to convert names to IPs."</p>
+
+  <h3 id="resolv">How: the kubelet writes <code>/etc/resolv.conf</code></h3>
+  <p>On Linux, programs look names up through the resolver library, and the resolver reads <code>/etc/resolv.conf</code>. The <b>kubelet</b> writes that file into every container when it starts the Pod: the IP of the cluster DNS Service, and search domains to append to unqualified names.</p>
+  <pre class="code"><span class="pr">$ </span>cat /etc/resolv.conf
+<span class="out">search default.svc.cluster.local svc.cluster.local cluster.local
+nameserver 10.96.0.10                         </span><span class="cm">&lt;&lt;==== ClusterIP of the internal cluster DNS</span><span class="out">
+options ndots:5</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it does</th><th>Default in a Pod</th><th>What breaks without it</th></tr>
+      <tr><td>nameserver 10.96.0.10</td><td>send every DNS query to this address: the ClusterIP of the <code>kube-dns</code> Service</td><td>the cluster DNS (from the kubelet's <code>clusterDNS</code> setting)</td><td>A wrong address: every lookup times out. The two must match on every node (lesson <a href="03-07-dns-troubleshooting.html">03-07</a>).</td></tr>
+      <tr><td>search default.svc.cluster.local svc.cluster.local cluster.local</td><td>domains to append to a short name, tried in this order. The first one starts with the <b>Pod's own Namespace</b></td><td>&lt;namespace&gt;.svc.&lt;cluster domain&gt;, svc.&lt;cluster domain&gt;, &lt;cluster domain&gt;, then the node's own search domains</td><td>Without it <code>cer</code> would be looked up as just "cer", which no DNS server knows.</td></tr>
+      <tr><td>options ndots:5</td><td>a name with <b>fewer than 5 dots</b> is tried with the search domains first, and only then as written</td><td>5</td><td>With the usual Linux default (1), names like <code>cer.prod</code> or <code>cer.prod.svc</code> would skip the search list and fail.</td></tr>
+    </table>
+  </div>
+  <p>An <b>unqualified name</b> is a short name such as <code>ent</code>. Appending a search domain turns it into a <b>fully qualified domain name (FQDN)</b>: <code>ent.default.svc.cluster.local</code>.
+    Verify the nameserver line against the Service:</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get svc -n kube-system -l k8s-app=kube-dns
+<span class="out">NAME       TYPE        CLUSTER-IP   PORT(S)                  AGE
+kube-dns   ClusterIP   10.96.0.10   53/UDP,53/TCP,9153/TCP   13d</span></pre>
+
+  <h3 id="ndots">The search list and ndots, one lookup at a time</h3>
+  <div class="formula wrap rule" id="search-rule">
+    <span class="eq"><span class="s-plumbing" data-sym="dots">dots in the name</span> &lt; <span class="s-plumbing" data-sym="ndots">ndots</span> (5) → try name + each <span class="s-svcnet" data-sym="search">search domain</span>, in order; then the <span class="s-spec" data-sym="asis">name as written</span></span>
+    <span class="eq"><span class="s-plumbing" data-sym="dots">dots</span> ≥ <span class="s-plumbing" data-sym="ndots">ndots</span> → the <span class="s-spec" data-sym="asis">name as written</span> first · a trailing dot (<code>name.</code>) → the name as written only</span>
+  </div>
+  <p>The first attempt that gets an answer wins. Every attempt that fails costs a round trip to the DNS server. Open "See it" and try a short name, a name in another Namespace, and an internet name.</p>
+
+  <h3 id="dnspolicy">Not in the book: <code>dnsPolicy</code> and <code>dnsConfig</code></h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th><code>spec.dnsPolicy</code></th><th>The Pod's resolv.conf</th><th>Use</th></tr>
+      <tr><td>ClusterFirst</td><td>the cluster DNS and the search list above. Names outside the cluster domain are forwarded upstream by the cluster DNS</td><td><b>the default</b>, for nearly every Pod</td></tr>
+      <tr><td>Default</td><td>copied from the <b>node</b>: no cluster DNS, no Service names</td><td>despite its name <b>not</b> the default. For Pods that must resolve like the node does</td></tr>
+      <tr><td>ClusterFirstWithHostNet</td><td>the cluster DNS, for a Pod with <code>hostNetwork: true</code></td><td>a hostNetwork Pod with plain ClusterFirst silently falls back to <code>Default</code> and cannot resolve Services</td></tr>
+      <tr><td>None</td><td>empty: everything comes from <code>spec.dnsConfig</code></td><td>full manual control</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><code>spec.dnsConfig</code> adds to (or with <code>None</code>, replaces) the generated file: <code>nameservers</code> (at most 3), <code>searches</code> (up to 32 domains), <code>options</code> (for example <code>ndots: "2"</code>, to cut the extra lookups for an app that mostly calls internet names).</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="routing">6. ClusterIP routing: from a virtual IP to a Pod</h2>
+  <p>The cluster DNS answered with the ClusterIP of <code>cer</code>, and the app sends its request there. "However, ClusterIPs are virtual IPs that require additional magic to ensure requests eventually reach the cerritos Pods."</p>
+  <div class="grid">
+    <div class="card"><h4>The service network has no routes</h4><p>ClusterIPs are on a special network called the <b>service network</b>, and no route leads to it. No interface on any machine has such an address.</p></div>
+    <div class="card"><h4>Terminology: default gateway</h4><p>The book: a default gateway is where a system sends traffic when it has no route for it. The gateway forwards it to another device, hoping the next one has a route to the destination.</p></div>
+    <div class="card"><h4>Container → node → kernel</h4><p>The container has no route to the ClusterIP, so it sends the packet to its default gateway: the <b>node</b> it runs on. The node has no route either, so it would send it to its own default gateway.
+      But first the node's <b>kernel</b> processes the packet, "which is where the magic happens".</p></div>
+    <div class="card"><h4>kube-proxy's rules catch it</h4><p>Every node runs <b>kube-proxy</b>, a controller that watches the API server for Services and EndpointSlices and creates kernel rules that intercept ClusterIP traffic and forward it to individual Pod IPs.
+      So whenever a node's kernel handles traffic for a ClusterIP, it redirects it to the IP of a healthy Pod matching the Service's selector.</p></div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl exec -it &lt;an enterprise Pod&gt; -- ip route
+<span class="out">default via 10.244.1.1 dev eth0
+10.244.1.0/24 via 10.244.1.1 dev eth0 src 10.244.1.5
+10.244.1.1 dev eth0 scope link src 10.244.1.5</span>
+<span class="pr">$ </span>podman exec k8s-lab-worker iptables-save -t nat | grep 'default/cer'
+<span class="out">-A KUBE-SERVICES -d 10.96.200.217/32 -p tcp -m comment --comment "default/cer cluster IP" -m tcp --dport 8080 -j KUBE-SVC-…
+-A KUBE-SEP-… -p tcp -m comment --comment "default/cer" -m tcp -j DNAT --to-destination 10.244.2.9:8080
+-A KUBE-SEP-… -p tcp -m comment --comment "default/cer" -m tcp -j DNAT --to-destination 10.244.2.10:8080</span></pre>
+  <p class="muted small">Example output, shortened; not yet run on the course cluster (needs <code>ip</code> in the container image; busybox has it). The first block: the Pod's only way out is its default gateway. No line mentions <code>10.96.0.0/16</code>.
+    The second block, on the node: the rule that matches the ClusterIP, and the two rules that rewrite the destination (DNAT) to a Pod IP. In nftables mode the same lives in <code>nft list ruleset</code>. The modes and their status: <a href="03-01-service-theory.html#kube-proxy">lesson 03-01</a>.</p>
+  <div class="callout">
+    <strong>Summing up (the book's Figure 10.6)</strong>
+    The enterprise app sends to <code>cer</code>. The container converts the name by asking the cluster DNS named in its <code>/etc/resolv.conf</code>. The cluster DNS answers with the ClusterIP. The container sends the traffic to that IP; it has no route, so it goes to its default gateway, the node.
+    The node has no route either; its kernel processes the packet and redirects it to the IP of a Pod that matches the Service's label selector.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does the DNS query itself get there?</h4><p>The nameserver address is a ClusterIP too. The query to <code>10.96.0.10:53</code> takes the same path as any Service traffic: default gateway, node kernel, kube-proxy's rule, a CoreDNS Pod.</p></div>
+    <div class="card"><h4>What about names outside the cluster?</h4><p>CoreDNS answers names under the cluster domain itself and <b>forwards</b> everything else to the upstream resolvers of the node it runs on. So <code>www.example.com</code> works from a Pod, after the search list has been tried in vain.</p></div>
+    <div class="card"><h4>Why does the answer never change?</h4><p>The record points at the ClusterIP, which is fixed for the Service's life. Pods come and go behind it without any DNS update. That is why caching these answers is harmless, and why the Pod churn of lesson <a href="03-01-service-theory.html">03-01</a> never reaches clients.</p></div>
+    <div class="card"><h4>Where could an app cache go wrong?</h4><p>With <b>headless</b> Services: their records are Pod IPs, which do change. A client that caches those forever talks to dead Pods. Respect the record's lifetime (a few seconds: the CoreDNS plugin's default is 5, kubeadm's configuration sets 30).</p></div>
+    <div class="card"><h4>Why not environment variables?</h4><p>They are frozen when the container starts: a Service created later is missing, and a Service recreated with a new IP is stale. DNS is looked up at the moment of use.</p></div>
+    <div class="card"><h4>Is DNS a single point of failure?</h4><p>It is a shared dependency of everything. Hence two or more CoreDNS Pods, on different nodes when possible; large clusters add a DNS cache on every node (NodeLocal DNSCache). Scene steps 10 and 11 show what losing it looks like.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What the cluster DNS is NOT</strong>
+    Not the internet's DNS and not visible from outside: only Pods can ask it. Not a load balancer: for a normal Service it returns one fixed IP; the balancing happens in the kernel rules. Not a health checker: the name of a Service with zero Pods still resolves.
+    Not where your public hostnames live (that is your DNS provider, lessons <a href="03-03-ingress-theory.html">03-03</a> to <a href="03-05-gateway-api.html">03-05</a>). And not access control: any Pod may look up any Service in any Namespace.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: watch a name being registered and resolved</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods,deploy,svc -n kube-system -l k8s-app=kube-dns -o wide
+<span class="pr">$ </span>kubectl apply -f apps.yml                     <span class="cm"># the book's two apps: Deployments enterprise and cerritos, Services ent and cer (lab file)</span>
+<span class="pr">$ </span>kubectl get svc ent cer
+<span class="out">NAME   TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)    AGE
+ent    ClusterIP   10.96.201.240   &lt;none&gt;        8080/TCP   10s
+cer    ClusterIP   10.96.200.217   &lt;none&gt;        8080/TCP   10s</span>
+<span class="pr">$ </span>kubectl exec deploy/enterprise -- cat /etc/resolv.conf
+<span class="out">search default.svc.cluster.local svc.cluster.local cluster.local
+nameserver 10.96.0.10
+options ndots:5</span>
+<span class="pr">$ </span>kubectl run dns --image=busybox:1.37 --restart=Never -- sleep 1d
+<span class="pr">$ </span>kubectl exec dns -- nslookup cer
+<span class="out">Server:    10.96.0.10
+Address:   10.96.0.10:53
+
+Name:      cer.default.svc.cluster.local
+Address:   10.96.200.217</span>
+<span class="pr">$ </span>kubectl exec dns -- nslookup -type=srv _http._tcp.cer.default.svc.cluster.local
+<span class="out">_http._tcp.cer.default.svc.cluster.local   service = 0 100 8080 cer.default.svc.cluster.local</span>
+<span class="pr">$ </span>kubectl exec dns -- wget -qO- cer:8080</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl exec deploy/enterprise -- …</td><td>runs the command in one Pod of the Deployment (kubectl picks one)</td><td><code>--</code> separates kubectl's flags from the command.</td></tr>
+      <tr><td>nslookup cer</td><td>asks the DNS server in resolv.conf for the name, using the search list</td><td><code>Server</code> = who answered: the cluster DNS. <code>Name</code> = the FQDN that matched. <code>Address</code> = the ClusterIP. Compare it with <code>kubectl get svc cer</code>.</td></tr>
+      <tr><td>nslookup -type=srv _http._tcp.…</td><td>asks for the SRV record of the port named <code>http</code></td><td><code>0 100 8080 name</code> = priority, weight, <b>port</b>, target. Only named ports get one.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output (your ClusterIPs differ; busybox's <code>nslookup</code> prints in a slightly different layout from the one in the book's troubleshooting image, and may add lines for record types that do not exist). Not yet run on the course cluster.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The registry goes away</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n kube-system scale deployment coredns --replicas=0
+<span class="pr">$ </span>kubectl exec dns -- nslookup cer
+<span class="out">;; connection timed out; no servers could be reached</span>
+<span class="pr">$ </span>kubectl exec dns -- wget -qO- -T 3 cer:8080
+<span class="out">wget: bad address 'cer:8080'</span>
+<span class="pr">$ </span>kubectl exec dns -- wget -qO- -T 3 10.96.200.217:8080      <span class="cm"># by ClusterIP: still works</span></pre>
+    With no DNS Pods, the <code>kube-dns</code> Service has no endpoints. Names stop resolving for <b>every</b> Pod in the cluster; Services themselves are untouched, as the last command shows. Only do this on a lab cluster.
+    <b>Fix:</b> <code>kubectl -n kube-system scale deployment coredns --replicas=2</code>, wait for <code>2/2</code>, look up again.
+  </div>
+  <div class="tryit">
+    <strong>B. A Pod that does not ask the cluster DNS</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl run nodedns --image=busybox:1.37 --restart=Never --overrides='{"spec":{"dnsPolicy":"Default"}}' -- sleep 1d
+<span class="pr">$ </span>kubectl exec nodedns -- cat /etc/resolv.conf            <span class="cm"># the node's file: no 10.96.0.10, no svc.cluster.local</span>
+<span class="pr">$ </span>kubectl exec nodedns -- nslookup cer
+<span class="out">** server can't find cer: NXDOMAIN</span></pre>
+    <code>dnsPolicy: Default</code> copies the node's resolver settings. The Pod can reach <code>cer</code> by IP, but cannot find it by name. The same happens, silently, to a <code>hostNetwork: true</code> Pod left on <code>ClusterFirst</code>.
+    <b>Fix:</b> leave <code>dnsPolicy</code> alone (ClusterFirst), or <code>ClusterFirstWithHostNet</code> for hostNetwork Pods. <code>kubectl delete pod nodedns</code>.
+    <span class="muted small">Example output for A and B; exact wording depends on the image's tools.</span>
+  </div>
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -f apps.yml
+<span class="pr">$ </span>kubectl delete pod dns
+<span class="pr">$ </span>kubectl get deploy -n kube-system coredns            <span class="cm"># must be back at 2/2</span></pre>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: registration on the left, discovery on the right, and the kernel rule that finishes the job. Each number is a step of <a href="#discover-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Apps talk to the Service in front of another app. They need its <b>name</b> (the developer's job) and a way to turn it into an <b>IP</b> (Kubernetes's job).</li>
+      <li>Service registry = the cluster DNS: <code>coredns</code> Pods and Deployment behind the Service <code>kube-dns</code> (10.96.0.10; 53/UDP, 53/TCP, 9153 metrics), in <code>kube-system</code>, label <code>k8s-app=kube-dns</code>.</li>
+      <li>Registration: you name the Service → the API server assigns a ClusterIP → the cluster DNS, watching the API, creates A and SRV records. Then EndpointSlices, then kube-proxy's rules on every node.</li>
+      <li>Discovery: the kubelet writes <code>/etc/resolv.conf</code> into every container: <code>nameserver</code> = the kube-dns ClusterIP, <code>search</code> = &lt;namespace&gt;.svc.cluster.local …, <code>options ndots:5</code>.</li>
+      <li>A short name gets the search domains appended: <code>cer</code> → <code>cer.default.svc.cluster.local</code>. Fewer than 5 dots = search list first.</li>
+      <li>ClusterIPs are virtual, on a service network with no routes: container → default gateway → node kernel → kube-proxy's rule rewrites to a Pod IP.</li>
+      <li><code>dnsPolicy</code>: ClusterFirst is the default; <code>Default</code> means "like the node"; hostNetwork Pods need ClusterFirstWithHostNet.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/03-06_service_discovery/</code></strong>
+    You look at the DNS Pods, Deployment and Service, complete the Services <code>ent</code> and <code>cer</code> for the book's two apps (with a named port), read a container's <code>resolv.conf</code>, resolve A and SRV records, compare a headless Service,
+    read the Pod's route table and the node's rule for the ClusterIP. Break-its: scale CoreDNS to zero (names fail, IPs work), and a Pod with <code>dnsPolicy: Default</code>.
+    <code>check.py</code> reads the DNS Deployment, the <code>kube-dns</code> Service and its EndpointSlices, and your two Services.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 10: "Service discovery deep dive", "Setting the scene", "The service registry", "Service registration", "Service discovery", "Chapter summary" (pages 143–151, 159)</strong>
+    This lesson covers the first four sections and the summary. Added here, beyond the book: where the DNS Pods really run, the record types in full (AAAA, SRV format, headless, ExternalName), environment variables,
+    what each resolv.conf line does and its default, the ndots walk-through, <code>dnsPolicy</code> and <code>dnsConfig</code>, upstream forwarding, the route table and the node's rules, and two break-its.
+    Labeled in place: the book's ClusterIPs versus a kind cluster's; "on the control plane".
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 10 ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/">kubernetes.io: DNS for Services and Pods</a> (A/AAAA and SRV record forms; headless; the resolv.conf example and "kubelet configures this file for each Pod"; "'Default' is not the default DNS policy"; ClusterFirstWithHostNet; dnsConfig: at most 3 nameservers, up to 32 search domains) ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/service/#discovering-services">kubernetes.io: Service · Discovering services</a> (environment variables and their ordering caveat; DNS) ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/">kubernetes.io: Debugging DNS Resolution</a> ("The Service for CoreDNS is named kube-dns, for backward compatibility") ·
+      <a href="https://kubernetes.io/docs/reference/networking/virtual-ips/">kubernetes.io: Virtual IPs and Service Proxies</a> ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/nodelocaldns/">kubernetes.io: NodeLocal DNSCache</a> ·
+      <a href="https://coredns.io/plugins/kubernetes/">coredns.io: the kubernetes plugin</a> (<code>ttl</code>: "The default is 5 seconds") ·
+      <a href="https://man7.org/linux/man-pages/man5/resolv.conf.5.html">resolv.conf(5)</a> (search list, <code>ndots</code>).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="03-05-gateway-api.html"><small>◀ Back</small>03-05 · Gateway API: the successor to Ingress (today)</a>
+    <a class="next" href="03-07-dns-troubleshooting.html"><small>Next ▶</small>03-07 · DNS across Namespaces and troubleshooting</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="03-06-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: registration (steps 1–4), discovery (5–9), the registry going away (10–11) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (knows, ip, dns, sent) => ({ knows, ip, dns, sent });
+    const CIP = "10.96.200.217";
+    const D = {
+      name: `${S("spec", "kind: Service")}
+${S("spec", "metadata: { name: cer }")}             ${S("sys", "# the name: the developer's job")}
+${S("spec", "spec:")}
+${S("spec", "  selector: { app: cerritos }")}
+${S("spec", "  ports: [{ name: http, port: 8080 }]")}
+${S("sys", "$ kubectl apply -f apps.yml")}
+${S("sys", "API server: authenticated, authorized")}`,
+      ip: `${S("sys", "$ kubectl get svc cer")}
+NAME   TYPE        CLUSTER-IP      PORT(S)
+cer    ClusterIP   ${S("svc", CIP)}   8080/TCP
+
+${S("sys", "API server:")}
+  allocates ${S("svc", CIP)} from 10.96.0.0/16
+  stores the Service in the cluster store`,
+      reg: `${S("sys", "cluster DNS (CoreDNS), watching the API:")}
+  + Service default/cer
+${S("sys", "records it now answers:")}
+  cer.default.svc.cluster.local.             A    ${S("svc", CIP)}
+  _http._tcp.cer.default.svc.cluster.local.  SRV  0 100 8080 cer.default.svc.cluster.local.
+${S("sys", "# no registration code in the app")}`,
+      slices: `${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=cer")}
+NAME        ADDRESSTYPE   PORTS   ENDPOINTS
+cer-4kq8m   IPv4          8080    ${S("pod", "10.244.2.9,10.244.2.10")}
+
+${S("sys", "kube-proxy, on every node:")}
+  ${S("svc", `${CIP}:8080`)} → ${S("pod", "10.244.2.9:8080")} | ${S("pod", "10.244.2.10:8080")}`,
+      resolv: `${S("sys", "enterprise $ cat /etc/resolv.conf")}      ${S("sys", "# written by the kubelet")}
+search default.svc.cluster.local svc.cluster.local cluster.local
+nameserver ${S("svc", "10.96.0.10")}
+options ndots:5
+
+${S("sys", "$ kubectl get svc -n kube-system kube-dns")}
+kube-dns   ClusterIP   ${S("svc", "10.96.0.10")}   53/UDP,53/TCP,9153/TCP`,
+      query: `${S("sys", "the app: connect to")} cer:8080
+${S("sys", "resolver:")} "cer" has 0 dots  (fewer than ndots 5)
+          → append the first search domain
+${S("sys", "query to 10.96.0.10:53")}
+  ${S("svc", "cer.default.svc.cluster.local.")}   A ?`,
+      answer: `${S("sys", "answer from the cluster DNS")}
+  cer.default.svc.cluster.local.   30   IN   A   ${S("svc", CIP)}
+
+${S("sys", "the app now knows:")}  cer = ${S("svc", CIP)}
+${S("sys", "# one query, one answer: the first search domain matched")}`,
+      noroute: `${S("sys", "enterprise $ ip route")}
+default via 10.244.1.1 dev eth0
+10.244.1.0/24 via 10.244.1.1 dev eth0
+
+packet:  10.244.1.5 → ${S("svc", `${CIP}:8080`)}
+${S("sys", "no route for 10.96.x.x → default gateway = the node")}
+${S("sys", "the node has no route either → its kernel looks at it")}`,
+      rewrite: `${S("sys", "worker 1 # iptables-save -t nat | grep default/cer")}
+-d ${S("svc", CIP)} --dport 8080       → KUBE-SVC-…
+KUBE-SEP-…  DNAT → ${S("pod", "10.244.2.9:8080")}
+KUBE-SEP-…  DNAT → ${S("pod", "10.244.2.10:8080")}
+
+packet:  10.244.1.5 → ${S("pod", "10.244.2.10:8080")}     ${S("ok", "200 OK")}`,
+      down: `${S("sys", "$ kubectl -n kube-system get deploy coredns")}
+coredns   ${S("bad", "0/0")}
+${S("sys", "enterprise $ nslookup cer")}
+${S("bad", ";; connection timed out; no servers could be reached")}
+${S("sys", "enterprise $ wget -qO- cer:8080")}
+${S("bad", "wget: bad address 'cer:8080'")}
+${S("sys", `enterprise $ wget -qO- ${CIP}:8080`)}   ${S("ok", "200 OK")}`,
+      back: `${S("sys", "$ kubectl -n kube-system scale deployment coredns --replicas=2")}
+${S("sys", "$ kubectl -n kube-system get deploy coredns")}
+coredns   ${S("ok", "2/2")}
+${S("sys", "$ kubectl get endpointslices -n kube-system -l k8s-app=kube-dns")}
+kube-dns-jb72g   IPv4   9153,53,53   10.244.0.3,10.244.0.4
+${S("sys", "enterprise $ nslookup cer")}
+Address: ${S("svc", CIP)}`,
+    };
+    K8sLab.scene($("discover-scene"), {
+      id: "discover", label: "kubectl outside; the API server and the Service cer on the control plane; the cluster DNS in kube-system; the enterprise Pod and the node's kernel rules on worker 1; the cerritos Pods on worker 2",
+      size: { w: 640, h: 560 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "ks", "w1", "w2"] },
+        { id: "cp", label: "Control plane node · API objects", kind: "plumbing", members: ["api", "svc"], narrow: { label: "Control plane" } },
+        { id: "ks", label: "ns kube-system", members: ["dns"] },
+        { id: "w1", label: "Worker node 1", members: ["app", "kern"], narrow: { label: "Worker 1" } },
+        { id: "w2", label: "Worker node 2", members: ["cer"], narrow: { label: "Worker 2" } },
+      ],
+      nodes: [
+        { id: "kubectl", x: 52, y: 150, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "the developer" },
+        { id: "api", x: 236, y: 150, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "svc", x: 384, y: 150, kind: "svcnet", icon: "service", label: "Service cer", sub: "10.96.200.217", badgeAt: [0, -50] },
+        { id: "dns", x: 566, y: 150, kind: "plumbing", icon: "dns", label: "Cluster DNS", sub: "kube-dns 10.96.0.10", badgeAt: [0, -50] },
+        { id: "app", x: 236, y: 440, kind: "workload", icon: "pod", label: "Pod enterprise", sub: "calls \"cer\"", badgeAt: [0, -50] },
+        { id: "kern", x: 404, y: 440, kind: "plumbing", icon: "proxy", label: "Node kernel", sub: "kube-proxy's rules", badgeAt: [0, -50] },
+        { id: "cer", x: 572, y: 440, kind: "workload", icon: "pod", label: "Pods cerritos", sub: "10.244.2.9 · .10" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", labelOffset: [0, -14] },
+        { id: "api-svc", from: "api", to: "svc" },
+        { id: "svc-dns", from: "svc", to: "dns", dashed: true, labelOffset: [0, -14] },
+        { id: "svc-kern", from: "svc", to: "kern", dashed: true },
+        { id: "app-dns", from: "app", to: "dns", both: true, labelAt: 0.42, labelOffset: [0, -16] },
+        { id: "app-kern", from: "app", to: "kern", labelOffset: [0, 54] },
+        { id: "kern-cer", from: "kern", to: "cer", labelOffset: [0, 54] },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "plumbing", label: "watched through the API server" },
+        q: { kind: "svcnet", label: "a DNS query or answer; traffic to a ClusterIP" },
+        pod: { kind: "podnet", label: "addressed to a Pod IP" },
+      },
+      metrics: [
+        { id: "knows", label: "The app knows" },
+        { id: "ip", label: "ClusterIP" },
+        { id: "dns", label: "DNS Pods", kind: "actual" },
+        { id: "sent", label: "Packet to" },
+      ],
+      detailTitle: "Files, commands and packets", detailClass: "wire",
+      state: { nodes: { svc: hide } },
+      steps: [
+        { name: "Name", title: "Registration 1: the developer names the Service",
+          body: ["The cerritos app must be reachable as <code>cer</code>. You write a Service with that name and post it to the API server.", "It is authenticated and authorized like any request.", "Choosing the name is the only part of registration that is yours."],
+          metrics: nums("–", "–", "2/2", "–"), detail: D.name,
+          state: { focus: ["kubectl", "api"], wires: { "k-api": { label: "Service cer" } }, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }], cycle: 6 } },
+        { name: "IP", title: "Registration 2: Kubernetes gives it a ClusterIP",
+          body: ["The API server allocates a free address from the Service range and stores the Service in the cluster store.", "The name <code>cer</code> must be unique among the Services of its Namespace.", "Name and IP now exist, as an object. Nothing can find it by name yet."],
+          changes: [["+", "Service <code>cer</code>: ClusterIP 10.96.200.217"]],
+          metrics: nums("–", CIP, "2/2", "–"), detail: D.ip,
+          state: { focus: ["api", "svc"], nodes: { svc: { hidden: false, badge: "new", badgeTone: "spec" } }, flows: [{ wire: "api-svc", packet: "obj", once: true, period: 1 }], cycle: 6 } },
+        { name: "Register", tag: "idea", title: "Registration 3: the cluster DNS registers it by itself",
+          body: ["The <b>cluster DNS</b> (CoreDNS Pods behind the Service <code>kube-dns</code>) watches the API server for Services.", "It sees <code>cer</code> and from then on answers for it: an <b>A record</b> name → ClusterIP, and an <b>SRV record</b> for its named port.", "The app did nothing. No registration code, no agent, no config file."],
+          changes: [["+", "DNS A: cer.default.svc.cluster.local → 10.96.200.217"], ["+", "DNS SRV: _http._tcp.cer… → port 8080"]],
+          metrics: nums("–", CIP, "2/2", "–"), detail: D.reg,
+          state: { focus: ["svc", "dns"], nodes: { svc: show, dns: { badge: "A + SRV for cer", badgeTone: "svcnet" } }, wires: { "svc-dns": { label: "watch" } },
+            flows: [{ wire: "svc-dns", packet: "watch", count: 2, period: 2.4 }] } },
+        { name: "Slices", title: "And the data path: EndpointSlices and kube-proxy",
+          body: ["The EndpointSlice controller lists the healthy cerritos Pods that match the Service's selector.", "kube-proxy on <b>every node</b> sees the Service and its slices, and writes kernel rules: ClusterIP → those Pod IPs.", "That completes the book's registration flow (its Figure 10.4)."],
+          changes: [["+", "EndpointSlice: 10.244.2.9, 10.244.2.10"], ["+", "rules for 10.96.200.217 on every node"]],
+          metrics: nums("–", CIP, "2/2", "–"), detail: D.slices,
+          state: { focus: ["svc", "kern", "cer"], nodes: { svc: show, kern: { badge: "rule: cer → 2 Pods", badgeTone: "svcnet" } },
+            flows: [{ wire: "svc-kern", packet: "watch", count: 2, period: 2.4 }] } },
+        { name: "resolv", tag: "idea", title: "Discovery 0: every container is told whom to ask",
+          body: ["When the <b>kubelet</b> starts a Pod, it writes <code>/etc/resolv.conf</code> into each container.", "<code>nameserver</code>: the ClusterIP of the <code>kube-dns</code> Service. <code>search</code>: domains to append to short names, starting with the Pod's own Namespace. <code>options ndots:5</code>.", "So every app in the cluster asks the cluster DNS, without knowing it."],
+          metrics: nums("\"cer\"", CIP, "2/2", "–"), detail: D.resolv,
+          state: { focus: ["app", "dns"], nodes: { svc: show, app: { badge: "nameserver 10.96.0.10", badgeTone: "plumbing" } } } },
+        { name: "Query", title: "Discovery 1: the app asks for \"cer\"",
+          body: ["The enterprise app connects to <code>cer:8080</code>. All it has is the name its developers configured.", "The container's resolver appends the first search domain and sends the query to the nameserver: <code>cer.default.svc.cluster.local</code>?", "(The query goes to a ClusterIP itself, so it travels the same road as step 8.)"],
+          metrics: nums("\"cer\"", CIP, "2/2", "DNS :53"), detail: D.query,
+          state: { focus: ["app", "dns"], nodes: { svc: show }, wires: { "app-dns": { label: "cer.default.svc.cluster.local ?", narrow: { label: "cer… ?" } } },
+            flows: [{ wire: "app-dns", packet: "q", count: 2, period: 2.6 }] } },
+        { name: "Answer", title: "Discovery 2: the cluster DNS returns the ClusterIP",
+          body: ["The cluster DNS has the record from step 3 and answers: <code>10.96.200.217</code>.", "The answer is the Service's ClusterIP, never a Pod IP (for a normal Service). It stays the same as long as the Service exists.", "Kubernetes's half of the book's four steps is done: name → IP."],
+          changes: [["~", "the app knows: \"cer\" → 10.96.200.217"]],
+          metrics: nums(CIP, CIP, "2/2", "–"), detail: D.answer,
+          state: { focus: ["app", "dns"], nodes: { svc: show, app: { badge: "cer = 10.96.200.217", badgeTone: "svcnet" } }, wires: { "app-dns": { label: "A 10.96.200.217" } },
+            flows: [{ wire: "-app-dns", packet: "q", count: 2, period: 2.6 }] } },
+        { name: "No route", title: "The packet: to a network with no routes",
+          body: ["The app sends its request to <code>10.96.200.217:8080</code>. ClusterIPs are on the <b>service network</b>, and no route leads there.", "A system with no route sends to its <b>default gateway</b>. For the container, that is the node it runs on.", "The node has no route to the service network either. But its <b>kernel</b> gets to look at the packet first."],
+          metrics: nums(CIP, CIP, "2/2", CIP), detail: D.noroute,
+          state: { focus: ["app", "kern"], nodes: { svc: show, kern: { badge: "the Pod's default gateway", badgeTone: "plumbing" }, app: { badge: "to 10.96.200.217:8080", badgeTone: "svcnet" } },
+            flows: [{ wire: "app-kern", packet: "q", count: 2, period: 2.4 }] } },
+        { name: "Rewrite", title: "The kernel rule turns the ClusterIP into a Pod IP",
+          body: ["kube-proxy's rule matches the destination <code>10.96.200.217:8080</code>.", "The kernel picks one of the Service's healthy Pods and <b>rewrites the destination</b> to its IP. Now it is an ordinary packet on the Pod network, and it is routed to worker 2.", "The app believes it talked to <code>cer</code>. It reached one cerritos Pod."],
+          changes: [["~", "destination 10.96.200.217 → 10.244.2.10"]],
+          metrics: nums(CIP, CIP, "2/2", "10.244.2.10"), detail: D.rewrite,
+          state: { focus: ["app", "kern", "cer"], nodes: { svc: show, kern: { badge: "DNAT → 10.244.2.10", badgeTone: "podnet" }, app: { badge: "to 10.96.200.217:8080", badgeTone: "svcnet" } },
+            flows: [{ wire: "app-kern", packet: "q", count: 2, period: 2.6 }, { wire: "kern-cer", packet: "pod", count: 2, period: 2.6, phase: 0.5 }] } },
+        { name: "DNS down", tag: "problem", title: "Break it: the cluster DNS has no Pods",
+          body: ["Both CoreDNS Pods are gone (scaled to 0, crashed, or unreachable).", "The Service <code>kube-dns</code> has no endpoints: every lookup in the cluster times out. Apps report \"bad address\" or \"temporary failure in name resolution\".", "Services still work: by <b>IP</b> the request arrives. Only the name → IP step is broken, for everyone at once."],
+          tip: { label: "How to see it", html: "<code>kubectl get deploy,pods -n kube-system -l k8s-app=kube-dns</code>, then <code>kubectl get endpointslices -n kube-system -l k8s-app=kube-dns</code>: no endpoints." },
+          changes: [["!", "cluster DNS: 0 Pods Ready"]],
+          metrics: nums({ value: "no IP", tone: "fail" }, CIP, { value: "0/2", tone: "fail" }, "–"), detail: D.down,
+          state: { focus: ["app", "dns"], nodes: { svc: show, dns: { tone: "fail", badge: "0 Pods", badgeTone: "fail" }, app: { badge: "bad address 'cer'", badgeTone: "fail" } }, groups: { ks: { tone: "fail" } },
+            wires: { "app-dns": { label: "timed out", tone: "fail", cut: true } }, flows: [{ wire: "app-dns", packet: "q", count: 2, period: 2.6 }] } },
+        { name: "DNS back", tag: "fix", title: "Fix: get the DNS Pods back",
+          body: ["The DNS servers are Pods of a Deployment: scale it back, or delete stuck Pods and let the Deployment replace them.", "As soon as one CoreDNS Pod is Ready, <code>kube-dns</code> has an endpoint again and lookups succeed.", "The records need no rebuilding: a fresh CoreDNS reads all Services from the API when it starts."],
+          changes: [["~", "cluster DNS: 0 → 2 Pods Ready"]],
+          metrics: nums(CIP, CIP, "2/2", "–"), detail: D.back,
+          state: { focus: ["app", "dns", "api"], nodes: { svc: show, dns: { badge: "2 Pods Ready", badgeTone: "actual" } }, wires: { "app-dns": { label: "A 10.96.200.217" } },
+            flows: [{ wire: "app-dns", packet: "q", count: 1, period: 2.6 }, { wire: "-app-dns", packet: "q", count: 1, period: 2.6, phase: 0.5 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "03-06");
+
+  /* ── 5. the search list and ndots: a "👁 See it" explainer (figure kind "chain") ──
+     The Pod is in Namespace default. name = what the app asks for · dots = the dots in it · abs = 1 for a trailing dot.
+     Each row is one attempt; the first attempt that the DNS server can answer wins. queries = how many attempts were sent (a precomputed token for the texts). */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const NDOTS = 5, SEARCH = ["default.svc.cluster.local", "svc.cluster.local", "cluster.local"];
+    const KNOWN = {
+      "cer.default.svc.cluster.local": "10.96.200.217", "ent.default.svc.cluster.local": "10.96.201.240",
+      "ent.prod.svc.cluster.local": "10.96.147.32", "kube-dns.kube-system.svc.cluster.local": "10.96.0.10",
+      "www.example.com": "an internet address (forwarded upstream)",
+    };
+    const bare = (d) => d.name.replace(/\.$/, "");
+    const asIsFirst = (d) => Boolean(d.abs) || d.dots >= NDOTS;
+    const viaSearch = (d, k) => (d.abs ? "" : KNOWN[`${bare(d)}.${SEARCH[k]}`] || "");
+    const row = (k) => ({ key: `s${k + 1}`, label: `name + .${SEARCH[k]}`, kind: "svcnet",
+      value: (d) => (asIsFirst(d) && KNOWN[bare(d)] ? "" : viaSearch(d, k)),
+      show: (d) => (d.abs ? "not tried: the trailing dot switches the search list off" : viaSearch(d, k) ? `${bare(d)}.${SEARCH[k]} → ${viaSearch(d, k)}` : `${bare(d)}.${SEARCH[k]} → NXDOMAIN`) });
+    K8sLab.explain($("search-rule"), {
+      says: `A resolver does not just ask for the name you typed. With few dots in the name it first tries the name with each <b>search domain</b> glued on, in order. That is what makes short Service names work, and it is why some lookups cost four queries instead of one.`,
+      readAloud: [
+        ["if", { say: "the dots in the name", key: "dots" }, "are fewer than", { say: "ndots, five,", key: "ndots" }, "try the name plus each", { say: "search domain", key: "search" }, "in order, then", { say: "the name as written", key: "asis" }],
+        ["with at least", { say: "ndots", key: "ndots" }, "dots:", { say: "the name as written", key: "asis" }, "first; with a trailing dot: only the name as written"],
+      ],
+      symbolsTitle: "Parts of resolv.conf",
+      symbols: [
+        { symbol: P("svcnet", "search"), name: "the search list", key: "search", means: "Domains appended to a name, tried left to right. In a Pod of Namespace default: <code>default.svc.cluster.local svc.cluster.local cluster.local</code>.", example: "cer + .default.svc.cluster.local" },
+        { symbol: P("plumbing", "ndots:5"), name: "the threshold", key: "ndots", means: "A name with fewer dots than this goes through the search list <b>first</b>. Linux's usual default is 1; Kubernetes sets 5.", example: "cer.prod has 1 dot: search first" },
+        { symbol: P("plumbing", "dots"), name: "dots in the name", key: "dots", means: "Just count them. <code>cer</code>: 0. <code>ent.prod.svc.cluster.local</code>: 4.", example: "4 < 5" },
+        { symbol: P("spec", "name."), name: "a trailing dot", key: "asis", means: "Marks the name as complete (absolute): no search domain is ever appended.", example: "www.example.com." },
+        { symbol: "NXDOMAIN", name: "no such name", means: "The DNS server's answer when the name does not exist. The resolver then tries the next candidate.", example: "www.example.com.svc.cluster.local" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> why 5? The longest name you would write without it being complete is <code>_http._tcp.cer.prod.svc</code>-style: up to 4 dots. A full Service name has 4 dots as well, so even it takes the search path first.`,
+      parts: [
+        { key: "dots", fig: "first", means: "Decides the order of attempts.", depends: "the name the app uses" },
+        { key: "ndots", fig: "first", means: "Where the line is.", depends: "the kubelet; you, through dnsConfig" },
+        { key: "search", fig: "s1 s2 s3", means: "Makes short names and <code>svc.namespace</code> names work.", depends: "the Pod's Namespace" },
+        { key: "asis", fig: "first last", means: "The name exactly as typed.", depends: "the app" },
+      ],
+      figure: { kind: "chain", label: "The attempts a container's resolver makes for one name, in order, until the DNS server knows one",
+        data: () => ({ name: "cer", dots: 0, abs: 0, queries: 1 }),
+        command: (d) => `nslookup ${d.name}        # in a Pod of Namespace default · ndots:5`,
+        rows: [
+          { key: "first", label: "as written, first (only with ≥ 5 dots or a trailing dot)", kind: "spec",
+            value: (d) => (asIsFirst(d) ? KNOWN[bare(d)] || "" : ""),
+            show: (d) => (!asIsFirst(d) ? `skipped: ${d.dots} dot(s), fewer than ${NDOTS}` : KNOWN[bare(d)] ? `${bare(d)} → ${KNOWN[bare(d)]}` : `${bare(d)} → NXDOMAIN`) },
+          row(0), row(1), row(2),
+          { key: "last", label: "as written, last", kind: "spec", value: (d) => (asIsFirst(d) ? "" : KNOWN[bare(d)] || ""),
+            show: (d) => (asIsFirst(d) ? "already tried first" : KNOWN[bare(d)] ? `${bare(d)} → ${KNOWN[bare(d)]}` : `${bare(d)} → NXDOMAIN`) },
+          { key: "fail", label: "nothing answered", kind: "plumbing", value: () => "NXDOMAIN: the name cannot be resolved" },
+        ],
+        result: { key: "ip", label: "The app gets", kind: "actual", none: "an error",
+          value: (d, r, said) => (r.key === "fail" ? "an error: bad address" : said),
+          why: (d, r) => (r.key === "fail" ? "no candidate exists in DNS" : r.key === "first" || r.key === "last" ? "the name as written" : `search domain ${r.key.slice(1)} of 3`) },
+        check: (d) => (asIsFirst(d) && KNOWN[bare(d)] ? null : !asIsFirst(d) && (viaSearch(d, 0) || viaSearch(d, 1) || viaSearch(d, 2) || KNOWN[bare(d)]) ? null
+          : { rows: ["fail"], text: "an error: bad address", why: "no candidate exists in DNS" }),
+        note: "Top to bottom. Each row that says NXDOMAIN was one wasted round trip (two on dual-stack: A and AAAA)." },
+      steps: [
+        { stage: "first", title: "Count the dots", html: `<code>{name}</code> has <b>{dots}</b> dot(s). {first}.` },
+        { stage: "s1", title: "Search domain 1", html: `The Pod's own Namespace: <b>{s1}</b>.` },
+        { stage: "s2", title: "Search domain 2", html: `<b>{s2}</b>.` },
+        { stage: "s3", title: "Search domain 3", html: `<b>{s3}</b>.` },
+        { stage: "last", title: "As written", html: `<b>{last}</b>.` },
+        { stage: "fail", title: "Result", html: `The app gets <b>{ip}</b> ({ip.why}), after <b>{queries}</b> query(ies).` },
+      ],
+      whatIf: [
+        { label: "cer.default (svc.namespace)", set: { name: "cer.default", dots: 1, queries: 2 }, step: 5, html: `1 dot: search first. Domain 1 gives <code>cer.default.default.svc…</code>: no such name. Domain 2 gives <code>cer.default.svc.cluster.local</code>: found. <b>{queries}</b> queries. This form reaches any Namespace: <code>ent.prod</code>.` },
+        { label: "ent.prod.svc.cluster.local (a full name)", set: { name: "ent.prod.svc.cluster.local", dots: 4, queries: 4 }, step: 5, html: `Even a complete Service name has only <b>4</b> dots, so the search list is tried first: three useless lookups, then the name as written answers. <b>{queries}</b> queries for <b>{ip}</b>.` },
+        { label: "ent.prod.svc.cluster.local. (with a trailing dot)", set: { name: "ent.prod.svc.cluster.local.", dots: 5, abs: 1, queries: 1 }, step: 5, html: `The trailing dot says "this is the whole name". <b>{queries}</b> query, straight to <b>{ip}</b>. (Many apps and URLs do not accept the dot; then live with the extra lookups, or lower ndots.)` },
+        { label: "www.example.com (an internet name)", set: { name: "www.example.com", dots: 2, queries: 4 }, step: 5, html: `2 dots: search first. Three NXDOMAINs for <code>www.example.com.default.svc.cluster.local</code> and so on, then the real name, which CoreDNS forwards upstream. <b>{queries}</b> queries per lookup: the price of ndots:5 for apps that call the internet a lot.` },
+        { label: "kube-dns (a Service in another Namespace)", set: { name: "kube-dns", dots: 0, queries: 4 }, step: 5, html: `<code>kube-dns</code> lives in kube-system, and no search domain names that Namespace. All <b>{queries}</b> attempts fail, and the app gets <b>{ip}</b>. Short names only find Services of the Pod's own Namespace (lesson 03-07).` },
+        { label: "kube-dns.kube-system", set: { name: "kube-dns.kube-system", dots: 1, queries: 2 }, step: 5, html: `With the Namespace added, search domain 2 completes it: <b>{ip}</b>.` },
+      ],
+      whatIfReset: "Back to the short name: cer",
+      whatIfHint: "Pick a name. The green row is the attempt that answered; rows above it were asked and failed.",
+      why: [
+        `<b>Why a search list at all?</b> So the same app config (<code>http://cer:8080</code>) works in every Namespace: in dev it finds dev's <code>cer</code>, in prod it finds prod's. The Namespace is filled in by where the Pod runs.`,
+        `<b>Why ndots:5 and not 1?</b> With 1, any name containing a dot (<code>cer.prod</code>, <code>cer.prod.svc</code>) would be asked as written first and fail on a normal resolver setup. 5 makes every partial Service name go through the search list.`,
+        `<b>What does it cost?</b> Extra queries for external names. Fixes, in order of effort: a trailing dot, <code>dnsConfig.options ndots</code> lowered for that Pod, or a node-local DNS cache.`,
+      ],
+      again: [
+        { href: "#discover-6", label: "Scene, step 6", note: "the query for cer leaves the Pod." },
+        { href: "03-07-dns-troubleshooting.html#lookup-5", label: "03-07, scene step 5", note: "a short name that cannot work across Namespaces." },
+        { href: "#resolv", label: "The resolv.conf lines", note: "where search and ndots come from." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

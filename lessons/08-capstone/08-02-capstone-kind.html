@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08-02 · Build it on kind end to end</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods: blue. The files you write and the objects made from them: orange. Ready: green.
+       API server and volume: gray. Pod-to-Pod traffic: teal. Red only where a drill breaks something. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="08-01-capstone-design.html">08-01 Design</a>
+  <a href="08-02-capstone-kind.html">08-02 Build on kind</a>
+  <a href="08-03-capstone-ingress-tls-scale.html">08-03 TLS + scale</a>
+  <a href="08-04-capstone-cloud.html">08-04 Cloud</a>
+  <a href="08-05-capstone-pwa.html">08-05 PWA + wrap-up</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 08 · Lesson 02 · ~120 min</span>
+  <h1>Build it on kind end to end</h1>
+  <p class="lede">The design of <a href="08-01-capstone-design.html">08-01</a> becomes files, and the files become a running app on your kind cluster: a Kustomize base with a dev and a prod overlay, generated ConfigMap and Secret, probes, requests and limits, and seven NetworkPolicies.
+    Every step ends with a check you run. Then three drills break it the way real systems break: the database goes away, a password is wrong, DNS is blocked.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the Pods of the four tiers</span>
+    <span class="chip c-spec">desired state: your files, and the objects rendered from them</span>
+    <span class="chip c-actual">actual state: Running, Ready, Bound</span>
+    <span class="chip c-plumbing">plumbing: kubectl, the API server, the volume</span>
+    <span class="chip c-podnet">Pod-to-Pod traffic</span>
+    <span class="chip c-fail">failure: not Ready, a crash loop, a dropped packet</span>
+  </div>
+  <p class="muted small">Beyond the book: the book never joins its sample apps. This lesson uses what the book's chapters 4 to 13 teach (Pods, Deployments, Services, storage, ConfigMaps, Secrets, StatefulSets) plus the Module 07 topics the book only mentions, on one real app. The book's laptop cluster is Docker Desktop; here: kind.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="build-flow">1. See it: from files to a running app, and three ways it breaks</h2>
+  <div class="card">
+    <div id="build-scene"></div>
+    <p class="muted small">One <code>kubectl apply -k</code> sends everything at once. The steps follow the order in which the cluster makes it <b>work</b>: config first, then the data tiers, then the API that needs them. Steps 6 to 12 are the drills of section 9.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>One apply, ordered by need</h4><p>You do not start tiers by hand in order. Every Pod is created at once; an init container and the probes make each one wait for what it needs. That is how it must also come back after a node reboot.</p></div>
+    <div class="card"><h4>Ready is a chain of gates</h4><p>Init containers done, container created, startup probe passed, readiness probe passing. A Pod that is "not Ready" is stuck at exactly one gate, and <code>kubectl get pods</code> names it.</p></div>
+    <div class="card"><h4>Rollouts protect you</h4><p>With <code>maxUnavailable: 0</code> a broken new version never replaces a working old one. A bad Secret stops the rollout; it does not stop the app.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Each object works alone in a lab. Together they have seams: a Secret name that changed, a probe that asks another tier, a policy that forgot DNS. Most outages live in the seams, not in the parts.</p></div>
+    <div class="card"><h4>Why build it locally first</h4><p>kind costs nothing and takes a minute to reset. Every seam you find here is one you do not find at 3 a.m. on a cluster that bills by the hour.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>This is the daily work of a platform or DevOps engineer: take an app's container docs, write the manifests, keep dev and prod from drifting apart, and know the failure signatures by sight.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="layout">3. The files: one base, two overlays</h2>
+  <pre class="code">capstone/
+├── base/                        <span class="cm"># the same in every environment</span>
+│   ├── kustomization.yaml       <span class="cm"># lists the files, adds the group label, generates the ConfigMap</span>
+│   ├── api.env                  <span class="cm"># plain settings → ConfigMap api-config-&lt;hash&gt;</span>
+│   ├── web.yaml                 <span class="cm"># Deployment + Service</span>
+│   ├── api.yaml                 <span class="cm"># Deployment + Service</span>
+│   ├── cache.yaml               <span class="cm"># Deployment + Service</span>
+│   ├── db.yaml                  <span class="cm"># StatefulSet + headless Service</span>
+│   └── networkpolicies.yaml     <span class="cm"># 7 policies</span>
+└── overlays/
+    ├── dev/
+    │   ├── kustomization.yaml   <span class="cm"># namespace links-dev, the Secret, DEFAULT_DOMAIN for port-forward</span>
+    │   └── secrets.env          <span class="cm"># yours, git-ignored → Secret links-secrets-&lt;hash&gt;</span>
+    └── prod/
+        ├── kustomization.yaml   <span class="cm"># namespace links-prod, 2 replicas, the spread patch, HTTPS on</span>
+        ├── namespace.yaml       <span class="cm"># Namespace + LimitRange + ResourceQuota for prod</span>
+        ├── spread.yaml          <span class="cm"># patch: topologySpreadConstraints for web and api</span>
+        └── secrets.env</pre>
+  <p class="code-label">base/kustomization.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">resources</span>: [web.yaml, api.yaml, db.yaml, cache.yaml, networkpolicies.yaml]
+<span class="k">labels</span>:
+- <span class="k">pairs</span>: { app.kubernetes.io/part-of: links }
+  <span class="k">includeTemplates</span>: true          <span class="cm"># also on the Pods; never in a selector</span>
+<span class="k">configMapGenerator</span>:
+- <span class="k">name</span>: api-config
+  <span class="k">envs</span>: [api.env]</pre>
+  <p class="code-label">overlays/dev/kustomization.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">namespace</span>: links-dev              <span class="cm"># set on every object of the base</span>
+<span class="k">resources</span>: [../../base]
+<span class="k">labels</span>:
+- <span class="k">pairs</span>: { env: dev }
+<span class="k">secretGenerator</span>:
+- <span class="k">name</span>: links-secrets
+  <span class="k">envs</span>: [secrets.env]
+<span class="k">configMapGenerator</span>:
+- <span class="k">name</span>: api-config
+  <span class="k">behavior</span>: merge                <span class="cm"># change one key of the base's ConfigMap</span>
+  <span class="k">literals</span>: [DEFAULT_DOMAIN=localhost:8080]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>resources</td><td>files, or other kustomization folders, to include</td><td>none</td><td>An overlay names its base here. A base knows nothing about its overlays (<a href="../07-beyond-the-book/07-09-kustomize.html#layout">07-09</a>).</td></tr>
+      <tr><td>namespace</td><td>writes <code>metadata.namespace</code> on every namespaced object</td><td>whatever the files say</td><td>It does <b>not</b> rewrite a <code>namespaceSelector</code> inside a NetworkPolicy: the DNS rule's <code>kube-system</code> stays.</td></tr>
+      <tr><td>labels[].pairs</td><td>adds labels to every object</td><td>none</td><td><code>includeSelectors</code> (default false) would also put them in selectors, which are immutable on a Deployment. Leave it off.</td></tr>
+      <tr><td>configMapGenerator / secretGenerator</td><td>makes a ConfigMap / Secret from a file, and appends a hash of its content to the name</td><td>none</td><td>Every reference in the Deployments is rewritten to the hashed name. New content = new name = the Pod template changes = <b>a rollout</b>. This is how a config change reaches running Pods (<a href="../07-beyond-the-book/07-09-kustomize.html#generators">07-09</a>).</td></tr>
+      <tr><td>behavior: merge</td><td>adds or replaces keys of a generator with the same name from the base</td><td><code>create</code></td><td>Without it: "may not add resource with an already registered id".</td></tr>
+      <tr><td>replicas (prod)</td><td>sets <code>spec.replicas</code> of the named workload</td><td>the base's value</td><td>Drop it for a Deployment that an HPA owns, or every apply resets the count (<a href="08-03-capstone-ingress-tls-scale.html#hpa">08-03</a>).</td></tr>
+      <tr><td>patches (prod)</td><td>changes fields of selected objects</td><td>none</td><td>Here a JSON patch with a <code>target</code> name pattern, because one patch goes onto two Deployments.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The Secret's values come from <code>secrets.env</code>, a file you create and never commit. A generated Secret is still only base64 in etcd (<a href="../04-state-and-config/04-04-secrets.html#base64">04-04</a>); keeping its source out of Git is the minimum. Real teams use an external secret store (<a href="../04-state-and-config/04-04-secrets.html#external">04-04</a>).</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="api-yaml">4. The API Deployment, field by field</h2>
+  <p>The tier with the most seams: it needs the ConfigMap, the Secret, the database and the cache.</p>
+  <p class="code-label">base/api.yaml (the Deployment; the Service is 6 lines above it)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>: { name: api, labels: { app: api } }
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 1
+  <span class="k">selector</span>: { matchLabels: { app: api } }
+  <span class="k">strategy</span>:
+    <span class="k">rollingUpdate</span>: { maxSurge: 1, maxUnavailable: 0 }
+  <span class="k">template</span>:
+    <span class="k">metadata</span>: { labels: { app: api } }
+    <span class="k">spec</span>:
+      <span class="k">automountServiceAccountToken</span>: false
+      <span class="k">securityContext</span>: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      <span class="k">initContainers</span>:
+      - <span class="k">name</span>: wait-for-db
+        <span class="k">image</span>: busybox:1.37
+        <span class="k">command</span>: ["sh", "-c", "until nc -z db 5432; do echo waiting for db; sleep 2; done"]
+        <span class="k">securityContext</span>: { runAsUser: 65534, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+        <span class="k">resources</span>: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } }
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: api
+        <span class="k">image</span>: shlinkio/shlink:5.1.9
+        <span class="k">ports</span>: [{ name: http, containerPort: 8080 }]
+        <span class="k">envFrom</span>:
+        - <span class="k">configMapRef</span>: { name: api-config }             <span class="cm"># rendered as api-config-&lt;hash&gt;</span>
+        <span class="k">env</span>:
+        - <span class="k">name</span>: DB_PASSWORD
+          <span class="k">valueFrom</span>: { secretKeyRef: { name: links-secrets, key: POSTGRES_PASSWORD } }
+        - <span class="k">name</span>: INITIAL_API_KEY
+          <span class="k">valueFrom</span>: { secretKeyRef: { name: links-secrets, key: INITIAL_API_KEY } }
+        <span class="k">startupProbe</span>:   { httpGet: { path: /rest/health, port: http }, periodSeconds: 3, failureThreshold: 30 }
+        <span class="k">readinessProbe</span>: { httpGet: { path: /rest/health, port: http }, periodSeconds: 5, failureThreshold: 2 }
+        <span class="k">livenessProbe</span>:  { tcpSocket: { port: http }, periodSeconds: 10, failureThreshold: 3 }
+        <span class="k">lifecycle</span>: { preStop: { sleep: { seconds: 5 } } }
+        <span class="k">resources</span>: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 512Mi } }
+        <span class="k">securityContext</span>: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does here</th><th>What breaks without it</th></tr>
+      <tr><td>strategy.rollingUpdate</td><td>one new Pod first; an old one stops only when the new one is Ready</td><td>The default (25 % / 25 %) rounds to "0 unavailable" at 1 replica too, but say it: at 4 replicas the default allows one down (<a href="../02-workloads/02-08-rolling-updates.html#math">02-08</a>).</td></tr>
+      <tr><td>automountServiceAccountToken: false</td><td>no Kubernetes API token in the Pod</td><td>A token nobody needs is a token an attacker can use (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#pod-identity">05-06</a>).</td></tr>
+      <tr><td>securityContext (Pod + container)</td><td>non-root, default seccomp profile, no privilege escalation, no capabilities</td><td>The <code>restricted</code> Pod Security Standard rejects the Pod in prod; dev warns (<a href="../05-api-and-security/05-08-pod-security.html#hardened">05-08</a>). <code>runAsNonRoot</code> needs the image's user to be a number: if the kubelet says <code>image has non-numeric user</code>, add <code>runAsUser: &lt;uid&gt;</code>.</td></tr>
+      <tr><td>initContainers: wait-for-db</td><td>blocks the Pod until the database's port answers</td><td>The server sets up its tables when it starts. With no database it exits and the Pod restarts with growing back-off. Waiting is cleaner than crashing (<a href="../02-workloads/02-02-multi-container-pods.html#init-flow">02-02</a>).</td></tr>
+      <tr><td>envFrom.configMapRef</td><td>every key of the ConfigMap becomes an environment variable</td><td>A missing ConfigMap: <code>CreateContainerConfigError</code> (<a href="../04-state-and-config/04-03-configmaps.html#env">04-03</a>).</td></tr>
+      <tr><td>env.valueFrom.secretKeyRef</td><td>one Secret key into one variable. The app calls it <code>DB_PASSWORD</code>, PostgreSQL calls it <code>POSTGRES_PASSWORD</code>: one key feeds both</td><td>A wrong <code>key</code>: <code>CreateContainerConfigError</code>, "couldn't find key".</td></tr>
+      <tr><td>startupProbe</td><td>up to 30 × 3 s = 90 s for the first start; readiness and liveness wait until it passes once</td><td>A slow first start (creating tables) gets killed by the liveness probe (<a href="../07-beyond-the-book/07-01-probes-lifecycle.html#timing">07-01</a>).</td></tr>
+      <tr><td>readinessProbe</td><td><code>/rest/health</code> answers 200 when the server can reach what it needs, 503 when not. Two failures (10 s) take the Pod out of the Service</td><td>Requests go to a Pod that can only answer errors.</td></tr>
+      <tr><td>livenessProbe</td><td>a TCP connect: "is the process there?"</td><td>If it asked <code>/rest/health</code>, a database outage would restart every API Pod, over and over, and fix nothing.</td></tr>
+      <tr><td>lifecycle.preStop.sleep</td><td>5 s of serving after the Pod is told to stop</td><td>A rolling update drops the few requests that were still routed to the old Pod (<a href="../07-beyond-the-book/07-01-probes-lifecycle.html#shutdown">07-01</a>).</td></tr>
+      <tr><td>resources</td><td>the plan of <a href="08-01-capstone-design.html">08-01</a>. The Pod's effective request is the larger of the init container's and the app's: 200m / 256Mi</td><td>The scheduler is blind, the HPA has nothing to compute a percentage of (<a href="../07-beyond-the-book/07-02-resources-qos.html#requests-limits">07-02</a>).</td></tr>
+    </table>
+  </div>
+
+  <h3 id="ready">When is this Pod Ready?</h3>
+  <div class="formula wrap rule" id="ready-rule">
+    <span class="eq">Ready = <span class="s-plumbing" data-sym="init">init containers finished</span> AND <span class="s-spec" data-sym="cfg">container created (config found)</span> AND <span class="s-workload" data-sym="start">process stays up</span> AND <span class="s-actual" data-sym="probe">readiness probe passing</span></span>
+  </div>
+  <p class="muted small">Four gates, passed in this order. The first one that is closed decides what <code>kubectl get pods</code> prints in the STATUS column. Each drill in section 9 closes a different gate.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="data">5. The data tiers</h2>
+  <p class="code-label">base/db.yaml (the parts that matter)</p>
+  <pre class="code"><span class="k">kind</span>: Service
+<span class="k">metadata</span>: { name: db }
+<span class="k">spec</span>: { clusterIP: None, selector: { app: db }, ports: [{ name: postgres, port: 5432 }] }
+---
+<span class="k">kind</span>: StatefulSet
+<span class="k">metadata</span>: { name: db }
+<span class="k">spec</span>:
+  <span class="k">serviceName</span>: db
+  <span class="k">replicas</span>: 1
+  <span class="k">template</span>:
+    <span class="k">spec</span>:
+      <span class="k">securityContext</span>: { runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: { type: RuntimeDefault } }
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: postgres
+        <span class="k">image</span>: postgres:16.16-alpine
+        <span class="k">env</span>:
+        - { name: POSTGRES_DB, value: shlink }
+        - { name: POSTGRES_USER, value: shlink }
+        - <span class="k">name</span>: POSTGRES_PASSWORD
+          <span class="k">valueFrom</span>: { secretKeyRef: { name: links-secrets, key: POSTGRES_PASSWORD } }
+        - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+        <span class="k">readinessProbe</span>: { exec: { command: ["pg_isready", "-U", "shlink", "-d", "shlink"] }, periodSeconds: 5 }
+        <span class="k">volumeMounts</span>: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  <span class="k">volumeClaimTemplates</span>:
+  - <span class="k">metadata</span>: { name: data }
+    <span class="k">spec</span>: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: 1Gi } } }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does here</th><th>What breaks / good to know</th></tr>
+      <tr><td>clusterIP: None + serviceName</td><td>a headless Service: the name <code>db</code> resolves to the Pod's IP, and <code>db-0.db</code> is the Pod's own name</td><td>Without the Service the StatefulSet still runs, but nothing can find it by name (<a href="../04-state-and-config/04-06-statefulsets-hands-on.html#headless">04-06</a>).</td></tr>
+      <tr><td>runAsUser 70, fsGroup 70</td><td>the <code>postgres</code> user of the alpine image; <code>fsGroup</code> makes the mounted volume writable for it</td><td>Without <code>fsGroup</code> on a cloud disk: <code>initdb: could not change permissions of directory</code>.</td></tr>
+      <tr><td>POSTGRES_PASSWORD</td><td>the image's entrypoint sets this password <b>once</b>, when it initializes an empty data directory</td><td>Changing the Secret later changes nothing in the database. Drill B.</td></tr>
+      <tr><td>PGDATA</td><td>the data goes into a sub-directory of the mount</td><td>A fresh cloud disk has a <code>lost+found</code> folder at its root; <code>initdb</code> refuses a directory that is not empty. On kind you would not notice; in <a href="08-04-capstone-cloud.html">08-04</a> you would.</td></tr>
+      <tr><td>volumeClaimTemplates</td><td>one claim per Pod: <code>data-db-0</code>. No <code>storageClassName</code>: the cluster's default class</td><td>The same file works on kind (<code>standard</code>, local-path) and on a cloud (its own default). The claim is <b>not</b> deleted with the StatefulSet (<a href="../04-state-and-config/04-06-statefulsets-hands-on.html#retention">04-06</a>).</td></tr>
+    </table>
+  </div>
+  <p><b>cache</b> is a plain Deployment of <code>redis:8.12.0-alpine</code> with <code>args: ["--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]</code>: nothing written to disk, at most 64 MB kept, the least recently used keys dropped first. Readiness is a TCP connect on 6379; liveness runs <code>redis-cli ping</code>.
+    <b>web</b> is a plain Deployment of <code>shlinkio/shlink-web-client:4.9.1</code> with an HTTP readiness probe on <code>/</code>.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="network">6. The network rules</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Policy</th><th>Selects</th><th>Allows</th><th>Why</th></tr>
+      <tr><td>default-deny-all</td><td>every Pod</td><td>nothing, in or out</td><td>The starting point: only what is written below passes (<a href="../07-beyond-the-book/07-07-networkpolicy.html#defaults">07-07</a>).</td></tr>
+      <tr><td>allow-dns</td><td>every Pod</td><td>egress to CoreDNS in <code>kube-system</code>, UDP and TCP 53</td><td>Without it no Pod can turn <code>db</code> into an address. Drill C.</td></tr>
+      <tr><td>web-in, api-in</td><td><code>app=web</code>, <code>app=api</code></td><td>ingress on TCP 8080 from anyone</td><td>The Gateway's proxy is not a Pod of this Namespace, so there is no label to select it by. Port 8080 is the <b>Pod's</b> port, not the Service's 80.</td></tr>
+      <tr><td>api-out</td><td><code>app=api</code></td><td>egress to <code>app=db</code> on 5432 and <code>app=cache</code> on 6379</td><td>Both ends must agree: this is the API's side.</td></tr>
+      <tr><td>db-in, cache-in</td><td><code>app=db</code>, <code>app=cache</code></td><td>ingress from <code>app=api</code> only</td><td>The data tiers' side. <code>web</code>, and every Pod of every other Namespace, times out.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Kubelet probes come from the Pod's own node and always pass. <code>kubectl port-forward</code> enters through the kubelet as well, so the dev smoke test works under these rules. kind's default CNI enforces NetworkPolicies since kind v0.24.0 (<a href="../07-beyond-the-book/07-07-networkpolicy.html#enforcement">07-07</a>).</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does a config change reach the Pods?</h4><p>Edit <code>api.env</code>, apply. The generator makes <code>api-config-&lt;new hash&gt;</code>, the Deployment's template now names it, and that is a rollout. Without the hash, Pods would keep the old environment until someone restarts them.</p></div>
+    <div class="card"><h4>Why does the old ConfigMap stay?</h4><p><code>kubectl apply -k</code> does not delete what is no longer rendered. Old generated objects pile up. Clean them with <code>kubectl apply -k … --prune -l app.kubernetes.io/part-of=links</code>, or let a GitOps tool prune (<a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>).</p></div>
+    <div class="card"><h4>Where is the start order written?</h4><p>Nowhere, and that is the point. The init container waits for the database, the readiness probe keeps traffic away until the API can answer. The same rules apply after every restart, with nobody there to run steps in order.</p></div>
+    <div class="card"><h4>Why not one big YAML file?</h4><p>One file per tier is what you review and blame in Git. The base renders to one stream anyway: <code>kubectl kustomize</code> shows it.</p></div>
+    <div class="card"><h4>What does dev differ in?</h4><p>Namespace, the Secret's values, one ConfigMap key, the replicas. Four things. If the diff between two rendered overlays is longer than you can read, the overlays have grown too far apart.</p></div>
+    <div class="card"><h4>Is a database in Kubernetes a good idea?</h4><p>For learning and small tools: yes. For data you cannot lose: use an operator that handles replication, failover and backups, or the cloud's managed database, and point <code>DB_HOST</code> at it.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What this build is NOT</strong>
+    Not reachable from outside yet (dev uses <code>kubectl port-forward</code>; the Gateway and TLS come in <a href="08-03-capstone-ingress-tls-scale.html">08-03</a>). Not autoscaled yet. Not backed up. And not a pattern for secrets management: a file on your disk is the simplest thing that keeps the password out of Git, nothing more.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: build it, one check per step</h2>
+  <p>Needs the Namespace <code>links-dev</code> of <a href="08-01-capstone-design.html#hands-on">08-01</a>. First time: the nodes pull four images, about 300 MB compressed in total (Docker Hub sizes: API 112 MB, PostgreSQL 116 MB, Redis 43 MB, web 24 MB).</p>
+
+  <h3 id="step-render">Step 1: the Secret's source, then render and read</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config current-context                       <span class="cm"># your lab cluster</span>
+<span class="pr">$ </span>cd overlays/dev &amp;&amp; cp secrets.env.example secrets.env
+<span class="pr">$ </span>openssl rand -hex 16                                  <span class="cm"># twice: put one value on each line of secrets.env</span>
+<span class="pr">$ </span>kubectl kustomize . | grep -c '^kind:'
+<span class="out">17</span>
+<span class="pr">$ </span>kubectl kustomize . | grep -E '^  name: (api-config|links-secrets)'
+<span class="out">  name: api-config-7t5k2m9d8g
+  name: links-secrets-f5h7m8t2bk</span></pre>
+  <p class="muted small"><b>Check:</b> 17 objects (4 Services, 3 Deployments, 1 StatefulSet, 7 NetworkPolicies, 1 ConfigMap, 1 Secret), and both generated names end in a hash. Example output; your hashes differ.</p>
+
+  <h3 id="step-apply">Step 2: apply, and watch the gates open</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -k .
+<span class="pr">$ </span>kubectl -n links-dev get pods -w
+<span class="out">NAME                     READY   STATUS            RESTARTS   AGE
+db-0                     0/1     ContainerCreating 0          3s
+cache-7b6c9d5f48-p2n6v   1/1     Running           0          9s
+web-5c9f6d7b84-x8f9z     1/1     Running           0          9s
+api-6d5c8f7b9-kq2xw      0/1     Init:0/1          0          9s      <span class="cm"># waiting for db</span>
+db-0                     1/1     Running           0          21s
+api-6d5c8f7b9-kq2xw      0/1     PodInitializing   0          23s
+api-6d5c8f7b9-kq2xw      0/1     Running           0          25s     <span class="cm"># startup probe not passed yet</span>
+api-6d5c8f7b9-kq2xw      1/1     Running           0          41s</span></pre>
+  <p class="muted small"><b>Check:</b> the API goes <code>Init:0/1</code> → <code>Running 0/1</code> → <code>1/1</code>, with 0 restarts. Example output; times depend on your machine.</p>
+
+  <h3 id="step-data">Step 3: the data tiers</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl -n links-dev get pvc
+<span class="out">NAME        STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+data-db-0   Bound    pvc-5b0a2c1e-6f3d-4a7b-9c8e-1d2f3a4b5c6d   1Gi        RWO            standard       1m</span>
+<span class="pr">$ </span>kubectl -n links-dev exec db-0 -- psql -U shlink -c '\dt' | head -5
+<span class="out">               List of relations
+ Schema |        Name         | Type  | Owner
+--------+---------------------+-------+--------
+ public | api_keys            | table | shlink
+ public | domains             | table | shlink</span>
+<span class="pr">$ </span>kubectl -n links-dev exec deploy/cache -- redis-cli ping
+<span class="out">PONG</span></pre>
+  <p class="muted small"><b>Check:</b> the claim is <code>Bound</code>, the API has created its tables in the database, Redis answers. Example output.</p>
+
+  <h3 id="step-smoke">Step 4: use the app</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl -n links-dev port-forward svc/api 8080:80 &amp;
+<span class="pr">$ </span>curl -s localhost:8080/rest/health
+<span class="out">{"status":"pass","version":"5.1.9","links":{"about":"https://shlink.io","project":"https://github.com/shlinkio/shlink"}}</span>
+<span class="pr">$ </span>KEY=$(grep INITIAL_API_KEY secrets.env | cut -d= -f2)
+<span class="pr">$ </span>curl -s -X POST localhost:8080/rest/v3/short-urls -H "X-Api-Key: $KEY" \
+    -H 'Content-Type: application/json' -d '{"longUrl":"https://kubernetes.io/docs/concepts/"}'
+<span class="out">{"shortUrl":"http://localhost:8080/aB3x9","shortCode":"aB3x9","longUrl":"https://kubernetes.io/docs/concepts/", …}</span>
+<span class="pr">$ </span>curl -sI localhost:8080/aB3x9 | head -3
+<span class="out">HTTP/1.1 302 Found
+Location: https://kubernetes.io/docs/concepts/</span>
+<span class="pr">$ </span>kubectl -n links-dev exec db-0 -- psql -U shlink -tc 'select count(*) from short_urls'
+<span class="out">     1</span></pre>
+  <p class="muted small"><b>Check:</b> health says <code>pass</code>, the short code redirects, and the row is in PostgreSQL. For the front end: <code>kubectl -n links-dev port-forward svc/web 8081:80</code>, open <code>http://localhost:8081</code>, add a server with URL <code>http://localhost:8080</code> and your key. Example output, shortened; your short code differs.</p>
+
+  <h3 id="step-policies">Step 5: prove the network rules</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl -n links-dev get networkpolicy
+<span class="out">NAME               POD-SELECTOR   AGE
+allow-dns          &lt;none&gt;         9m
+api-in             app=api        9m
+api-out            app=api        9m
+cache-in           app=cache      9m
+db-in              app=db         9m
+default-deny-all   &lt;none&gt;         9m
+web-in             app=web        9m</span>
+<span class="pr">$ </span>kubectl -n links-dev exec deploy/web -- nc -zv -w 3 db 5432
+<span class="out">nc: db (10.244.2.50:5432): Operation timed out</span>          <span class="cm"># the name resolved (DNS allowed), the connection was dropped</span>
+<span class="pr">$ </span>kubectl -n links-dev exec deploy/api -c api -- nc -zv -w 3 db 5432
+<span class="out">db (10.244.2.50:5432) open</span></pre>
+  <p class="muted small"><b>Check:</b> the same connection times out from <code>web</code> and opens from <code>api</code>. Never trust the list of policies alone: a timeout is the proof that something enforces them. Example output; the exact <code>nc</code> wording depends on the image's busybox.</p>
+
+  <h3 id="step-prod">Step 6: what prod would change</h3>
+  <pre class="code"><span class="pr">$ </span>cp secrets.env ../prod/secrets.env                   <span class="cm"># for the lab; a real prod has its own values</span>
+<span class="pr">$ </span>diff &lt;(kubectl kustomize .) &lt;(kubectl kustomize ../prod) | grep '^[&lt;&gt;]' | head -12
+<span class="out">&lt;   namespace: links-dev
+&gt;   namespace: links-prod
+&lt;   DEFAULT_DOMAIN: localhost:8080
+&gt;   DEFAULT_DOMAIN: go.links.test
+&lt;   IS_HTTPS_ENABLED: "false"
+&gt;   IS_HTTPS_ENABLED: "true"
+&lt;   replicas: 1
+&gt;   replicas: 2</span></pre>
+  <p class="muted small"><b>Check:</b> the differences are the Namespace, two settings, the replicas, the spread constraint and the prod Namespace's own objects, and nothing you cannot explain. Do not apply prod yet: that is lesson <a href="08-03-capstone-ingress-tls-scale.html">08-03</a>. Example output, shortened.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="break-it">9. Break it → fix it: three drills</h2>
+  <div class="tryit">
+    <strong>A. The database goes down → readiness (scene steps 6 and 7)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-dev scale statefulset db --replicas=0
+<span class="pr">$ </span>kubectl -n links-dev get pods
+<span class="out">NAME                     READY   STATUS    RESTARTS   AGE
+api-6d5c8f7b9-kq2xw      0/1     Running   0          14m       <span class="cm"># not Ready, NOT restarted</span>
+cache-7b6c9d5f48-p2n6v   1/1     Running   0          14m
+web-5c9f6d7b84-x8f9z     1/1     Running   0          14m</span>
+<span class="pr">$ </span>kubectl -n links-dev describe pod -l app=api | grep Unhealthy
+<span class="out">  Warning  Unhealthy  12s (x4 over 27s)  kubelet  Readiness probe failed: HTTP probe failed with statuscode: 503</span>
+<span class="pr">$ </span>kubectl -n links-dev get endpointslices -l kubernetes.io/service-name=api
+<span class="out">NAME        ADDRESSTYPE   PORTS   ENDPOINTS   AGE
+api-x7k2p   IPv4          8080    10.244.1.31 14m</span>      <span class="cm"># still listed, with ready: false (add -o yaml)</span></pre>
+    The readiness probe asks <code>/rest/health</code>, the server cannot reach its database, it answers 503. The Pod leaves the Service's ready endpoints. The liveness probe is a TCP connect and still passes: <b>RESTARTS stays 0</b>. Restarting the API would not bring the database back.
+    <b>Fix:</b> <code>kubectl -n links-dev scale statefulset db --replicas=1</code>. <code>db-0</code> gets the same claim; within about 10 s the API is <code>1/1</code> again, and <code>select count(*) from short_urls</code> still says 1. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. A wrong Secret → the rollout stops, the app does not (scene steps 8 and 9)</strong>
+    Change <code>POSTGRES_PASSWORD</code> in <code>secrets.env</code> to a new value and apply.
+    <pre class="code"><span class="pr">$ </span>kubectl apply -k .
+<span class="out">secret/links-secrets-2c8k9d4m7t created
+deployment.apps/api configured
+statefulset.apps/db configured</span>
+<span class="pr">$ </span>kubectl -n links-dev get pods
+<span class="out">NAME                     READY   STATUS             RESTARTS      AGE
+api-6d5c8f7b9-kq2xw      1/1     Running            0             22m     <span class="cm"># the old Pod, old password: still serving</span>
+api-79b4d6c5f8-h4n7s     0/1     CrashLoopBackOff   3 (20s ago)   90s     <span class="cm"># the new Pod, new password</span>
+db-0                     1/1     Running            0             80s     <span class="cm"># restarted: its template changed too</span></span>
+<span class="pr">$ </span>kubectl -n links-dev logs -l app=api --tail=3 | grep -i password
+<span class="out">FATAL:  password authentication failed for user "shlink"</span></pre>
+    Three things happened. The generator made a Secret with a new name. Both workloads that reference it were rolled. And PostgreSQL <b>ignored</b> the new value: <code>POSTGRES_PASSWORD</code> is only read when the data directory is empty. The database still has the old password; only the new API Pod has the new one.
+    Because of <code>maxUnavailable: 0</code> the old API Pod was never stopped: <code>kubectl -n links-dev rollout status deployment api</code> waits forever, and the short links still work.
+    <b>Fix 1 (undo):</b> put the old value back and apply. The hash is the old one again, the template is the old one again, the broken Pod is removed.
+    <b>Fix 2 (really rotate):</b> change it in the database first, then apply:
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-dev exec -it db-0 -- psql -U shlink -c "ALTER USER shlink PASSWORD '&lt;the new value&gt;'"</pre>
+    A database password lives in two places: the Secret and the database. Rotate both, the database first. <span class="muted small">Example output; the API's exact log line may differ.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A NetworkPolicy blocks DNS (scene steps 11 and 12)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-dev delete networkpolicy allow-dns
+<span class="pr">$ </span>kubectl -n links-dev exec deploy/web -- nslookup db
+<span class="out">;; connection timed out; no servers could be reached</span>
+<span class="pr">$ </span>kubectl -n links-dev rollout restart deployment api
+<span class="pr">$ </span>kubectl -n links-dev get pods -l app=api
+<span class="out">NAME                   READY   STATUS     RESTARTS   AGE
+api-6d5c8f7b9-kq2xw    1/1     Running    0          31m
+api-5f6b8d9c47-r2w8k   0/1     Init:0/1   0          40s</span>
+<span class="pr">$ </span>kubectl -n links-dev logs api-5f6b8d9c47-r2w8k -c wait-for-db --tail=2
+<span class="out">nc: bad address 'db'
+waiting for db</span></pre>
+    It looks like "the database is down" or "DNS is broken". Both are healthy. The default-deny policy drops the lookup before it leaves the Pod; "bad address" instead of "timed out" is the tell (<a href="../07-beyond-the-book/07-07-networkpolicy.html#egress">07-07</a>).
+    <b>Fix:</b> <code>kubectl apply -k .</code> The files still describe the policy, so applying them again restores it: the new Pod passes its init container within seconds. That is what "declarative" buys you. <span class="muted small">Example output.</span>
+  </div>
+
+  <h3 id="cleanup">Cleanup</h3>
+  <pre class="code"><span class="pr">$ </span>kill %1                                              <span class="cm"># the port-forward</span>
+<span class="pr">$ </span>kubectl delete -k .                                  <span class="cm"># everything the overlay rendered</span>
+<span class="pr">$ </span>kubectl -n links-dev get pvc                         <span class="cm"># data-db-0 is still there: a StatefulSet's claims are kept</span>
+<span class="pr">$ </span>kubectl -n links-dev delete pvc data-db-0            <span class="cm"># only now is the data gone</span></pre>
+  <p class="muted small">Keep it running if you go straight on to <a href="08-03-capstone-ingress-tls-scale.html">08-03</a> and have the RAM; that lesson deletes dev before it starts prod. Old generated Secrets and ConfigMaps from the drills: <code>kubectl -n links-dev delete secret,configmap -l app.kubernetes.io/part-of=links</code>.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The build on one page: files, rendered objects, the order in which the tiers become Ready, and the three drills. Each number is a step of <a href="#build-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>One base, one overlay per environment. <code>kubectl kustomize</code> to read, <code>kubectl apply -k</code> to apply, <code>diff</code> of two renders to compare environments.</li>
+      <li>Generated ConfigMaps and Secrets carry a content hash in their name: a changed value is a rollout.</li>
+      <li>No start order is scripted. An init container waits for the database; probes gate traffic.</li>
+      <li>Ready = init done AND container created AND process up AND readiness passing. STATUS names the closed gate: <code>Init:0/1</code>, <code>CreateContainerConfigError</code>, <code>CrashLoopBackOff</code>, <code>Running 0/1</code>.</li>
+      <li>Readiness may depend on the database; liveness must not.</li>
+      <li><code>maxUnavailable: 0</code> turns a bad change into a stuck rollout instead of an outage.</li>
+      <li>PostgreSQL reads <code>POSTGRES_PASSWORD</code> once. Rotating a database password means changing the database, then the Secret.</li>
+      <li>Default-deny needs a DNS rule. "bad address" = the lookup was dropped. Prove policies with a connection that times out.</li>
+      <li>Deleting the StatefulSet keeps its claim. The data is gone only when you delete the PVC.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/08-02_capstone_kind/</code></strong>
+    The lab holds the whole tree of section 3 with gaps to fill: the Secret key and the health path of the API, its CPU request, the StatefulSet's <code>serviceName</code> and storage size, the DNS port and the database's allowed peer in the NetworkPolicies, the dev Namespace and the prod replica count.
+    You render, apply, run the five checks of section 8 and the three drills. <code>check.py</code> reads the whole app in <code>links-dev</code>: 27 checks on images, resources, security settings, probes, generated config, the claim, the Services, Pod readiness and every NetworkPolicy. The fixture <code>broken</code> is drill A.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book; here</strong>
+    This lesson joins what the book teaches in separate chapters, each with its own sample: multi-container Pods and init containers (ch 4), Deployments and rolling updates (ch 6), Services (ch 7), dynamic provisioning (ch 11), ConfigMaps and Secrets (ch 12), StatefulSets with a headless Service and <code>volumeClaimTemplates</code> (ch 13). The book applies plain files with <code>kubectl apply -f</code> on Docker Desktop or GKE; here: Kustomize overlays on kind.
+    Added beyond the book: probes, requests and limits, NetworkPolicies, Pod Security settings and Kustomize (lessons <a href="../05-api-and-security/05-08-pod-security.html">05-08</a> and <a href="../07-beyond-the-book/07-01-probes-lifecycle.html">07-01</a> to <a href="../07-beyond-the-book/07-09-kustomize.html">07-09</a>), and the three drills.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, chapters 4, 6, 7, 11, 12 and 13 (through the lessons linked above) ·
+      <a href="https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/">kubernetes.io: Declarative Management of Kubernetes Objects Using Kustomize</a> (generators and the name suffix hash, <code>behavior</code>, <code>labels</code>, <code>replicas</code>, <code>patches</code> with <code>target</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">kubernetes.io: Liveness, Readiness, and Startup Probes</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/">kubernetes.io: StatefulSets</a> ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">kubernetes.io: Network Policies</a> ·
+      <a href="https://getshlink.org/documentation/environment-variables/">Shlink: environment variables</a> ·
+      <a href="https://github.com/shlinkio/shlink/blob/develop/docs/swagger/paths/health.json">Shlink API specification: health</a> (200 with <code>"status": "pass"</code>, 503 with <code>"status": "fail"</code>; "making sure it can access required resources") ·
+      <a href="https://github.com/shlinkio/shlink/blob/develop/docker/docker-entrypoint.sh">Shlink: docker-entrypoint.sh</a> (the installer's <code>init</code> runs at every container start, with <code>INITIAL_API_KEY</code>) ·
+      <a href="https://hub.docker.com/_/postgres">Docker Hub: postgres</a> (<code>POSTGRES_PASSWORD</code>, <code>PGDATA</code>, running as an arbitrary user) ·
+      <a href="https://hub.docker.com/_/redis">Docker Hub: redis</a>.
+      Not run on a cluster yet: all outputs are example output.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="08-01-capstone-design.html"><small>◀ Back</small>08-01 · Capstone: design a real multi-tier app</a>
+    <a class="next" href="08-03-capstone-ingress-tls-scale.html"><small>Next ▶</small>08-03 · Ingress/Gateway, TLS and autoscaling</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="08-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: files → objects → the tiers become Ready in order of need → three drills (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (obj, ready, rst, pol) => ({ obj, ready, rst, pol });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const data = (wire, phase) => ({ wire, packet: "data", count: 1, period: 2.6, phase: phase || 0 });
+    const no = (wire, phase) => ({ wire, packet: "no", count: 1, period: 2.6, phase: phase || 0 });
+    const hide = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: true }]));
+    const allUp = { web: okB("1/1"), api: okB("1/1"), cache: okB("1/1"), db: okB("1/1 · db-0"), pvc: okB("Bound") };
+    const run = [data("api-db"), data("api-cache", 0.5)];
+    const DETAIL = [
+      `${S("sys", "$ kubectl kustomize overlays/dev | grep -c '^kind:'")}
+17
+${S("sys", "base: 4 Services, 3 Deployments, 1 StatefulSet,")}
+${S("sys", "      7 NetworkPolicies, 1 ConfigMap")}
+${S("sys", "dev:  + namespace, + label env=dev, + 1 Secret")}`,
+      `${S("sys", "$ kubectl apply -k overlays/dev")}
+configmap/${S("spec", "api-config-7t5k2m9d8g")} created
+secret/${S("spec", "links-secrets-f5h7m8t2bk")} created
+${S("sys", "the Deployment's reference is rewritten:")}
+  configMapRef: { name: ${S("spec", "api-config-7t5k2m9d8g")} }`,
+      `${S("sys", "$ kubectl -n links-dev get pods,pvc")}
+pod/db-0                     ${S("ok", "1/1  Running")}
+pod/cache-7b6c9d5f48-p2n6v   ${S("ok", "1/1  Running")}
+pod/api-6d5c8f7b9-kq2xw      0/1  Init:0/1
+pvc/data-db-0                ${S("ok", "Bound")}  1Gi  standard`,
+      `api-6d5c8f7b9-kq2xw  0/1  Init:0/1   ${S("sys", "# until nc -z db 5432")}
+api-6d5c8f7b9-kq2xw  0/1  Running    ${S("sys", "# startup probe, ≤ 90 s")}
+api-6d5c8f7b9-kq2xw  ${S("ok", "1/1  Running")}    ${S("sys", "# readiness: in the Service")}
+${S("sys", "RESTARTS 0")}`,
+      `${S("sys", "$ kubectl -n links-dev port-forward svc/api 8080:80 &")}
+${S("sys", "$ curl -s localhost:8080/rest/health")}     ${S("ok", '{"status":"pass", …}')}
+${S("sys", "$ curl -s -X POST localhost:8080/rest/v3/short-urls …")}
+${S("ok", '{"shortCode":"aB3x9", …}')}
+${S("sys", "$ curl -sI localhost:8080/aB3x9")}          ${S("ok", "302 Found")}`,
+      `${S("sys", "$ kubectl -n links-dev scale statefulset db --replicas=0")}
+pod/api-6d5c8f7b9-kq2xw   ${S("bad", "0/1  Running")}   RESTARTS 0
+${S("bad", "Readiness probe failed: … statuscode: 503")}
+${S("sys", "liveness (a TCP connect) passes: no restart")}`,
+      `${S("sys", "$ kubectl -n links-dev scale statefulset db --replicas=1")}
+pod/db-0                  ${S("ok", "1/1  Running")}    ${S("sys", "# same claim")}
+pod/api-6d5c8f7b9-kq2xw   ${S("ok", "1/1  Running")}    RESTARTS 0
+${S("sys", "$ psql -tc 'select count(*) from short_urls'")}   ${S("ok", "1")}`,
+      `secret/${S("spec", "links-secrets-2c8k9d4m7t")} created
+api-6d5c8f7b9-kq2xw   ${S("ok", "1/1  Running")}            ${S("sys", "# old Pod")}
+api-79b4d6c5f8-h4n7s  ${S("bad", "0/1  CrashLoopBackOff")}   ${S("sys", "# new Pod")}
+${S("bad", 'FATAL:  password authentication failed for user "shlink"')}
+${S("sys", "PostgreSQL read POSTGRES_PASSWORD once, at first start")}`,
+      `${S("sys", "undo: old value back, apply → old hash → old template")}
+${S("sys", "rotate: change the database FIRST, then the Secret")}
+${S("sys", "$ kubectl exec -it db-0 -- psql -U shlink -c \\")}
+    ${S("spec", "\"ALTER USER shlink PASSWORD '…'\"")}
+deployment "api" ${S("ok", "successfully rolled out")}`,
+      `default-deny-all   ${S("sys", "every Pod, both directions")}
+api-out            app=api → db:5432, cache:6379
+db-in, cache-in    ← app=api only
+${S("sys", "$ kubectl exec deploy/web -- nc -zv -w 3 db 5432")}
+${S("ok", "Operation timed out")}        ${S("sys", "# from api:")} ${S("ok", "open")}`,
+      `${S("sys", "$ kubectl -n links-dev delete networkpolicy allow-dns")}
+${S("sys", "$ kubectl -n links-dev rollout restart deployment api")}
+pod/api-5f6b8d9c47-r2w8k   ${S("bad", "0/1  Init:0/1")}
+${S("bad", "nc: bad address 'db'")}     ${S("sys", "# the lookup is dropped")}`,
+      `${S("sys", "$ kubectl apply -k overlays/dev")}
+networkpolicy.networking.k8s.io/${S("spec", "allow-dns")} created
+pod/api-5f6b8d9c47-r2w8k   ${S("ok", "1/1  Running")}
+${S("sys", "every Pod → CoreDNS, UDP + TCP 53")}`,
+    ];
+    K8sLab.scene($("build-scene"), {
+      id: "build", label: "You and your Kustomize files outside the cluster. Inside: the API server, and Namespace links-dev with the ConfigMap and Secret, the web, api and cache Pods, the database Pod and its volume claim",
+      size: { w: 640, h: 520 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "kind cluster", members: ["apisrv", "ns"] },
+        { id: "ns", label: "Namespace links-dev", members: ["cfg", "web", "api", "cache", "db", "pvc"], narrow: { label: "ns links-dev" } },
+      ],
+      nodes: [
+        { id: "files", x: 250, y: 46, kind: "spec", icon: "doc", label: "Your files", sub: "base + overlays/dev", labelAt: "right" },
+        { id: "you", x: 80, y: 46, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "apply -k", labelAt: "right" },
+        { id: "apisrv", x: 80, y: 330, kind: "plumbing", icon: "apiserver", label: "API server" },
+        { id: "cfg", x: 245, y: 250, kind: "spec", icon: "configmap", label: "Config", sub: "ConfigMap + Secret" },
+        { id: "web", x: 245, y: 410, kind: "workload", icon: "pod", label: "web" },
+        { id: "api", x: 395, y: 250, kind: "workload", icon: "pod", label: "api", sub: "init: wait-for-db" },
+        { id: "cache", x: 545, y: 250, kind: "workload", icon: "memory", label: "cache" },
+        { id: "db", x: 395, y: 410, kind: "workload", icon: "db", shape: "cylinder", label: "db" },
+        { id: "pvc", x: 545, y: 410, kind: "plumbing", icon: "volume", label: "Volume", sub: "PVC data-db-0" },
+      ],
+      wires: [
+        { id: "f-k", from: "files", to: "you", labelOffset: [0, -14] },
+        { id: "k-a", from: "you", to: "apisrv", labelOffset: [36, 0] },
+        { id: "a-ns", from: "apisrv", to: "cfg", dashed: true },
+        { id: "cfg-api", from: "cfg", to: "api", dashed: true, labelOffset: [0, -12] },
+        { id: "api-cache", from: "api", to: "cache", labelOffset: [0, -12] },
+        { id: "api-db", from: "api", to: "db", labelAt: 0.5, labelOffset: [40, 0] },
+        { id: "web-db", from: "web", to: "db", labelOffset: [0, -12] },
+        { id: "db-pvc", from: "db", to: "pvc", labelOffset: [0, -12] },
+      ],
+      packets: {
+        yaml: { kind: "spec", label: "rendered objects" },
+        data: { kind: "podnet", label: "Pod to Pod: SQL, cache" },
+        no: { kind: "fail", label: "fails, or is dropped" },
+      },
+      metrics: [
+        { id: "obj", label: "Objects", kind: "spec" },
+        { id: "ready", label: "Pods Ready", kind: "actual" },
+        { id: "rst", label: "api restarts" },
+        { id: "pol", label: "Policies", kind: "spec" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { wires: { "web-db": { hidden: true } } },
+      steps: [
+        { name: "Render", title: "Kustomize renders base + overlay into one stream of objects",
+          body: ["The base holds what is the same everywhere. The dev overlay adds the Namespace, a label, the Secret and one changed setting.", "<code>kubectl kustomize</code> prints the result without sending anything: 17 objects. Read it before you apply it.", "Nothing exists in the cluster yet."],
+          metrics: nums(17, "0/4", 0, 0), detail: DETAIL[0],
+          state: { focus: ["files", "you"], nodes: { files: { badge: "17 objects" }, ...hide("cfg", "web", "api", "cache", "db", "pvc") }, wires: { "f-k": { ...quiet("kustomize"), labelOffset: [0, -16] } },
+            flows: [{ wire: "f-k", packet: "yaml", count: 2, period: 2.4 }] } },
+        { name: "Config", title: "Apply: the ConfigMap and the Secret get hashed names",
+          body: ["<code>kubectl apply -k</code> sends all 17 objects.", "The generators made <code>api-config-&lt;hash&gt;</code> and <code>links-secrets-&lt;hash&gt;</code>, and rewrote every reference in the Deployments to those names.", "The hash is the content's. Change a value later and the name changes, and with it the Pod template: a rollout."],
+          changes: [["+", "ConfigMap <code>api-config-…</code>"], ["+", "Secret <code>links-secrets-…</code>"]],
+          metrics: nums(17, "0/4", 0, 7), detail: DETAIL[1],
+          state: { focus: ["you", "apisrv", "cfg"], nodes: { cfg: { badge: "names end in a hash" }, ...hide("web", "api", "cache", "db", "pvc") }, wires: { "k-a": quiet("apply -k") },
+            flows: [{ path: ["k-a", "a-ns"], packet: "yaml", count: 2, period: 2.6 }] } },
+        { name: "Data", title: "The data tiers come up first, because they need nothing",
+          body: ["All Pods are created at once. <code>cache</code> and <code>web</code> are Ready in seconds.", "<code>db-0</code> waits for its claim: the StorageClass makes a volume, the claim binds, PostgreSQL initializes an empty data directory and sets the password from the Secret.", "The API Pod exists too, but is held in <code>Init:0/1</code>."],
+          changes: [["+", "PVC <code>data-db-0</code>: Bound"], ["~", "Ready 0 → 3 of 4"]],
+          metrics: nums(17, "3/4", 0, 7), detail: DETAIL[2],
+          state: { nodes: { web: okB("1/1"), cache: okB("1/1"), db: okB("1/1 · db-0"), pvc: okB("Bound"), api: { badge: "Init:0/1" } }, wires: { "db-pvc": quiet("mounts") } } },
+        { name: "API", title: "The API passes its gates: init, startup, readiness",
+          body: ["The init container loops until the database's port answers, then exits.", "The server starts, creates its tables and the first API key. The <b>startup probe</b> gives it up to 90 s.", "The <b>readiness probe</b> gets 200 from <code>/rest/health</code>: the Pod's address joins the Service. No start order was scripted anywhere."],
+          changes: [["~", "<code>api</code>: Init:0/1 → Running 1/1"], ["~", "Ready 3 → 4 of 4"]],
+          metrics: nums(17, "4/4", 0, 7), detail: DETAIL[3],
+          state: { focus: ["cfg", "api", "db", "cache"], nodes: { ...allUp, api: okB("1/1 · 0 restarts") }, wires: { "cfg-api": quiet("env") }, flows: run } },
+        { name: "Use it", title: "Smoke test: a short link goes in, a redirect comes out",
+          body: ["<code>kubectl port-forward</code> opens a tunnel from your machine to the Service <code>api</code>.", "Health says <code>pass</code>. A POST with your API key creates a short URL; a GET on the short code answers 302.", "The row is in PostgreSQL, on the volume. The app works end to end."],
+          changes: [["+", "1 short URL in the database"]],
+          metrics: nums(17, "4/4", 0, 7), detail: DETAIL[4],
+          state: { nodes: allUp, flows: [...run, data("db-pvc", 0.3)] } },
+        { name: "DB down", tag: "problem", title: "Drill A: the database is gone. The API is not Ready, and not restarted",
+          body: ["You scale the StatefulSet to 0. <code>db-0</code> is deleted; its claim stays.", "Within 10 s the API's readiness probe has failed twice: 503. The Pod leaves the Service's ready endpoints. Clients get an error from the proxy instead of a hanging request.", "The liveness probe is a TCP connect and passes. <b>Restarts: 0.</b> A restart would not bring the database back."],
+          changes: [["-", "Pod <code>db-0</code>"], ["!", "<code>api</code>: Running 0/1, 503"]],
+          metrics: nums(17, bad("2/3"), 0, 7), detail: DETAIL[5],
+          state: { focus: ["api", "db", "pvc"], nodes: { ...allUp, db: failB("0 replicas"), api: failB("0/1 · 503"), pvc: okB("Bound, kept") }, wires: { "api-db": { tone: "fail", cut: true } }, flows: [no("api-db")] } },
+        { name: "DB back", tag: "fix", title: "Fix: scale back. The same Pod name, the same claim, the same data",
+          body: ["Replicas back to 1. The StatefulSet creates <code>db-0</code> again and mounts <code>data-db-0</code> again.", "The API's next readiness probe passes; it is back in the Service without ever having restarted.", "The short link from the smoke test is still there. This is what the StatefulSet and the claim are for."],
+          changes: [["+", "Pod <code>db-0</code>, on its old claim"], ["~", "<code>api</code>: 0/1 → 1/1"]],
+          metrics: nums(17, "4/4", 0, 7), detail: DETAIL[6],
+          state: { focus: ["api", "db", "pvc"], nodes: allUp, wires: { "db-pvc": quiet("same claim") }, flows: [data("api-db"), data("db-pvc", 0.4)] } },
+        { name: "Bad secret", tag: "problem", title: "Drill B: a new password in the Secret, the old one in the database",
+          body: ["You change <code>POSTGRES_PASSWORD</code> in <code>secrets.env</code> and apply. New hash, new Secret name: the API and the database are both rolled.", "PostgreSQL ignores the new value: its data directory is not empty. The new API Pod logs in with a password the database never got, and crash-loops.", "<code>maxUnavailable: 0</code>: the old API Pod is still there and still serving. A stuck rollout, not an outage."],
+          changes: [["+", "Secret with a new hash"], ["!", "new <code>api</code> Pod: CrashLoopBackOff"]],
+          metrics: nums(18, "4/5", bad(3), 7), detail: DETAIL[7],
+          state: { focus: ["cfg", "api", "db"], nodes: { ...allUp, cfg: { tone: "fail", badge: "new password", badgeTone: "fail" }, api: { tone: "fail", badge: "new Pod: crash loop", badgeTone: "fail" } },
+            wires: { "cfg-api": { tone: "fail", ...quiet("new password") }, "api-db": { tone: "fail", ...quiet("auth failed") } }, flows: [no("api-db")] } },
+        { name: "Same pw", tag: "fix", title: "Fix: the Secret and the database must say the same",
+          body: ["<b>Undo:</b> put the old value back and apply. Same content, same hash, same template as before: the broken Pod is removed.", "<b>Rotate for real:</b> <code>ALTER USER</code> in the database first, then the Secret. The crash-looping Pod's next start succeeds and the rollout completes.", "A database password lives in two places. Kubernetes only manages one of them."],
+          changes: [["~", "rollout: stuck → complete"]],
+          metrics: nums(18, "4/4", 0, 7), detail: DETAIL[8],
+          state: { focus: ["cfg", "api", "db"], nodes: { ...allUp, cfg: okB("matches the database") }, flows: run } },
+        { name: "Lock", tag: "technique", title: "The network rules, proven with a timeout",
+          body: ["The seven policies were in the base from the first apply. Now prove them.", "From <code>web</code>, the database port times out: no rule lets <code>web</code> send there, and <code>db-in</code> names only <code>app=api</code>.", "From <code>api</code> it opens. The name <code>db</code> resolved in both cases: DNS is allowed for everyone."],
+          metrics: nums(18, "4/4", 0, 7), detail: DETAIL[9],
+          state: { nodes: allUp, groups: { ns: { lit: true, label: "Namespace links-dev · default-deny" } }, wires: { "web-db": { hidden: false, cut: true, ...quiet("timed out") }, "api-db": quiet("5432") }, flows: run } },
+        { name: "No DNS", tag: "problem", title: "Drill C: the DNS rule is gone. A new Pod cannot find the database",
+          body: ["You delete <code>allow-dns</code> and restart the API Deployment.", "The new Pod's init container asks for the address of <code>db</code>. The default-deny drops the question. <code>nc: bad address 'db'</code>, forever.", "It looks like a database or DNS outage. Both are healthy."],
+          changes: [["-", "NetworkPolicy <code>allow-dns</code>"], ["!", "new <code>api</code> Pod: Init:0/1"]],
+          metrics: nums(17, "4/5", 0, bad(6)), detail: DETAIL[10],
+          state: { focus: ["api", "db"], nodes: { ...allUp, api: { tone: "fail", badge: "new Pod: Init:0/1", badgeTone: "fail" } }, groups: { ns: { tone: "fail", label: "Namespace links-dev · no DNS" } },
+            wires: { "api-db": { tone: "fail", cut: true, ...quiet("no lookup") } }, flows: [no("api-db")] } },
+        { name: "Re-apply", tag: "fix", title: "Fix: apply the files again",
+          body: ["<code>kubectl apply -k</code> compares the files with the cluster and creates what is missing: the policy is back.", "The init container's next lookup works; the new Pod becomes Ready and replaces the old one.", "The files are the truth. A change made by hand in the cluster is a difference the next apply removes."],
+          changes: [["+", "NetworkPolicy <code>allow-dns</code>"], ["~", "<code>api</code>: Init:0/1 → 1/1"]],
+          metrics: nums(17, "4/4", 0, 7), detail: DETAIL[11],
+          state: { nodes: allUp, wires: { "k-a": quiet("apply -k") }, flows: [{ wire: "k-a", packet: "yaml", once: true, period: 1.4 }, ...run], cycle: 6 } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "08-02");
+
+  /* ── 4. "When is this Pod Ready?": a "👁 See it" explainer (figure kind "chain": the first closed gate decides) ── */
+  {
+    const P = (kind, text) => `<span class="s-${kind}">${text}</span>`;
+    const initStop = (d) => (d.running ? "" : d.dns !== "ok" ? "Init:0/1 · nc: bad address 'db'" : d.db !== "up" ? "Init:0/1 · waiting for db" : "");
+    const cfgStop = (d) => (d.running ? "" : d.secret !== "found" ? "CreateContainerConfigError" : "");
+    const startStop = (d) => (d.running ? "" : d.auth !== "ok" ? "CrashLoopBackOff" : "");
+    const probeStop = (d) => (d.db !== "up" ? "Running 0/1 · probe gets 503" : "");
+    const stopped = (d) => initStop(d) || cfgStop(d) || startStop(d) || probeStop(d);
+    const WHY = { init: "the init container has not finished", cfg: "the kubelet cannot build the container's environment", start: "the process exits right after it starts", probe: "the readiness probe fails; the Pod is out of the Service but not restarted" };
+    K8sLab.explain($("ready-rule"), {
+      says: `A Pod is Ready only when four gates are open, and they are passed in order. The first closed gate is what the STATUS column shows, and it tells you where to look.`,
+      readAloud: ["the Pod is Ready when its", { say: "init containers have finished,", key: "init" }, "and the kubelet could", { say: "create the container with its config,", key: "cfg" }, "and the", { say: "process stays up,", key: "start" }, "and the", { say: "readiness probe passes", key: "probe" }],
+      symbolsTitle: "The four gates",
+      symbols: [
+        { symbol: P("plumbing", "init"), name: "init containers", key: "init", means: "Run one after another, each to the end. Here: <code>wait-for-db</code> loops until <code>db:5432</code> answers.", example: "Init:0/1" },
+        { symbol: P("spec", "config"), name: "ConfigMap and Secret references", key: "cfg", means: "The kubelet reads every <code>configMapRef</code> and <code>secretKeyRef</code> before it starts the container.", example: "CreateContainerConfigError" },
+        { symbol: P("workload", "process"), name: "the container's main process", key: "start", means: "It must not exit. The server sets up its database tables first: wrong credentials end it.", example: "CrashLoopBackOff" },
+        { symbol: P("actual", "probe"), name: "startup, then readiness probe", key: "probe", means: "<code>GET /rest/health</code> must answer 200 to 399.", example: "Running 0/1" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> read STATUS and READY together. <code>Running 0/1</code> is not "running fine": the process is up and the last gate is closed.`,
+      parts: [
+        { key: "init", fig: "init", means: "Gate 1.", depends: "DNS, and the database's port" },
+        { key: "cfg", fig: "cfg", means: "Gate 2.", depends: "the Secret and the ConfigMap exist, with the keys named" },
+        { key: "start", fig: "start", means: "Gate 3.", depends: "the password in the Secret is the database's" },
+        { key: "probe", fig: "probe ready", means: "Gate 4, checked every 5 s for as long as the Pod lives.", depends: "the database answers right now" },
+      ],
+      figureTitle: "Find the closed gate",
+      figure: { kind: "chain", label: "Four gates in order: init containers, container config, the process, the readiness probe; the first closed one decides the Pod's status",
+        data: () => ({ running: 0, dns: "ok", db: "up", secret: "found", auth: "ok", what: "a new api Pod, everything healthy" }),
+        command: (d) => `kubectl get pods    # ${d.what}`,
+        rows: [
+          { key: "init", label: "Is the init container <code>wait-for-db</code> still running?", kind: "plumbing", value: initStop,
+            show: (d) => (d.running ? "finished long ago" : d.dns !== "ok" ? "yes: it cannot resolve the name db" : d.db !== "up" ? "yes: db:5432 does not answer" : "no: db:5432 answered, it exited 0") },
+          { key: "cfg", label: "Is a ConfigMap or Secret reference missing?", kind: "spec", value: cfgStop,
+            show: (d) => (d.running ? "container exists" : d.secret !== "found" ? "yes: secret not found" : "no: all references found") },
+          { key: "start", label: "Does the process exit?", kind: "workload", value: startStop,
+            show: (d) => (d.running ? "it has been up for hours" : d.auth !== "ok" ? "yes: password authentication failed" : "no: it stays up") },
+          { key: "probe", label: "Does the readiness probe fail?", kind: "actual", value: probeStop,
+            show: (d) => (d.db !== "up" ? "yes: /rest/health answers 503" : "no: 200") },
+          { key: "ready", label: "Every gate is open", kind: "actual", value: () => "Running 1/1 · in the Service" },
+        ],
+        result: { key: "status", label: "kubectl get pods shows", kind: "actual", why: (d, row) => (row && WHY[row.key]) || "all four gates are open" },
+        check: (d) => {
+          const key = initStop(d) ? "init" : cfgStop(d) ? "cfg" : startStop(d) ? "start" : probeStop(d) ? "probe" : null;
+          return key ? { rows: [key], text: stopped(d), why: WHY[key] } : null;
+        },
+        note: "Gates 1 to 3 are passed once per container start. Gate 4 is asked again every 5 seconds." },
+      steps: [
+        { stage: "init", title: "Gate 1: init containers", html: `{init}.` },
+        { stage: "cfg", title: "Gate 2: config", html: `{cfg}.` },
+        { stage: "start", title: "Gate 3: the process", html: `{start}.` },
+        { stage: "probe", title: "Gate 4: readiness", html: `{probe}.` },
+        { stage: "ready", title: "The status", html: `<b>{status}</b>: {status.why}.` },
+      ],
+      whatIf: [
+        { label: "Drill A: the database goes down while the API runs", set: { running: 1, db: "down", what: "an api Pod that has been running; db scaled to 0" }, step: 4, html: `Gates 1 to 3 were passed long ago and are not asked again. Gate 4 closes: <b>{status}</b>. No restart: {status.why}.` },
+        { label: "A new API Pod while the database is down", set: { db: "down", what: "a new api Pod; db scaled to 0" }, step: 4, html: `This Pod never gets past gate 1: <b>{status}</b>. It waits, quietly, with 0 restarts, until the database is back.` },
+        { label: "Drill B: a wrong password in the Secret", set: { auth: "bad", what: "a new api Pod; the Secret's password is not the database's" }, step: 4, html: `The port answers, so gate 1 opens. The Secret exists, so gate 2 opens. The login fails and the process exits: <b>{status}</b>. Look in <code>kubectl logs --previous</code>.` },
+        { label: "The Secret was never created", set: { secret: "missing", what: "a new api Pod; applied with -f instead of -k" }, step: 4, html: `<b>{status}</b>: {status.why}. <code>kubectl describe pod</code> names the missing object. Nothing was started, so there are no logs.` },
+        { label: "Drill C: no DNS rule in the NetworkPolicies", set: { dns: "blocked", what: "a new api Pod; allow-dns deleted" }, step: 4, html: `Gate 1, with a different reason: <b>{status}</b>. "bad address", not "waiting": the name lookup itself is dropped.` },
+      ],
+      whatIfReset: "Back to a healthy new Pod",
+      whatIfHint: "Pick a situation. The first gate that is closed turns red; the gates after it are not reached.",
+      why: [
+        `One status word per gate means you never have to guess: <code>Init:</code> → the init container's logs; <code>CreateContainerConfigError</code> → <code>describe pod</code>; <code>CrashLoopBackOff</code> → <code>logs --previous</code>; <code>Running 0/1</code> → the probe's event.`,
+        `Only the last gate may depend on another tier. If an earlier gate (or the liveness probe) did, a database outage would turn into restarts of healthy Pods.`,
+      ],
+      again: [
+        { href: "../07-beyond-the-book/07-01-probes-lifecycle.html#three-probes", label: "07-01 Probes", note: "the three probes and their timing" },
+        { href: "../02-workloads/02-02-multi-container-pods.html#init-flow", label: "02-02 Init containers", note: "the <code>Init:N/M</code> status" },
+        { href: "../07-beyond-the-book/07-11-debugging-playbook.html", label: "07-11 Debugging playbook", note: "the full decision tree" },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-02 · Requests, limits and QoS classes</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Requests and limits are desired state you write: orange. What a container really uses: green. Containers and Pods: blue.
+       Scheduler, kubelet and kernel cgroups: gray. Red only where a container is throttled, killed or evicted. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 02 · ~60 min</span>
+  <h1>Requests, limits and QoS classes</h1>
+  <p class="lede">Every container can say two things about CPU and memory. A <b>request</b>: "I need at least this much", used to place the Pod. A <b>limit</b>: "never let me use more than this", enforced by the Linux kernel.
+    From those two numbers Kubernetes also derives a <b>QoS class</b>, which decides who is thrown off a node first when it runs out of memory.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the requests and limits you write</span>
+    <span class="chip c-actual">actual state: what is really used</span>
+    <span class="chip c-workload">your workload: containers, Pods</span>
+    <span class="chip c-plumbing">plumbing: scheduler, kubelet, kernel cgroups</span>
+    <span class="chip c-fail">failure: throttled, OOMKilled, evicted, Pending</span>
+  </div>
+  <p class="muted small">Replaces the book's chapter 4 section "Resource requests and resource limits" (page 56) and its remark on page 40, and goes much further. Earlier lessons met the pieces: the kernel side in <a href="../00-containers/00-03-namespaces-cgroups.html#cgroups">00-03</a>, a node's allocatable in <a href="../01-big-picture/01-02-architecture.html#allocatable">01-02</a>, the units in <a href="../02-workloads/02-03-pod-manifests.html">02-03</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="res-flow">1. See it: one Pod, from YAML to the kernel</h2>
+  <div class="card">
+    <div id="res-scene"></div>
+    <p class="muted small">The numbers in the Pod <code>web</code> are the book's snippet. The picture imagines a worker node with 4 CPUs and 8 GiB of its own. <b>A kind node is a container:</b> every kind node reports the whole host's CPUs and memory as its own, so on kind the scheduler's arithmetic is the same but the "nodes" share one real machine.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Requests: for the scheduler</h4><p>The book: "Requests are minimum values." The scheduler adds up the requests of all containers in the Pod and looks for a node with that much unrequested room.</p></div>
+    <div class="card"><h4>Limits: for the kernel</h4><p>"Limits are maximum values." The kubelet hands them to the container runtime, which writes them into the container's cgroup. From then on the kernel enforces them, without asking Kubernetes.</p></div>
+    <div class="card"><h4>Between the two</h4><p>"It's allowed to use more if the node has additional available resources, but it's never allowed to use more than what you specify in its limits." That zone is called bursting.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>A node is a shared machine. Without numbers the scheduler packs Pods blind, one leaking container eats all the memory, and the kernel's out-of-memory killer picks victims you did not choose, possibly the kubelet's neighbors.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Requests make placement a calculation instead of a guess. Limits turn "one bad container" into "one container restarted". The book: "every Pod should use them… If you don't specify them, the scheduler cannot know what resources a Pod requires and may schedule it to a node with insufficient resources."</p></div>
+    <div class="card"><h4>Where you meet it</h4><p><code>Pending</code> with "Insufficient cpu". <code>OOMKilled</code> and exit code 137. An API that is slow for no visible reason (throttling). <code>Evicted</code> Pods after a busy night. The cloud bill: nodes are bought to fit <b>requests</b>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="requests-limits">3. Requests and limits, field by field</h2>
+  <p class="code-label">the book's snippet (page 56), inside one container of a Pod</p>
+  <pre class="code"><span class="k">resources</span>:
+  <span class="k">requests</span>:             <span class="cm"># minimums for scheduling</span>
+    <span class="k">cpu</span>: 0.5
+    <span class="k">memory</span>: 256Mi
+  <span class="k">limits</span>:               <span class="cm"># maximums for the kubelet to cap</span>
+    <span class="k">cpu</span>: 1.0
+    <span class="k">memory</span>: 512Mi</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>resources</td><td>per <b>container</b>, in <code>containers[]</code> and <code>initContainers[]</code></td><td>empty</td><td>Newer clusters also accept <code>spec.resources</code> for the whole Pod (feature <code>PodLevelResources</code>, CPU, memory and hugepages only).</td></tr>
+      <tr><td>requests.cpu</td><td>CPU the scheduler reserves on the node; under contention, the container's share of CPU time</td><td>the CPU limit if one is set, else nothing</td><td>No request = counted as 0 by the scheduler: it can be placed on a node that is already busy. An HPA on CPU needs it (<a href="07-03-autoscaling.html">07-03</a>).</td></tr>
+      <tr><td>requests.memory</td><td>memory the scheduler reserves</td><td>the memory limit if one is set, else nothing</td><td>Not enforced by the kernel. It matters at placement and again at eviction: a Pod using more than it requested is first in line.</td></tr>
+      <tr><td>limits.cpu</td><td>the most CPU time per period</td><td>none = may use all free CPU of the node</td><td>Over it: throttled, not killed.</td></tr>
+      <tr><td>limits.memory</td><td>the most memory</td><td>none = may use all free memory of the node</td><td>Over it: the kernel kills a process in the container (<code>OOMKilled</code>).</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The Pod's request = the sum</h4><p>The book: "For multi-container Pods, the scheduler combines the requests for all containers and finds a node with enough resources to satisfy the full Pod." Init containers run one after another, so for them the largest single one counts if it is bigger than the sum of the app containers (<a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>).</p></div>
+    <div class="card"><h4>Limits only → requests copied</h4><p>The book: "Kubernetes automatically sets requests to match limits if you only specify limits." That is why its <code>pod.yml</code>, which has only limits, shows requests in <code>kubectl describe</code> (<a href="../02-workloads/02-03-pod-manifests.html">02-03</a>). The other way round nothing is copied: requests only = no limit.</p></div>
+    <div class="card"><h4>No room anywhere</h4><p>The book: "If it can't find a suitable node, it marks the Pod as pending, and the cluster autoscaler will attempt to provision a new cluster node." Only where a cluster autoscaler runs (<a href="07-03-autoscaling.html">07-03</a>). On kind the Pod stays Pending.</p></div>
+  </div>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>A request</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A reservation on a node's books.</dd>
+        <dt>Why built</dt><dd>The scheduler cannot measure the future. It needs your estimate.</dd>
+        <dt>Where</dt><dd>Scheduler filter, CPU shares under contention, eviction order, HPA percentages, ResourceQuota, the node bill.</dd>
+        <dt>How</dt><dd>Sum of requests on a node may never exceed the node's allocatable.</dd>
+        <dt>Not for</dt><dd>Capping anything. A container may use far more than it requested.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing">
+      <h4>A limit</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A ceiling in the container's cgroup.</dd>
+        <dt>Why built</dt><dd>To stop one container from starving its neighbors.</dd>
+        <dt>Where</dt><dd>In the kernel of the node the Pod runs on.</dd>
+        <dt>How</dt><dd>CPU: a quota per period. Memory: a hard line.</dd>
+        <dt>Not for</dt><dd>Scheduling. Limits may add up to far more than the node has (overcommit): the scheduler does not look at them.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="units">4. The units: <code>m</code>, <code>Mi</code> and the dangerous <code>M</code></h2>
+  <div class="formula wrap rule" id="units-rule">
+    <span class="eq"><span class="s-spec" data-sym="cpu">500m</span> = 500 ÷ 1000 = <span class="s-actual" data-sym="cores">0.5 CPU</span> &nbsp;·&nbsp; <span class="s-spec" data-sym="mem">512Mi</span> = 512 × 1024² = <span class="s-actual" data-sym="bytes">536,870,912 bytes</span> &nbsp;·&nbsp; 512<span class="s-fail" data-sym="dec">M</span> = 512 × 1000² bytes: less</span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>You write</th><th>Means</th><th>Good to know</th></tr>
+      <tr><td><code>cpu: 1</code></td><td>one CPU: one physical core, or one hyperthread, or one cloud vCPU</td><td>An absolute amount: <code>1</code> is the same on a 4-core and on a 64-core node.</td></tr>
+      <tr><td><code>cpu: 0.5</code> · <code>cpu: 500m</code></td><td>half a CPU. <code>m</code> = milli = a thousandth</td><td>The book writes <code>0.5</code>; the API stores and prints <code>500m</code>. Smallest step: <code>1m</code>.</td></tr>
+      <tr><td><code>memory: 512Mi</code></td><td>512 × 1024 × 1024 bytes (mebibytes)</td><td><code>Ki</code>, <code>Mi</code>, <code>Gi</code>, <code>Ti</code> are powers of 1024. Use these.</td></tr>
+      <tr><td><code>memory: 512M</code></td><td>512 × 1000 × 1000 bytes (megabytes)</td><td>4.6 % less than <code>512Mi</code>. Legal, and rarely what was meant.</td></tr>
+      <tr><td><code>memory: 512m</code></td><td>0.512 <b>bytes</b></td><td>Lower-case <code>m</code> is milli here too, and the API accepts it. As a limit: the container can never start. As a request: it reserves nothing. The documentation's own warning uses <code>400m</code>.</td></tr>
+      <tr><td><code>ephemeral-storage: 1Gi</code></td><td>local disk: the writable layer, logs, <code>emptyDir</code></td><td>Same two fields. Over the limit: the Pod is evicted.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="enforcement">5. Scheduling is bookkeeping. Enforcement is the kernel</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Your field</th><th>Scheduler (once, at placement)</th><th>On the node: cgroup v2 file</th><th>What the kernel does</th></tr>
+      <tr><td>requests.cpu: 0.5</td><td>needs 0.5 CPU of unrequested allocatable</td><td><code>cpu.weight</code>, in proportion to the request</td><td>Only when CPUs are fully busy: CPU time is shared in proportion to the weights. A container with twice the request gets twice the time.</td></tr>
+      <tr><td>limits.cpu: 1.0</td><td>ignored</td><td><code>cpu.max</code> = <code>100000 100000</code></td><td>At most 100,000 µs of CPU time per 100,000 µs period (<a href="../00-containers/00-03-namespaces-cgroups.html#cpu-max">00-03</a>). Used up early: the container waits for the next period.</td></tr>
+      <tr><td>requests.memory: 256Mi</td><td>needs 256 MiB of unrequested allocatable</td><td>none by default</td><td>Nothing. The kubelet uses it to rank Pods for eviction and to set the process's <code>oom_score_adj</code>.</td></tr>
+      <tr><td>limits.memory: 512Mi</td><td>ignored</td><td><code>memory.max</code> = <code>536870912</code></td><td>Memory cannot be handed back like CPU time. At the line the kernel's OOM killer ends a process in the cgroup (<a href="../00-containers/00-03-namespaces-cgroups.html#memory-max">00-03</a>).</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The book; more exactly</h4><p>The book: "the kubelet reserves the requested CPU and memory, guaranteeing the resources will be there when needed." The reservation is arithmetic, not a fence: nothing is set aside physically. It holds because the scheduler never lets the requests on a node add up to more than the node's allocatable (<a href="../01-big-picture/01-02-architecture.html#allocatable">01-02</a>).</p></div>
+    <div class="card"><h4>The scheduler never measures</h4><p>A node at 5 % real CPU use can be "full" (all of it requested) and a node at 100 % can look empty (nobody set requests). <code>kubectl describe node</code> shows the bookkeeping under <b>Allocated resources</b>; <code>kubectl top node</code> shows the reality.</p></div>
+    <div class="card"><h4>cgroup v2</h4><p>The file names are cgroup v2's. cgroup v1 is deprecated in Kubernetes since 1.35 (<a href="../00-containers/00-03-namespaces-cgroups.html#memory-max">00-03</a>). The book: "Most runtimes will also enforce resource limits, but how each runtime implements this can vary": a VM-based runtime sizes the VM instead.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="throttle-oom">6. CPU is throttled. Memory is killed</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>CPU over the limit</th><th>Memory over the limit</th></tr>
+      <tr><td>Kind of resource</td><td>compressible: you can give less of it per second</td><td>incompressible: a page in use cannot be "slowed down"</td></tr>
+      <tr><td>What happens</td><td>the container is paused until the next 100 ms period. "A <code>cpu</code> limit is a hard limit the kernel enforces"</td><td>a process is killed. "<code>memory</code> limits are enforced reactively"</td></tr>
+      <tr><td>What you see</td><td>nothing in <code>kubectl get pods</code>. Slow responses, probe timeouts. On the node: <code>nr_throttled</code> and <code>throttled_usec</code> grow in the cgroup's <code>cpu.stat</code></td><td><code>OOMKilled</code>, <code>Exit Code: 137</code>, RESTARTS + 1, then CrashLoopBackOff if it keeps happening</td></tr>
+      <tr><td>Typical cause</td><td>a limit below the app's real peak; many threads on a small quota (the quota is shared by all threads); garbage collection</td><td>a leak; a JVM or runtime that sizes its heap from the node's memory, not the container's; a limit set by guess</td></tr>
+      <tr><td>Fix</td><td>raise the limit, or set none and rely on requests</td><td>measure the real peak and set the limit above it; fix the leak</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Should I set CPU limits at all?</h4><p>A real debate. Without a CPU limit a container can use idle CPU, and under contention the weights still give everyone their requested share. Many teams set CPU <b>requests</b> on everything and CPU limits only where predictable latency or fair billing demands it. Memory is different: set a memory limit, usually equal to the request.</p></div>
+    <div class="card"><h4>Who is killed?</h4><p>Normally the process using the most memory in that cgroup, usually your main process, so the container exits and is restarted. If it is a child process, the container may live on in a damaged state. Either way only that container is affected, not the Pod's others.</p></div>
+    <div class="card"><h4>A memory-backed volume counts</h4><p>An <code>emptyDir</code> with <code>medium: Memory</code> is RAM. What you write there counts against the container's memory limit.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="qos">7. QoS classes: who goes first when the node is full</h2>
+  <p>Kubernetes sorts every Pod into one of three Quality of Service classes. You do not write the class; it follows from the requests and limits, at creation, and never changes.</p>
+  <div class="formula wrap rule" id="qos-rule">
+    <span class="eq">every container has <span class="s-spec" data-sym="g">requests = limits</span> for CPU and memory → <b>Guaranteed</b> &nbsp;·&nbsp; else <span class="s-spec" data-sym="b">any request or limit</span> anywhere → <b>Burstable</b> &nbsp;·&nbsp; else <span class="s-plumbing" data-sym="e">nothing set</span> → <b>BestEffort</b></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Class</th><th>Rule</th><th>What it gets</th><th>Under node memory pressure</th><th><code>oom_score_adj</code></th></tr>
+      <tr><td><b>Guaranteed</b></td><td>every container: CPU and memory limit set, and request = limit</td><td>exactly what it asked for; can get exclusive CPUs with the kubelet's static CPU manager policy</td><td>evicted last</td><td>−997</td></tr>
+      <tr><td><b>Burstable</b></td><td>not Guaranteed, and at least one container has a CPU or memory request or limit</td><td>its requests for sure, more while the node has spare</td><td>in the middle; first those using more than they requested</td><td>2 … 999: the smaller the memory request, the higher</td></tr>
+      <tr><td><b>BestEffort</b></td><td>no CPU or memory request or limit on any container</td><td>whatever is left over</td><td>evicted first</td><td>1000</td></tr>
+    </table>
+  </div>
+  <h3 id="eviction">Node-pressure eviction</h3>
+  <div class="grid">
+    <div class="card"><h4>What it is</h4><p>The kubelet watches the node. When free memory falls below a threshold (default <code>memory.available &lt; 100Mi</code>; for disk <code>nodefs.available &lt; 10%</code>) it <b>fails Pods on purpose</b> to save the node. The node gets the condition <code>MemoryPressure</code> and a matching <code>NoSchedule</code> taint.</p></div>
+    <div class="card"><h4>The order</h4><p>The kubelet ranks Pods by: 1. is their usage above their request? 2. Pod priority (<a href="07-06-scheduling.html">07-06</a>). 3. how far above the request. So BestEffort Pods and Burstable Pods over their requests go first; Guaranteed Pods and Burstable Pods within their requests go last.</p></div>
+    <div class="card"><h4>How it looks</h4><p>The Pod's phase becomes <code>Failed</code>, <code>kubectl get pods</code> shows <code>Evicted</code>. Its controller creates a replacement, possibly on another node. A hard eviction gives no grace period and ignores PodDisruptionBudgets (<a href="07-13-node-maintenance.html">07-13</a>).</p></div>
+  </div>
+  <p class="muted small">If memory runs out faster than the kubelet can react, the kernel's own OOM killer acts on the whole node. It picks by <code>oom_score_adj</code>, the last column of the table: the same order, enforced by the kernel.
+    QoS does not influence the scheduler: "The kube-scheduler does not consider QoS class when selecting which Pods to preempt."</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="policy">8. Rules for a whole Namespace: LimitRange and ResourceQuota</h2>
+  <p>The book mentions quotas as one of the things a Namespace can carry (<a href="../02-workloads/02-05-namespaces.html#why">02-05</a>) and shows a <code>pods: "100"</code> quota as a defense against denial of service (<a href="../05-api-and-security/05-07-stride-disclosure-dos.html#dos-cluster">05-07</a>). Here are both objects in full.</p>
+  <p class="code-label">limitrange.yml: defaults and bounds for each container in the Namespace</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: LimitRange
+<span class="k">metadata</span>:
+  <span class="k">name</span>: container-defaults
+  <span class="k">namespace</span>: team-a
+<span class="k">spec</span>:
+  <span class="k">limits</span>:
+  - <span class="k">type</span>: Container
+    <span class="k">defaultRequest</span>: { cpu: 100m, memory: 128Mi }   <span class="cm"># request for a container that states none</span>
+    <span class="k">default</span>:        { cpu: 500m, memory: 256Mi }   <span class="cm"># LIMIT for a container that states none</span>
+    <span class="k">min</span>:            { cpu: 50m,  memory: 64Mi }    <span class="cm"># smaller requests are refused</span>
+    <span class="k">max</span>:            { cpu: "2",  memory: 1Gi }     <span class="cm"># bigger limits are refused</span></pre>
+  <p class="code-label">quota.yml: totals for the whole Namespace</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: ResourceQuota
+<span class="k">metadata</span>:
+  <span class="k">name</span>: team-a-compute
+  <span class="k">namespace</span>: team-a
+<span class="k">spec</span>:
+  <span class="k">hard</span>:
+    <span class="k">requests.cpu</span>: "4"          <span class="cm"># all Pods together may request 4 CPUs</span>
+    <span class="k">requests.memory</span>: 8Gi
+    <span class="k">limits.cpu</span>: "8"
+    <span class="k">limits.memory</span>: 16Gi
+    <span class="k">pods</span>: "20"                 <span class="cm"># the book's example counts only Pods: pods: "100"</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>LimitRange · default / defaultRequest</td><td>filled into containers that say nothing, by an admission controller, when the Pod is created</td><td><code>default</code> is the default <b>limit</b>, a name that confuses everyone once. Existing Pods are not touched. With two LimitRanges in a Namespace, which default wins is not defined.</td></tr>
+      <tr><td>LimitRange · min / max / maxLimitRequestRatio</td><td>a Pod outside the bounds is refused with <code>403 Forbidden</code></td><td>A default limit below a container's own request also ends in a refusal: the defaults are not checked against each other.</td></tr>
+      <tr><td>LimitRange · type</td><td><code>Container</code>, <code>Pod</code> (the sum), or <code>PersistentVolumeClaim</code> (storage size)</td><td></td></tr>
+      <tr><td>ResourceQuota · spec.hard</td><td>ceilings on sums: <code>requests.*</code>, <code>limits.*</code>, object counts (<code>pods</code>, <code>services</code>, <code>persistentvolumeclaims</code>, <code>count/deployments.apps</code>), storage</td><td><code>kubectl describe quota -n team-a</code> shows Used against Hard.</td></tr>
+      <tr><td>Quota on CPU or memory</td><td>from then on every new Pod in the Namespace <b>must</b> state that value</td><td>Otherwise: <code>Error from server (Forbidden): … failed quota: team-a-compute: must specify limits.cpu for: app</code>. A LimitRange with defaults is the usual companion.</td></tr>
+      <tr><td>Over the quota</td><td>the Pod is refused at creation</td><td>For a Deployment the refusal lands on the ReplicaSet: <code>kubectl describe rs</code> shows <code>FailedCreate … exceeded quota</code>, and the Deployment just has too few Pods.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example error text. Both objects act at admission (lesson <a href="../05-api-and-security/05-03-admission-control.html">05-03</a>); neither changes or stops a running Pod.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="resize">9. Changing the numbers on a running Pod</h2>
+  <div class="book-vs"><b>The book; today</b> The book (page 74): the Vertical Pod Autoscaler must "delete the existing Pod and replace it with a new one every time it scales the Pods resources… work is underway to enable in place updates to live Pods."
+    That work is finished: <b>in-place Pod resize</b> is stable since Kubernetes 1.35. Lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html#resize">02-04</a> has the full walk-through; the short form:</div>
+  <pre class="code"><span class="pr">$ </span>kubectl patch pod web --subresource resize --patch \
+    '{"spec":{"containers":[{"name":"app","resources":{"limits":{"cpu":"2"}}}]}}'
+<span class="out">pod/web patched</span>
+<span class="pr">$ </span>kubectl get pod web -o jsonpath='{.status.containerStatuses[0].resources}'; echo
+<span class="out">{"limits":{"cpu":"2","memory":"512Mi"},"requests":{"cpu":"500m","memory":"256Mi"}}</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>--subresource resize</td><td>writes the Pod's <code>resize</code> subresource, the only door through which <code>resources</code> of a running Pod may change</td><td>A plain <code>kubectl edit pod</code> of these fields is still refused.</td></tr>
+      <tr><td>status.containerStatuses[].resources</td><td>what the kubelet has really applied</td><td><code>spec</code> is what you asked for. A resize the node has no room for stays pending (Pod condition <code>PodResizePending</code>).</td></tr>
+      <tr><td>resizePolicy (per container)</td><td><code>NotRequired</code> (default: no restart) or <code>RestartContainer</code>, per resource</td><td>For apps that read their memory size only at start.</td></tr>
+      <tr><td>The QoS class</td><td>cannot change through a resize</td><td>A Guaranteed Pod must keep requests = limits.</td></tr>
+      <tr><td>A Pod of a Deployment</td><td>the resize changes that one Pod, not the template</td><td>The next rollout brings the template's values back. Change the template for a lasting change.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="questions">10. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I find the right numbers?</h4><p>Run the app under real load and look: <code>kubectl top pod --containers</code> (needs metrics-server, <a href="07-03-autoscaling.html">07-03</a>) or your monitoring (<a href="07-10-observability.html">07-10</a>). Request ≈ what it normally uses. Memory limit ≈ the highest peak plus headroom. A VPA in <code>Off</code> mode will suggest numbers (<a href="07-03-autoscaling.html">07-03</a>).</p></div>
+    <div class="card"><h4>Why is my Pod Pending on an idle cluster?</h4><p>The requests of the Pods already placed fill the nodes on paper. <code>kubectl describe node</code> → Allocated resources. Idle CPU does not count; unrequested CPU does.</p></div>
+    <div class="card"><h4>Where do limits not protect me?</h4><p>Disk I/O, network bandwidth, the number of processes (PID limits are a kubelet setting), kernel memory shared by the node. And anything a privileged container can reach (<a href="../05-api-and-security/05-08-pod-security.html">05-08</a>).</p></div>
+    <div class="card"><h4>What about GPUs?</h4><p>Extended resources, such as <code>nvidia.com/gpu: 1</code>: whole numbers only, request must equal limit, never overcommitted. Newer clusters describe devices with Dynamic Resource Allocation.</p></div>
+    <div class="card"><h4>Does a request slow my app when it uses less?</h4><p>No. A request reserves room on the books; unused CPU is used by others. It only costs you node capacity.</p></div>
+    <div class="card"><h4>What about swap?</h4><p>Kubernetes long required swap to be off. Newer kubelets can use swap for Burstable Pods only (<code>LimitedSwap</code>); Guaranteed and BestEffort Pods never swap. Most clusters still run without it.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What requests and limits are NOT</strong>
+    Not measurements: the scheduler believes what you wrote. Not a security boundary. Not a guarantee of performance: a container inside its limit can still be slow on a busy node if its request is small. Not autoscaling: nothing here changes a number by itself (<a href="07-03-autoscaling.html">07-03</a>).
+    And the QoS class is not a priority for the scheduler: that is PriorityClass (<a href="07-06-scheduling.html">07-06</a>).
+  </div>
+
+  <!-- ─────────────────────────────── 11 -->
+  <h2 id="hands-on">11. Hands-on: see the bookkeeping, then cross both lines</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl describe node k8s-lab-worker | sed -n '/Allocatable/,/System Info/p;/Allocated resources/,/Events/p'
+<span class="out">Allocatable:
+  cpu:                16
+  memory:             15730Mi
+  pods:               110
+…
+Allocated resources:
+  Resource           Requests    Limits
+  --------           --------    ------
+  cpu                100m (0%)   100m (0%)
+  memory             50Mi (0%)   50Mi (0%)</span>
+<span class="pr">$ </span>kubectl apply -f qos.yml
+<span class="pr">$ </span>kubectl get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass
+<span class="out">NAME    QOS
+cache   BestEffort
+db      Guaranteed
+web     Burstable</span>
+<span class="pr">$ </span>kubectl exec web -- cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max
+<span class="out">100000 100000
+536870912</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>describe node … Allocatable</td><td>what the node offers to Pods</td><td>On kind every node shows the host's full CPU count and memory: here 16 CPUs on each of three "nodes" that are one machine. Example output from a 16-CPU host.</td></tr>
+      <tr><td>Allocated resources</td><td>the sum of requests and limits of the Pods on that node</td><td>Requests can never pass 100 %. Limits can: that is overcommit.</td></tr>
+      <tr><td>custom-columns=…QOS:.status.qosClass</td><td>prints each Pod's QoS class</td><td>Computed by the API server when the Pod is created.</td></tr>
+      <tr><td>exec … cat /sys/fs/cgroup/…</td><td>reads the container's own cgroup files from inside</td><td><code>cpu.max</code>: quota and period in µs (<code>max 100000</code> = no limit). <code>memory.max</code>: bytes (<code>max</code> = no limit).</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><code>qos.yml</code> holds three small Pods: <code>db</code> (requests = limits), <code>web</code> (the book's snippet), <code>cache</code> (no resources). It is the lab's file.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Over the memory limit: OOMKilled</strong>
+    The documentation's memory demo: a container limited to 100Mi that allocates 250M.
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f oom.yml       <span class="cm"># image polinux/stress, args: --vm 1 --vm-bytes 250M --vm-hang 1, limits.memory: 100Mi</span>
+<span class="pr">$ </span>kubectl get pod oom
+<span class="out">NAME   READY   STATUS      RESTARTS      AGE
+oom    0/1     OOMKilled   2 (18s ago)   30s</span>
+<span class="pr">$ </span>kubectl describe pod oom | grep -A4 'Last State'
+<span class="out">    Last State:     Terminated
+      Reason:       OOMKilled
+      Exit Code:    137
+      Started:      …</span></pre>
+    137 = 128 + 9: killed by SIGKILL. The kernel did it; the kubelet only reports and restarts. <b>Fix:</b> a limit above what the process needs (<code>limits.memory: 300Mi</code>), delete and apply again. In real life: measure first.
+  </div>
+  <div class="tryit">
+    <strong>B. Over the CPU limit: throttled, alive</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f throttle.yml  <span class="cm"># image vish/stress, args: -cpus 2, limits.cpu: 500m</span>
+<span class="pr">$ </span>kubectl exec throttle -- cat /sys/fs/cgroup/cpu.stat | grep -E 'nr_periods|nr_throttled|throttled_usec'
+<span class="out">nr_periods 412
+nr_throttled 411
+throttled_usec 61250000</span>
+<span class="pr">$ </span>kubectl get pod throttle
+<span class="out">NAME       READY   STATUS    RESTARTS   AGE
+throttle   1/1     Running   0          45s</span></pre>
+    It wants 2 CPUs and gets half of one. Throttled in almost every period, and <code>kubectl get pods</code> shows a healthy Pod. <b>Fix:</b> raise the limit in place: <code>kubectl patch pod throttle --subresource resize --patch '{"spec":{"containers":[{"name":"throttle","resources":{"limits":{"cpu":"2"}}}]}}'</code> and read <code>cpu.max</code> again.
+    <span class="muted small">If the image has no <code>cat</code>, read the file from the node: lesson <a href="../00-containers/00-03-namespaces-cgroups.html">00-03</a> shows how to find a container's cgroup directory.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A request no node can hold: Pending</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl run big --image=nginx --overrides='{"spec":{"containers":[{"name":"big","image":"nginx","resources":{"requests":{"cpu":"1000"}}}]}}'
+<span class="pr">$ </span>kubectl describe pod big | tail -2
+<span class="out">  Warning  FailedScheduling  5s  default-scheduler  0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient cpu. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.</span></pre>
+    1000 CPUs. The message counts the nodes per reason. <b>Fix:</b> <code>kubectl delete pod big</code>; request what the app needs. On a cloud cluster with a node autoscaler a Pending Pod like this is the signal to add a node, if any node type is big enough.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pod db web cache oom throttle big --ignore-not-found</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who reads the requests, who enforces the limits, and who leaves first. Each number is a step of <a href="#res-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Requests</b> = minimums, read by the scheduler: the sum over all containers must fit into a node's unrequested allocatable. <b>Limits</b> = maximums, enforced by the kernel through the container's cgroup.</li>
+      <li>Only limits set → requests are copied from them. Only requests set → no limit.</li>
+      <li><code>500m</code> = 0.5 CPU. <code>Mi</code> = 1024² bytes, <code>M</code> = 1000², and <code>m</code> on memory is a thousandth of a byte.</li>
+      <li>Over the CPU limit: <b>throttled</b> (<code>cpu.max</code>), invisible in <code>kubectl get pods</code>. Over the memory limit: <b>OOMKilled</b> (<code>memory.max</code>), exit code 137.</li>
+      <li>QoS: requests = limits everywhere → <b>Guaranteed</b>; something set → <b>Burstable</b>; nothing → <b>BestEffort</b>. Under node pressure the kubelet evicts BestEffort and over-request Pods first.</li>
+      <li><b>LimitRange</b>: per-container defaults and bounds. <b>ResourceQuota</b>: totals per Namespace. Both act at admission.</li>
+      <li>Running Pods can be resized in place through the <code>resize</code> subresource (stable since 1.35).</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-02_resources_qos/</code></strong>
+    You fill in <code>qos.yml</code> so that three Pods land in the three QoS classes, read their cgroup files, and add a LimitRange and a ResourceQuota to the lab's Namespace.
+    Break-its: a container over its memory limit (OOMKilled, 137), one over its CPU limit (throttled), a request no node can hold (Pending). <code>check.py</code> reads the Pods' QoS classes and states, the LimitRange and the quota.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 4: "Working with Pods" (pages 40 and 56); it also mentions quotas on pages 63 and 260</strong>
+    From the book: requests are minimums and limits maximums, the <code>0.5</code> / <code>256Mi</code> / <code>1.0</code> / <code>512Mi</code> snippet, Pending and the cluster autoscaler, the kubelet's reservation and cap, bursting between the two, the sum over containers, and requests copied from limits.
+    Added here, beyond the book: the units, the cgroup files behind each field, throttling against OOM kills, QoS classes and node-pressure eviction, LimitRange and ResourceQuota in full, in-place resize.
+    The book mentions per-Namespace quotas (page 63) and one <code>pods: "100"</code> quota (page 260); here in full.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 40, 56, 63, 74, 260 ·
+      <a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/">kubernetes.io: Resource Management for Pods and Containers</a> ("<code>cpu</code> limits are enforced by CPU throttling"; "<code>memory</code> limits are enforced by the kernel with out of memory (OOM) kills… reactively"; "Kubernetes copies the limit you specified and uses it as the requested value"; "1 CPU unit is equivalent to 1 physical CPU core"; precision <code>1m</code>; "If you request <code>400m</code> of memory, this is a request for 0.4 bytes"; Pod-level resources; <code>OOMKilled</code>, exit code 137; memory-backed <code>emptyDir</code>; extended resources) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/">kubernetes.io: Pod Quality of Service Classes</a> (the three rules; "first evict BestEffort Pods… followed by Burstable and finally Guaranteed"; "The kube-scheduler does not consider QoS class") ·
+      <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/">kubernetes.io: Node-pressure Eviction</a> (<code>memory.available&lt;100Mi</code>, <code>nodefs.available&lt;10%</code>; the ranking; "does not respect your configured PodDisruptionBudget or the pod's terminationGracePeriodSeconds"; the <code>oom_score_adj</code> table) ·
+      <a href="https://kubernetes.io/docs/concepts/policy/limit-range/">kubernetes.io: Limit Ranges</a> ("403 Forbidden"; "only at Pod admission stage, not on running Pods"; "it is not deterministic which default value will be applied") ·
+      <a href="https://kubernetes.io/docs/concepts/policy/resource-quotas/">kubernetes.io: Resource Quotas</a> ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/">kubernetes.io: Resize CPU and Memory Resources assigned to Containers</a> ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/">kubernetes.io: Assign Memory Resources</a> and <a href="https://kubernetes.io/docs/tasks/configure-pod-container/assign-cpu-resource/">Assign CPU Resources</a> (the <code>polinux/stress</code> and <code>vish/stress</code> demos) ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/cgroups/">kubernetes.io: About cgroup v2</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-01-probes-lifecycle.html"><small>◀ Back</small>07-01 · Health probes and graceful shutdown</a>
+    <a class="next" href="07-03-autoscaling.html"><small>Next ▶</small>07-03 · Autoscaling: HPA, metrics-server, VPA, Cluster Autoscaler</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a Pod's requests go to the scheduler, its limits into the kernel; then throttling, an OOM kill and an eviction (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (cpu, mem, thr, rst) => ({ cpu, mem, thr, rst });
+    const bad = (value) => ({ value, tone: "fail" });
+    const QOS = { web: { badge: "Burstable" }, cache: { badge: "BestEffort" }, db: { badge: "Guaranteed" } };
+    const withQos = (extra) => Object.assign({}, QOS, extra);
+    const DETAIL = [
+      `${S("sys", "# one container of the Pod web (the book's snippet)")}
+resources:
+  requests: { cpu: ${S("spec", "0.5")}, memory: ${S("spec", "256Mi")} }     ${S("sys", "# for the scheduler")}
+  limits:   { cpu: ${S("spec", "1.0")}, memory: ${S("spec", "512Mi")} }     ${S("sys", "# for the kernel")}
+${S("sys", "stored as:")} cpu: 500m … cpu: "1"`,
+      `${S("sys", "filter, per node:  requested so far + this Pod ≤ allocatable ?")}
+worker    cpu  2.5 + ${S("spec", "0.5")} = 3.0 ≤ 4      ${S("ok", "fits")}
+          mem  5.0Gi + ${S("spec", "256Mi")} ≤ 8Gi      ${S("ok", "fits")}
+${S("sys", "real usage of the node: not looked at.  limits: not looked at.")}
+${S("ok", "Bound: web → worker")}`,
+      `${S("sys", "the container's cgroup, written by the runtime on the kubelet's order:")}
+cpu.weight   ${S("spec", "(in proportion to the 0.5 CPU request)")}
+cpu.max      ${S("spec", "100000 100000")}     ${S("sys", "# limit 1.0: 100 ms of CPU per 100 ms")}
+memory.max   ${S("spec", "536870912")}         ${S("sys", "# limit 512Mi, in bytes")}
+${S("sys", "the memory request has no file: it is bookkeeping")}`,
+      `${S("sys", "$ kubectl top pod web          # needs metrics-server")}
+NAME   CPU(cores)   MEMORY(bytes)
+web    ${S("ok", "800m")}         ${S("ok", "300Mi")}
+${S("sys", "request 500m < 800m < limit 1000m      request 256Mi < 300Mi < limit 512Mi")}
+${S("sys", "allowed, because the node has spare CPU and memory right now")}`,
+      `${S("sys", "the app wants 2 CPUs; cpu.max allows 1")}
+${S("sys", "$ cat /sys/fs/cgroup/cpu.stat")}
+nr_periods     6000
+nr_throttled   ${S("bad", "5980")}
+throttled_usec ${S("bad", "598000000")}
+web   1/1   Running   0     ${S("sys", "# looks healthy. p99 latency: 40 ms → 900 ms")}`,
+      `${S("sys", "$ kubectl patch pod web --subresource resize --patch \\")}
+${S("sys", `    '{"spec":{"containers":[{"name":"app","resources":{"limits":{"cpu":"2"}}}]}}'`)}
+pod/web patched
+cpu.max   ${S("ok", "200000 100000")}       ${S("sys", "# no restart")}
+nr_throttled  ${S("ok", "stops growing")}`,
+      `${S("sys", "a leak: memory.current climbs to memory.max = 536870912")}
+${S("bad", "kernel: Memory cgroup out of memory: Killed process 4242 (app)")}
+    Last State:  Terminated
+      Reason:    ${S("bad", "OOMKilled")}
+      Exit Code: ${S("bad", "137")}
+web   0/1   ${S("bad", "CrashLoopBackOff")}   3 (25s ago)`,
+      `${S("sys", "$ kubectl top pod web --containers      # after the leak is fixed: peak under load")}
+web   app   400m   ${S("ok", "610Mi")}
+${S("sys", "set the limit above the real peak, with headroom:")}
+  limits:   { memory: ${S("ok", "768Mi")} }
+  requests: { memory: ${S("ok", "640Mi")} }       ${S("sys", "# honest request: what it normally uses")}`,
+      `${S("sys", "node:  memory.available 80Mi  <  eviction threshold 100Mi")}
+${S("sys", "kubelet ranks: over its request? → priority → how far over")}
+cache  BestEffort   request 0      uses 1.9Gi   ${S("bad", "evict first")}
+web    Burstable    request 640Mi  uses 610Mi   keep
+db     Guaranteed   request 2Gi    uses 1.8Gi   keep (last)
+cache   0/1   ${S("bad", "Evicted")}      ${S("sys", "# phase Failed; \"The node was low on resource: memory.\"")}`,
+      `${S("sys", "cache gets a request, so the scheduler counts it:")}
+  requests: { cpu: 100m, memory: ${S("ok", "2Gi")} }   limits: { memory: ${S("ok", "2Gi")} }
+${S("sys", "and the Namespace gets defaults for whoever forgets:")}
+kind: LimitRange … defaultRequest: { cpu: 100m, memory: 128Mi }
+${S("sys", "sum of memory requests on the node ≤ allocatable → no pressure by design")}`,
+    ];
+    K8sLab.scene($("res-scene"), {
+      id: "res", label: "A Pod spec outside the cluster; in the cluster the scheduler on the control plane and a worker node with the kubelet, the Linux kernel's cgroups and three Pods: web, cache and db",
+      size: { w: 624, h: 540 }, narrow: { layout: "column", gap: 100 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w1"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["sched"] },
+        { id: "w1", label: "Worker node · 4 CPU, 8 GiB", members: ["kubelet", "kernel", "pweb", "pcache", "pdb"], narrow: { label: "Worker node" } },
+        { id: "pweb", label: "Pod web", kind: "workload", members: ["web"] },
+        { id: "pcache", label: "Pod cache", kind: "workload", members: ["cache"] },
+        { id: "pdb", label: "Pod db", kind: "workload", members: ["db"] },
+      ],
+      nodes: [
+        { id: "spec", x: 80, y: 44, kind: "spec", icon: "doc", label: "Pod spec", sub: "requests + limits", labelAt: "right" },
+        { id: "sched", x: 80, y: 260, kind: "plumbing", icon: "scheduler", label: "Scheduler", sub: "reads requests" },
+        { id: "kubelet", x: 240, y: 260, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "+ runtime", labelAt: "above" },
+        { id: "kernel", x: 390, y: 260, kind: "plumbing", icon: "knobs", label: "kernel cgroups", sub: "enforce limits", labelAt: "above" },
+        { id: "web", x: 545, y: 260, kind: "workload", icon: "container", label: "app", sub: "limit 1 CPU, 512Mi", bar: { label: "memory", kind: "actual", w: 80 } },
+        { id: "cache", x: 390, y: 460, kind: "workload", icon: "container", label: "cache", sub: "nothing set" },
+        { id: "db", x: 545, y: 460, kind: "workload", icon: "container", label: "db", sub: "requests = limits" },
+      ],
+      wires: [
+        { id: "s-sc", from: "spec", to: "sched", labelAt: 0.4, labelOffset: [46, 0] },
+        { id: "sc-k", from: "sched", to: "kubelet", labelOffset: [0, 14] },
+        { id: "k-kn", from: "kubelet", to: "kernel", labelOffset: [0, 14] },
+        { id: "kn-web", from: "kernel", to: "web", labelOffset: [0, -12] },
+        { id: "kn-cache", from: "kernel", to: "cache", labelAt: 0.5, labelOffset: [-36, 0] },
+        { id: "kn-db", from: "kernel", to: "db", arrow: false },
+        { id: "k-cache", from: "kubelet", to: "cache", labelAt: 0.5, labelOffset: [-28, 10] },
+      ],
+      packets: {
+        req: { kind: "spec", label: "requests and limits (desired)" },
+        sys: { kind: "plumbing", label: "placement, cgroup settings" },
+        use: { kind: "actual", label: "real usage" },
+        no: { kind: "fail", label: "throttled, killed, evicted" },
+      },
+      legend: [{ kind: "actual", label: "memory used, of the limit", shape: "bar" }],
+      metrics: [
+        { id: "cpu", label: "CPU used" },
+        { id: "mem", label: "Memory" },
+        { id: "thr", label: "Throttled" },
+        { id: "rst", label: "Restarts" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: withQos({}) },
+      steps: [
+        { name: "Spec", title: "Two pairs of numbers per container",
+          body: ["The Pod <code>web</code> has one container with the book's snippet: requests <code>cpu: 0.5</code>, <code>memory: 256Mi</code>; limits <code>cpu: 1.0</code>, <code>memory: 512Mi</code>.", "Requests are \"minimums for scheduling\". Limits are \"maximums for the kubelet to cap\".", "Two readers will use them, at two different moments."],
+          changes: [["+", "Pod <code>web</code>: request 0.5 CPU / 256Mi, limit 1 CPU / 512Mi"]],
+          metrics: nums("–", "–", "–", 0), detail: DETAIL[0],
+          state: { focus: ["spec", "sched"], nodes: withQos({ web: { hidden: true } }), groups: { pweb: { hidden: true } }, wires: { "s-sc": { label: "new Pod", narrow: { label: "" } } },
+            flows: [{ wire: "s-sc", packet: "req", once: true, period: 1.5 }], cycle: 5 } },
+        { name: "Schedule", title: "The scheduler fits the requests into a node",
+          body: ["It adds up the <b>requests</b> of the Pod's containers and compares with each node: allocatable minus what is already requested there.", "It does not look at limits, and it does not look at how busy the node really is.", "The worker has room on its books: the Pod is bound to it."],
+          changes: [["~", "worker: 2.5 → 3.0 of 4 CPU requested"]],
+          metrics: nums("–", "–", "–", 0), detail: DETAIL[1],
+          state: { focus: ["sched", "kubelet", "spec"], nodes: withQos({ web: { hidden: true }, sched: { badge: "3.0 of 4 CPU requested", badgeTone: "spec" } }), groups: { pweb: { hidden: true } },
+            wires: { "sc-k": { label: "bind", narrow: { label: "" } } },
+            flows: [{ wire: "sc-k", packet: "sys", once: true, period: 1.4 }], cycle: 5 } },
+        { name: "cgroup", title: "The limits become cgroup files",
+          body: ["The kubelet asks the container runtime to start the container with its limits.", "The runtime creates a cgroup and writes <code>cpu.max</code> and <code>memory.max</code>. The CPU request becomes a weight.", "From here on the Linux kernel enforces the numbers by itself (lesson 00-03)."],
+          changes: [["+", "<code>cpu.max 100000 100000</code>"], ["+", "<code>memory.max 536870912</code>"]],
+          metrics: nums("0.1", "120Mi", "0 %", 0), detail: DETAIL[2],
+          state: { focus: ["kubelet", "kernel", "web"], nodes: withQos({ web: { bar: 0.23, barText: "120 of 512Mi", badge: "Burstable" } }),
+            wires: { "k-kn": { label: "limits", narrow: { label: "" } }, "kn-web": { label: "caps", narrow: { label: "" } } },
+            flows: [{ path: ["k-kn", "kn-web"], packet: "sys", once: true, period: 2 }], cycle: 5 } },
+        { name: "Burst", title: "Above the request, below the limit",
+          body: ["Traffic arrives. The app uses 0.8 CPU and 300Mi.", "That is more than it requested and less than its limits: fine, as long as the node has spare.", "The book: \"it's allowed to use more if the node has additional available resources\"."],
+          changes: [["~", "CPU 0.1 → 0.8 (request 0.5, limit 1.0)"]],
+          metrics: nums("0.8", "300Mi", "0 %", 0), detail: DETAIL[3],
+          state: { focus: ["kernel", "web"], nodes: withQos({ web: { bar: 0.59, barText: "300 of 512Mi", badge: "bursting", badgeTone: "actual" } }),
+            flows: [{ wire: "kn-web", packet: "use", count: 2, period: 2 }] } },
+        { name: "Throttle", tag: "problem", title: "At the CPU limit: throttled",
+          body: ["A traffic peak: the app could use 2 CPUs. <code>cpu.max</code> gives it 100 ms of CPU time per 100 ms.", "When that is used up the kernel pauses the container until the next period. Requests queue inside the app.", "Nothing restarts and no event is written. <code>kubectl get pods</code> shows a healthy Pod that is very slow."],
+          changes: [["!", "wants 2.0 CPU, gets 1.0"], ["!", "throttled in almost every period"]],
+          metrics: nums(bad("1.0 max"), "320Mi", bad("99 %"), 0), detail: DETAIL[4],
+          state: { focus: ["kernel", "web"], groups: { pweb: { tone: "fail", label: "Pod web · throttled" } }, nodes: withQos({ web: { tone: "fail", bar: 0.63, barText: "320 of 512Mi", badge: "throttled", badgeTone: "fail" } }),
+            wires: { "kn-web": { tone: "fail", label: "cpu.max", narrow: { label: "" } } },
+            flows: [{ wire: "kn-web", packet: "no", count: 3, period: 2.4, spread: 0.2 }] } },
+        { name: "Resize", tag: "fix", title: "Fix: raise the CPU limit, in place",
+          body: ["<code>kubectl patch pod web --subresource resize</code> with a CPU limit of 2.", "The kubelet rewrites <code>cpu.max</code> to <code>200000 100000</code>. No restart (stable since Kubernetes 1.35).", "For a lasting change, edit the Deployment's template. Some teams set no CPU limit at all and rely on requests."],
+          changes: [["~", "CPU limit 1 → 2"], ["~", "throttled 99 % → 0 %"]],
+          metrics: nums("1.9", "320Mi", "0 %", 0), detail: DETAIL[5],
+          state: { focus: ["kubelet", "kernel", "web"], nodes: withQos({ web: { sub: "limit 2 CPU, 512Mi", bar: 0.63, barText: "320 of 512Mi", badge: "resized", badgeTone: "actual" } }),
+            wires: { "k-kn": { label: "resize", narrow: { label: "" } } },
+            flows: [{ path: ["k-kn", "kn-web"], packet: "sys", once: true, period: 2 }, { wire: "kn-web", packet: "use", count: 2, period: 2, delay: 2 }], cycle: 6 } },
+        { name: "OOMKill", tag: "problem", title: "Over the memory limit: killed",
+          body: ["A memory leak. Usage climbs to <code>memory.max</code>, 512Mi.", "Memory cannot be throttled. The kernel's OOM killer ends the process: exit code 137, reason <code>OOMKilled</code>.", "The kubelet restarts the container; it leaks again. RESTARTS climbs, then <code>CrashLoopBackOff</code>."],
+          changes: [["!", "<code>OOMKilled</code>, exit code 137"], ["~", "restarts 0 → 3"]],
+          metrics: nums("0.4", bad("512Mi"), "0 %", bad(3)), detail: DETAIL[6],
+          state: { focus: ["kernel", "web"], groups: { pweb: { tone: "fail", label: "Pod web · OOMKilled" } }, nodes: withQos({ web: { tone: "fail", sub: "limit 2 CPU, 512Mi", bar: 1, barText: "512 of 512Mi", badge: "exit 137", badgeTone: "fail" } }),
+            wires: { "kn-web": { tone: "fail", label: "memory.max", narrow: { label: "" } } },
+            flows: [{ wire: "kn-web", packet: "no", count: 1, period: 2.2 }] } },
+        { name: "Right-size", tag: "fix", title: "Fix: measure, then set the limit",
+          body: ["First the leak is fixed. Then the real peak under load is measured: <code>kubectl top pod --containers</code>, or your monitoring.", "The limit goes above the peak with headroom (768Mi); the request is what the app normally uses (640Mi).", "A limit set by guess produces either OOM kills or wasted nodes."],
+          changes: [["~", "memory limit 512Mi → 768Mi, request 256Mi → 640Mi"], ["~", "restarts stop"]],
+          metrics: nums("0.4", "610Mi", "0 %", 3), detail: DETAIL[7],
+          state: { focus: ["kernel", "web"], nodes: withQos({ web: { sub: "limit 2 CPU, 768Mi", bar: 0.79, barText: "610 of 768Mi", badge: "Running", badgeTone: "actual" } }),
+            flows: [{ wire: "kn-web", packet: "use", count: 2, period: 2 }] } },
+        { name: "Pressure", tag: "problem", title: "The node runs out of memory: eviction",
+          body: ["The Pod <code>cache</code> has no requests and no limits (BestEffort). The scheduler counted it as zero. It now holds 1.9 GiB.", "The node's free memory falls under the kubelet's threshold (100Mi). The kubelet must free memory and evicts Pods.", "First in line: Pods using more than they requested. <code>cache</code> requested nothing, so everything it uses is \"over\"."],
+          changes: [["!", "node condition <code>MemoryPressure</code>"], ["!", "Pod <code>cache</code>: <code>Evicted</code>"]],
+          metrics: nums("0.4", bad("node full"), "0 %", 3), detail: DETAIL[8],
+          state: { focus: ["kubelet", "cache", "web", "db"], groups: { w1: { tone: "fail", label: "Worker node · MemoryPressure", narrow: { label: "MemoryPressure" } }, pcache: { tone: "fail", label: "cache · Evicted" } },
+            nodes: withQos({ web: { sub: "limit 2 CPU, 768Mi", bar: 0.79, barText: "610 of 768Mi", badge: "Burstable" }, cache: { tone: "fail", badge: "evicted first", badgeTone: "fail" }, db: { badge: "Guaranteed: last" } }),
+            wires: { "k-cache": { tone: "fail", label: "evict", narrow: { label: "" } } },
+            flows: [{ wire: "k-cache", packet: "no", count: 1, period: 2.2 }] } },
+        { name: "Requests", tag: "fix", title: "Fix: honest requests on everything",
+          body: ["<code>cache</code> gets a memory request and limit of 2Gi. Now the scheduler counts it and will not overfill a node.", "A <b>LimitRange</b> in the Namespace gives defaults to every container that states nothing, so no BestEffort Pod appears by accident.", "The database keeps requests = limits: Guaranteed, the last to go if pressure ever comes back."],
+          changes: [["~", "<code>cache</code>: BestEffort → Guaranteed"], ["+", "LimitRange with default requests"]],
+          metrics: nums("0.4", "610Mi", "0 %", 3), detail: DETAIL[9],
+          state: { focus: ["sched", "kubelet", "cache", "web", "db"], nodes: { web: { sub: "limit 2 CPU, 768Mi", bar: 0.79, barText: "610 of 768Mi", badge: "Burstable" }, cache: { sub: "2Gi = 2Gi", badge: "Guaranteed", badgeTone: "actual" }, db: { badge: "Guaranteed" }, sched: { badge: "counts every Pod", badgeTone: "spec" } },
+            flows: [{ wire: "sc-k", packet: "sys", count: 1, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-02");
+
+  /* ── 4. units: a "👁 See it" explainer (figure kind "ladder") ── cpu in millicores → cores → cpu.max quota; memory in Mi → bytes, against the same number written with M */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const int = (value) => Math.round(value).toLocaleString("en-US");
+    K8sLab.explain($("units-rule"), {
+      says: `<code>m</code> after a CPU number means thousandths of one CPU. <code>Mi</code> after a memory number means 1024 × 1024 bytes; <code>M</code> means 1000 × 1000 bytes, which is less.`,
+      readAloud: [{ say: "five hundred millicores", key: "cpu" }, "is five hundred divided by a thousand, which is", { say: "half a CPU;", key: "cores" }, { say: "five hundred twelve mebibytes", key: "mem" }, "is five hundred twelve times ten twenty-four squared, which is", { say: "about 537 million bytes;", key: "bytes" }, "written with", { say: "a plain M", key: "dec" }, "it is five hundred twelve million bytes: less"],
+      symbolsTitle: "Symbols",
+      symbols: [
+        { symbol: P("spec", "m"), name: "milli", say: "millicores", key: "cpu", means: "One thousandth. <code>1000m</code> = 1 CPU.", example: "500m = 0.5" },
+        { symbol: P("spec", "Mi"), name: "mebi", say: "mebibytes", key: "mem", means: "2²⁰ = 1,048,576 bytes. Also <code>Ki</code> 2¹⁰, <code>Gi</code> 2³⁰.", example: "512Mi" },
+        { symbol: P("fail", "M"), name: "mega", say: "megabytes", key: "dec", means: "10⁶ = 1,000,000 bytes. Also <code>k</code> 10³, <code>G</code> 10⁹.", example: "512M" },
+        { symbol: P("actual", "cores"), name: "CPUs", key: "cores", means: "A core, a hyperthread or a vCPU.", example: "0.5" },
+        { symbol: P("actual", "bytes"), name: "what the kernel is told", key: "bytes", means: "<code>memory.max</code> holds a plain number of bytes.", example: "536870912" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a suffix with an <code>i</code> is a power of 1024. Lower-case <code>m</code> is always "a thousandth", also on memory, where it is never what you want.`,
+      parts: [
+        { key: "cpu", fig: "milli", means: "What you write for CPU.", depends: "your manifest" },
+        { key: "cores", fig: "cores quota", means: "The same amount in CPUs, and as a quota.", depends: "÷ 1000" },
+        { key: "mem", fig: "mi", means: "What you write for memory.", depends: "your manifest" },
+        { key: "bytes", fig: "bytes", means: "What lands in the cgroup.", depends: "× 1024²" },
+        { key: "dec", fig: "dec lost", means: "The same digits with the wrong suffix.", depends: "× 1000²" },
+      ],
+      figure: { kind: "ladder", label: "From a CPU value in millicores to cores and the cpu.max quota, and from a memory value in mebibytes to bytes, compared with the same number in megabytes", digits: 0,
+        data: () => ({ milli: 500, mi: 512 }),
+        rows: [
+          { key: "milli", label: "cpu, in m", kind: "spec", calc: (d) => d.milli, full: () => 2000, format: (v) => `${int(v)}m` },
+          { key: "cores", label: "= CPUs", kind: "actual", calc: (d) => d.milli / 1000, full: () => 2, digits: 3, how: (d, v, t) => `${t(d.milli)} ÷ 1000`, format: (v) => `${K8sLab.num(v, 3)} CPU` },
+          { key: "quota", label: "cpu.max quota", kind: "plumbing", calc: (d) => d.milli * 100, full: () => 200000, how: (d, v, t) => `${K8sLab.num(v.cores, 3)} × 100,000 µs`, format: (v) => `${int(v)} µs per 100,000` },
+          { key: "mi", label: "memory, in Mi", kind: "spec", calc: (d) => d.mi, full: () => 1024, total: true, format: (v) => `${int(v)}Mi` },
+          { key: "bytes", label: "= bytes", kind: "actual", unit: "B", calc: (d) => d.mi * 1048576, how: (d, v, t) => `${t(d.mi)} × 1,048,576`, format: (v) => int(v) },
+          { key: "dec", label: "same number, M", kind: "fail", unit: "B", calc: (d) => d.mi * 1000000, how: (d, v, t) => `${t(d.mi)} × 1,000,000`, format: (v) => int(v) },
+          { key: "lost", label: "M is short by", kind: "fail", unit: "B", calc: (d, v) => v.bytes - v.dec, how: () => `bytes − the M value`, format: (v) => `${K8sLab.num(v / 1048576, 1)} MiB` },
+        ],
+        results: [{ token: "cores", label: "CPU", kind: "actual" }, { token: "bytes", label: "bytes", kind: "actual" }, { token: "lost", label: "lost by writing M", kind: "fail" }] },
+      steps: [
+        { stage: "milli", title: "CPU as written", html: `<code>cpu: {milli.text}</code>.` },
+        { stage: "cores", title: "In CPUs", html: `Divided by 1000: <b>{cores.text}</b>. <code>cpu: 0.5</code> and <code>cpu: 500m</code> are the same thing.` },
+        { stage: "quota", title: "In the kernel", html: `As a limit it becomes <code>cpu.max</code>: <b>{quota.text}</b> µs.` },
+        { stage: "mi", title: "Memory as written", html: `<code>memory: {mi.text}</code>.` },
+        { stage: "bytes", title: "In bytes", html: `Times 1024²: <b>{bytes.text}</b> bytes. This number is written to <code>memory.max</code>.` },
+        { stage: "dec", title: "With a plain M", html: `<code>memory: {mi}M</code> would be <b>{dec.text}</b> bytes.` },
+        { stage: "lost", title: "The difference", html: `<b>{lost.text}</b> less than you meant.` },
+      ],
+      whatIf: [
+        { label: "cpu: 100m", set: { milli: 100 }, step: 2, html: `A tenth of a CPU: <b>{cores.text}</b>, {quota.text} µs. Written <code>0.1</code> it is the same.` },
+        { label: "cpu: 2", set: { milli: 2000 }, step: 2, html: `<b>{cores.text}</b>: the quota is {quota.text} µs, twice the period. Two threads can run flat out.` },
+        { label: "cpu: 1m", set: { milli: 1 }, step: 2, html: `The smallest step: <b>{cores.text}</b>, {quota.text} µs. The kernel's smallest quota is 1,000 µs, so a limit this small is rounded up by the runtime.` },
+        { label: "memory: 1Gi (1024Mi)", set: { mi: 1024 }, step: 6, html: `<b>{bytes.text}</b> bytes. As <code>1024M</code>, or the look-alike <code>1G</code> (1,000,000,000): at least <b>{lost.text}</b> short.` },
+        { label: "memory: 64Mi", set: { mi: 64 }, step: 6, html: `<b>{bytes.text}</b> bytes; with <code>M</code> short by {lost.text}. The gap is always 4.6 %.` },
+      ],
+      whatIfReset: "Back to 500m and 512Mi",
+      why: [
+        `<b>Why millicores?</b> Whole CPUs are too coarse for small services, and fractions like 0.005 are easy to misread. Thousandths as integers are neither.`,
+        `<b>Why two families of suffixes?</b> The quantity format is shared by every resource in the API. Disks are sold in powers of 1000, RAM comes in powers of 1024. Kubernetes accepts both and trusts you to pick.`,
+      ],
+      again: [
+        { href: "../02-workloads/02-03-pod-manifests.html", label: "02-03: pod.yml", note: "the same units on the book's first Pod." },
+        { href: "../00-containers/00-03-namespaces-cgroups.html#cpu-max", label: "00-03: cpu.max", note: "quota and period, by hand." },
+        { href: "#res-3", label: "Scene, step 3", note: "the files being written." },
+      ],
+    });
+  }
+
+  /* ── 7. QoS class: a "👁 See it" explainer (figure kind "chain") ── three rules asked in order; the first that holds names the class */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const model = (d) => {
+      const cpuReq = d.cpuReq || d.cpuLim, memReq = d.memReq || d.memLim;          // limits only: requests are copied
+      const equal = Boolean(d.cpuLim && d.memLim && cpuReq === d.cpuLim && memReq === d.memLim);
+      const any = Boolean(d.cpuReq || d.cpuLim || d.memReq || d.memLim);
+      return { guaranteed: equal && d.second !== "bare", any, cpuReq, memReq };
+    };
+    const line = (d) => {
+      const pair = (a, b) => [a && `cpu: ${a}`, b && `memory: ${b}`].filter(Boolean).join(", ");
+      const req = pair(d.cpuReq, d.memReq), lim = pair(d.cpuLim, d.memLim);
+      return `app → ${[req && `requests {${req}}`, lim && `limits {${lim}}`].filter(Boolean).join("  ") || "no resources"}${d.second === "bare" ? "   ·   sidecar → no resources" : ""}`;
+    };
+    const WHY = { g: "evicted last; oom_score_adj −997", b: "evicted after BestEffort; first if it uses more than it requested", e: "evicted first; oom_score_adj 1000" };
+    K8sLab.explain($("qos-rule"), {
+      says: `The QoS class is not a field you set. Kubernetes asks three questions about the Pod's requests and limits, in order, and the first "yes" names the class.`,
+      readAloud: ["if every container has", { say: "requests equal to limits,", key: "g" }, "for CPU and memory, the Pod is Guaranteed; otherwise, if", { say: "any request or limit", key: "b" }, "is set anywhere, it is Burstable; and with", { say: "nothing set", key: "e" }, "it is BestEffort"],
+      symbolsTitle: "The three rules",
+      symbols: [
+        { symbol: P("spec", "requests = limits"), name: "Guaranteed", key: "g", means: "Every container: a CPU limit and a memory limit, and each request equal to its limit. Requests left out are copied from the limits, so \"limits only\" qualifies.", example: "cpu 1 = 1, memory 1Gi = 1Gi" },
+        { symbol: P("spec", "any request or limit"), name: "Burstable", key: "b", means: "Not Guaranteed, but at least one container says something about CPU or memory.", example: "requests.cpu: 100m" },
+        { symbol: P("plumbing", "nothing set"), name: "BestEffort", key: "e", means: "No container has any CPU or memory request or limit.", example: "resources: {}" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "every container" includes sidecars and init containers. One container without resources is enough to lose Guaranteed.`,
+      parts: [
+        { key: "g", fig: "g", means: "Asked first.", depends: "all four values of every container" },
+        { key: "b", fig: "b", means: "Asked second.", depends: "any one value" },
+        { key: "e", fig: "e", means: "What is left.", depends: "nothing" },
+      ],
+      figureTitle: "Which class?",
+      figure: { kind: "chain", label: "Three rules asked in order to find a Pod's QoS class: requests equal limits for every container, any request or limit anywhere, or nothing set",
+        data: () => ({ cpuReq: "500m", memReq: "256Mi", cpuLim: "1", memLim: "512Mi", second: "" }),
+        command: (d) => line(d),
+        rows: [
+          { key: "g", label: "every container: requests = limits, CPU and memory", kind: "spec", value: (d) => (model(d).guaranteed ? "Guaranteed" : ""), show: () => "yes → Guaranteed" },
+          { key: "b", label: "any request or limit, on any container", kind: "spec", value: (d) => (model(d).any ? "Burstable" : ""), show: () => "yes → Burstable" },
+          { key: "e", label: "nothing set", kind: "plumbing", value: () => "BestEffort", show: () => "BestEffort" },
+        ],
+        result: { key: "qos", label: "status.qosClass", kind: "actual", value: (d, row, said) => String(said), why: (d, row) => WHY[row.key] },
+        note: "The class is fixed when the Pod is created. An in-place resize may not change it." },
+      steps: [
+        { stage: "g", title: "Rule 1", html: `Requests = limits for CPU and memory, in every container? {g}.` },
+        { stage: "b", title: "Rule 2", html: `Any request or limit at all? {b}.` },
+        { stage: "e", title: "The class", html: `<b>{qos}</b>: {qos.why}.` },
+      ],
+      whatIf: [
+        { label: "requests = limits (1 CPU, 512Mi)", set: { cpuReq: "1", memReq: "512Mi" }, step: 2, html: `Rule 1 holds: <b>{qos}</b> (before: {qos.before}). {qos.why}.` },
+        { label: "only limits written", set: { cpuReq: "", memReq: "" }, step: 2, html: `The requests are copied from the limits, so they are equal: <b>{qos}</b>. This is the book's <code>pod.yml</code>.` },
+        { label: "only requests written", set: { cpuLim: "", memLim: "" }, step: 2, html: `No limits, so rule 1 fails; rule 2 holds: <b>{qos}</b>. The container may use the whole node.` },
+        { label: "memory equal, no CPU limit", set: { cpuLim: "", memReq: "512Mi" }, step: 2, html: `A common choice (no CPU throttling). Rule 1 needs a CPU limit too: <b>{qos}</b>.` },
+        { label: "Guaranteed app + a sidecar without resources", set: { cpuReq: "1", memReq: "512Mi", second: "bare" }, step: 2, html: `One bare container breaks "every container": <b>{qos}</b>. Give sidecars resources too.` },
+        { label: "nothing at all", set: { cpuReq: "", memReq: "", cpuLim: "", memLim: "" }, step: 2, html: `Both rules fail: <b>{qos}</b>. {qos.why}.` },
+      ],
+      whatIfReset: "Back to the book's snippet",
+      whatIfHint: "Change what the containers say and watch which rule answers.",
+      why: [
+        `<b>Why derive it instead of letting you choose?</b> A class you could simply claim would be claimed by everyone. Guaranteed costs something: you give up bursting and reserve your full limit.`,
+        `<b>Why does "over its request" matter more than the class at eviction?</b> A Pod inside its request is using what the scheduler promised it. Evicting it would punish the wrong one.`,
+      ],
+      again: [
+        { href: "#res-9", label: "Scene, step 9", note: "the eviction order in action." },
+        { href: "#eviction", label: "Node-pressure eviction", note: "thresholds and ranking." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

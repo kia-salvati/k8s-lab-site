@@ -1,0 +1,783 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-07 · Create, inspect and scale a Deployment</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The Deployment and ReplicaSet objects are desired state (orange); the Service is amber; the load balancer and the user are pink. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 168px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .name-parts { font: 15px var(--mono); text-align: center; padding: 12px 8px; overflow-wrap: anywhere; }
+    .name-parts span { padding: 2px 3px; border-bottom: 2px solid var(--c); }
+    .name-parts small { display: block; font: 12.5px var(--sans, inherit); color: var(--text-dim); margin-top: 8px; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 07 · ~45 min</span>
+  <h1>Create, inspect and scale a Deployment</h1>
+  <p class="lede">Now with the book's real file. You post <code>deploy.yml</code>: <b>ten Pods</b> appear. You read what Kubernetes made, put a <b>Service</b> in front so you can reach the app,
+    and scale it two ways. One of the two ways sets a trap.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: deploy.yml, the Deployment and ReplicaSet objects</span>
+    <span class="chip c-actual">actual state: Ready, Available</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: the controllers</span>
+    <span class="chip c-plumbing">plumbing: API server, kubectl</span>
+    <span class="chip c-svcnet">the Service and its stable address</span>
+    <span class="chip c-extnet">external traffic: load balancer, your browser</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 6, "Kubernetes Deployments", sections "Create a Deployment" and "Manually scale the app". The theory behind it is <a href="02-06-deployment-theory.html">lesson 02-06</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="scale-flow">1. See it: from <code>deploy.yml</code> to a page in your browser, then scaling</h2>
+  <p>Twelve steps: create, inspect, expose, scale down with a command, and the three things that go wrong on the way.</p>
+  <div class="card">
+    <div id="scale-scene"></div>
+    <p class="muted small">The files are the book's <code>deploy.yml</code> and <code>lb.yml</code>. <b>The book; here:</b> on the book's Docker Desktop cluster the Service's EXTERNAL-IP is <code>localhost</code>, at once.
+      On kind there is no cloud, so a small program on your machine (<code>cloud-provider-kind</code>) plays that part: steps 6 and 7.
+      The scheduler and the kubelets are not drawn; they place and start the Pods as in <a href="../01-big-picture/01-02-architecture.html#apply-6">lesson 01-02</a>.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>"Start ten copies of the web app" meant ten <code>run</code> commands on machines you picked by hand, a note somewhere saying it should be ten,
+      and a load balancer config edited each time a copy moved.</p></div>
+    <div class="card"><h4>Why a file</h4><p><code>deploy.yml</code> is the whole truth in 27 lines: what runs, how many, how to update it. Posting it stores a <b>record of intent</b> in the cluster store.
+      From then on the controllers keep reality equal to the file, and the file can be reviewed, versioned and re-applied.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>This exact pair is the daily bread of Kubernetes: a <b>Deployment</b> for the Pods and a <b>Service</b> in front of them.
+      <code>kubectl get deploy</code>, <code>describe</code>, <code>get rs</code> are the first commands you type when something looks wrong.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="questions">3. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I scale?</h4><p>Two ways. <b>Imperatively:</b> <code>kubectl scale deploy hello-deploy --replicas 5</code>. <b>Declaratively:</b> change <code>replicas</code> in the YAML and apply it again.
+      Both end in the same field, <code>spec.replicas</code>. The declarative way is preferred.</p></div>
+    <div class="card"><h4>Why is the command a trap?</h4><p>After it, the cluster says 5 and your file still says 10. The next time anyone applies the file (to change the image, say), the count jumps back to 10.
+      Keep your manifests in sync with the live cluster: make <b>every</b> change in the YAML.</p></div>
+    <div class="card"><h4>Where does the ReplicaSet's name come from?</h4><p>Deployment name + a hash of the Pod template (everything under <code>spec.template</code>). Change the template: new hash, new ReplicaSet, a rollout.
+      Change only <code>replicas</code>: same hash, same ReplicaSet.</p></div>
+    <div class="card"><h4>Why is scaling instant and updating not?</h4><p>Scaling only creates or deletes Pods: the ReplicaSet controller does it at once.
+      A rolling update <b>replaces</b> Pods a few at a time and waits for each new one to be ready (<a href="02-08-rolling-updates.html">next lesson</a>).</p></div>
+    <div class="card"><h4>Why do I need a Service?</h4><p>Ten Pods = ten IP addresses that only work inside the cluster and change whenever a Pod is replaced. A Service gives them one stable name and address, and spreads requests over them.
+      Services start in lesson <a href="../03-networking/03-01-service-theory.html">03-01</a>; here you need just enough to see the app.</p></div>
+    <div class="card"><h4>What is scaling by hand NOT for?</h4><p>Following traffic all day. That is an autoscaler's job (the Horizontal Pod Autoscaler changes <code>replicas</code> for you: lesson <a href="../07-beyond-the-book/07-03-autoscaling.html">07-03</a>).
+      When an autoscaler owns the number, leave <code>replicas</code> out of your YAML, or every apply fights it.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="hands-on">4. Hands-on: the book's files and commands, one by one</h2>
+  <div class="book-vs"><b>The book; here</b> The book clones its GitHub repo and works in the folder <code>deployments</code>. Here nothing is cloned: both files are shown in full.
+    The book prints <code>deploy.yml</code> without its last four lines (<code>resources</code>); they are in the book's repository (read 2026-11-25) and marked below.
+    The image <code>nigelpoulton/k8sbook:1.0</code> is the book's own, on Docker Hub.</div>
+
+  <h3 id="deploy-yml"><code>deploy.yml</code>, field by field</h3>
+  <p class="code-label">deploy.yml (the book's file; the <span class="s-plumbing">gray</span> lines are in the book's repository but not printed in the book)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: hello-deploy
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 10
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: hello-world
+  <span class="k">revisionHistoryLimit</span>: 5
+  <span class="k">progressDeadlineSeconds</span>: 300
+  <span class="k">minReadySeconds</span>: 10
+  <span class="k">strategy</span>:
+    <span class="k">type</span>: RollingUpdate
+    <span class="k">rollingUpdate</span>:
+      <span class="k">maxUnavailable</span>: 1
+      <span class="k">maxSurge</span>: 1
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: hello-world
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: hello-pod
+        <span class="k">image</span>: nigelpoulton/k8sbook:1.0
+        <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 8080
+<span class="s-plumbing">        resources:
+          limits:
+            memory: 128Mi
+            cpu: 0.1</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>kind: Deployment<br>apiVersion: apps/v1</td><td>create a Deployment object, as the Deployment resource is defined in the <code>apps/v1</code> API</td><td>none</td><td>kubectl cannot tell what the file is. (The book prints <code>kind</code> first; the order of keys does not matter.)</td></tr>
+      <tr><td>metadata.name: hello-deploy</td><td>the Deployment's name. It becomes the start of every ReplicaSet and Pod name</td><td>none</td><td>Rejected. It must be a valid DNS name: <b>lowercase</b> letters, digits, <code>-</code> and <code>.</code> only (<a href="#break-it">break-it D</a>).</td></tr>
+      <tr><td>spec.replicas: 10</td><td>how many Pods you want. The ReplicaSet controller creates ten copies of the Pod in <code>spec.template</code></td><td>1</td><td>One Pod.</td></tr>
+      <tr><td>spec.selector.matchLabels<br>app: hello-world</td><td>the labels a Pod must have for the Deployment and ReplicaSet controllers to manage it</td><td>none (required)</td><td>Rejected. It must match <code>spec.template.metadata.labels</code>, and cannot be changed later.</td></tr>
+      <tr><td>spec.revisionHistoryLimit: 5</td><td>keep the 5 most recent old ReplicaSets, so you can roll back to the last 5 versions</td><td>10</td><td>Nothing breaks: 10 are kept. More = more rollback choices, but many old objects bloat a large cluster with lots of releases. <code>0</code> = no rollback at all.</td></tr>
+      <tr><td>spec.progressDeadlineSeconds: 300</td><td>how long a rollout may make <b>no progress</b> before the Deployment is reported as stalled</td><td>600</td><td>You wait 10 minutes instead of 5 for the stalled report.</td></tr>
+      <tr><td>spec.minReadySeconds: 10</td><td>a new Pod must stay Ready this long before it counts as <b>available</b></td><td>0</td><td>A Pod counts as available the moment it is Ready. Rollouts go as fast as Pods start.</td></tr>
+      <tr><td>spec.strategy</td><td>how the Deployment controller replaces Pods when you update the template: <code>RollingUpdate</code>, at most 1 below and 1 above ten</td><td>RollingUpdate, 25% / 25%</td><td>The defaults apply. Not used at all for creating or scaling: taught in <a href="02-08-rolling-updates.html">02-08</a>.</td></tr>
+      <tr><td>spec.template</td><td>everything below it is the Pod this Deployment manages</td><td>none (required)</td><td>Rejected.</td></tr>
+      <tr><td>template.metadata.labels<br>app: hello-world</td><td>the label every Pod gets. Matches the selector</td><td>none</td><td>Rejected when it does not match the selector.</td></tr>
+      <tr><td>containers[].name: hello-pod</td><td>the container's name inside the Pod (a single-container Pod)</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>containers[].image</td><td>the image to run: repository <code>nigelpoulton/k8sbook</code> on Docker Hub, tag <code>1.0</code></td><td>none</td><td>Rejected. A tag that does not exist is accepted and then fails at the pull.</td></tr>
+      <tr><td>ports[].containerPort: 8080</td><td>documents the port the app listens on</td><td>none</td><td>Nothing: informational.</td></tr>
+      <tr><td>resources.limits</td><td>the most each container may use: 128 MiB of memory, 0.1 CPU (= <code>100m</code>). With no <code>requests</code> written, the requests are set equal to the limits</td><td>no limit</td><td>A container could use a whole node. Requests and limits: lesson <a href="../07-beyond-the-book/07-02-resources-qos.html">07-02</a>.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says <code>progressDeadlineSeconds: 300</code> gives <b>each new replica</b> its own five-minute window to come up.
+    The Kubernetes documentation defines it for the <b>Deployment</b>: the number of seconds to wait for the rollout to make progress before the condition
+    <code>Progressing</code> turns <code>False</code> with the reason <code>ProgressDeadlineExceeded</code>. The clock restarts whenever the rollout progresses (a new Pod becomes available, an old one is removed),
+    so in practice the two readings meet. Either way Kubernetes only <b>reports</b>: it does not stop or roll back a stalled rollout.</div>
+
+  <h3>Create it</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f deploy.yml
+<span class="out">deployment.apps/hello-deploy created</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">NAME                            READY   STATUS    RESTARTS   AGE
+hello-deploy-54f5d46964-2bq8m   1/1     Running   0          40s
+hello-deploy-54f5d46964-4x9wz   1/1     Running   0          40s
+…                                                              <span class="cm"># ten rows</span></span></pre>
+  <p class="muted small">Example output. kubectl reads the server's address and your credentials from your kubeconfig file and sends them with every command: you never log in by hand.
+    After <code>created</code>, the Deployment's configuration is stored in the cluster store as a record of intent, the ten Pods are scheduled to healthy worker nodes,
+    and the Deployment and ReplicaSet controllers keep watching in the background.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apply</td><td>create the object if it does not exist; otherwise change it to match the file</td><td></td><td>The declarative verb. Run it again after every edit of the file.</td></tr>
+      <tr><td>-f deploy.yml</td><td>the file to send (also a folder or a URL)</td><td>none</td><td></td></tr>
+      <tr><td>deployment.apps/hello-deploy</td><td>kind <code>deployment</code>, API group <code>apps</code>, name</td><td></td><td><code>created</code> the first time, <code>configured</code> after a change, <code>unchanged</code> when nothing differs.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="inspect">Inspect the Deployment</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   10/10   10           10          105s</span></pre>
+  <div class="formula wrap rule" id="cols-rule">
+    <span class="eq"><span class="s-actual" data-sym="ready">READY</span> = <span class="s-actual" data-sym="ready">Pods that are Ready</span> / <span class="s-spec" data-sym="desired">replicas you asked for</span></span>
+    <span class="eq"><span class="s-controller" data-sym="updated">UP-TO-DATE</span> = Pods made from the <b>current</b> Pod template</span>
+    <span class="eq"><span class="s-actual" data-sym="avail">AVAILABLE</span> = Pods that have been Ready for at least <code>minReadySeconds</code></span>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl describe deploy hello-deploy
+<span class="out">Name:                   hello-deploy
+Namespace:              default
+Annotations:            deployment.kubernetes.io/revision: 1
+Selector:               app=hello-world
+Replicas:               10 desired | 10 updated | 10 total | 10 available | 0 unavailable
+StrategyType:           RollingUpdate
+MinReadySeconds:        10
+RollingUpdateStrategy:  1 max unavailable, 1 max surge
+Pod Template:
+  Labels:  app=hello-world
+  Containers:
+   hello-pod:
+    Image:        nigelpoulton/k8sbook:1.0
+    Port:         8080/TCP
+…
+Conditions:
+  Type           Status  Reason
+  ----           ------  ------
+  Available      True    MinimumReplicasAvailable
+  Progressing    True    NewReplicaSetAvailable
+OldReplicaSets:  &lt;none&gt;
+NewReplicaSet:   hello-deploy-54f5d46964 (10/10 replicas created)
+Events:
+  Type    Reason             Age   From                   Message
+  ----    ------             ----  ----                   -------
+  Normal  ScalingReplicaSet  105s  deployment-controller  Scaled up replica set hello-deploy-54f5d46964 from 0 to 10</span></pre>
+  <p class="muted small">Example output, shortened. The book trims the Conditions and Events; they are shown here because they are where you look first when something is wrong.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it tells you</th><th>Where it comes from</th></tr>
+      <tr><td>Annotations: deployment.kubernetes.io/revision: 1</td><td>the number of the current version of the Pod template. 1 = the first rollout. Each template change adds 1</td><td>set by the Deployment controller</td></tr>
+      <tr><td>Selector</td><td>the Deployment's label selector</td><td><code>spec.selector</code></td></tr>
+      <tr><td>Replicas: desired</td><td>what you asked for</td><td><code>spec.replicas</code></td></tr>
+      <tr><td>… updated</td><td>Pods made from the current template (= UP-TO-DATE)</td><td><code>status.updatedReplicas</code></td></tr>
+      <tr><td>… total</td><td>all Pods of this Deployment, old and new versions together</td><td><code>status.replicas</code></td></tr>
+      <tr><td>… available / unavailable</td><td>available = Ready for at least <code>minReadySeconds</code>. unavailable = total − available</td><td><code>status.availableReplicas</code>, <code>status.unavailableReplicas</code></td></tr>
+      <tr><td>StrategyType, RollingUpdateStrategy</td><td>how updates are done: 1 max unavailable, 1 max surge</td><td><code>spec.strategy</code></td></tr>
+      <tr><td>MinReadySeconds</td><td>10</td><td><code>spec.minReadySeconds</code></td></tr>
+      <tr><td>Pod Template</td><td>the labels, image and port of the Pods</td><td><code>spec.template</code></td></tr>
+      <tr><td>Conditions: Available</td><td><code>True</code> = at least (replicas − maxUnavailable) Pods are available</td><td><code>status.conditions</code></td></tr>
+      <tr><td>Conditions: Progressing</td><td><code>True / NewReplicaSetAvailable</code> = the last rollout finished. <code>False / ProgressDeadlineExceeded</code> = stalled</td><td><code>status.conditions</code></td></tr>
+      <tr><td>OldReplicaSets / NewReplicaSet</td><td>which ReplicaSets hold Pods now. <code>&lt;none&gt;</code> old ones = no rollout in progress</td><td>the ReplicaSets it owns</td></tr>
+      <tr><td>Events</td><td>what the Deployment controller did, newest last</td><td>Event objects (kept about an hour)</td></tr>
+    </table>
+  </div>
+
+  <h3 id="replicaset">The ReplicaSet it made</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get rs
+<span class="out">NAME                      DESIRED   CURRENT   READY   AGE
+hello-deploy-54f5d46964   10        10        10      3m45s</span></pre>
+  <div class="card">
+    <div class="name-parts"><span style="--c: var(--spec)">hello-deploy</span>-<span style="--c: var(--controller)">54f5d46964</span>-<span style="--c: var(--workload)">4x9wz</span>
+      <small><span class="s-spec">the Deployment's name</span> + <span class="s-controller">a hash of the Pod template</span> = the ReplicaSet's name · + <span class="s-workload">5 random characters</span> = a Pod's name</small></div>
+    <p class="muted small">One ReplicaSet, because there has been one rollout: the first. The hash is computed from everything under <code>spec.template</code>.
+      Change the template and the Deployment controller creates a new ReplicaSet with the new hash: that is how a rollout starts. Your hash differs from the book's.</p>
+  </div>
+  <div class="table-scroll">
+    <table class="fields" style="min-width: 0">
+      <tr><th>Column</th><th>Meaning</th></tr>
+      <tr><td>DESIRED</td><td>the ReplicaSet's <code>spec.replicas</code>, set by the Deployment controller</td></tr>
+      <tr><td>CURRENT</td><td>Pods that exist (<code>status.replicas</code>)</td></tr>
+      <tr><td>READY</td><td>Pods that are Ready (<code>status.readyReplicas</code>)</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl describe rs hello-deploy-54f5d46964
+<span class="out">Name:           hello-deploy-54f5d46964
+Namespace:      default
+Selector:       app=hello-world,pod-template-hash=54f5d46964
+Labels:         app=hello-world
+                pod-template-hash=54f5d46964
+Annotations:    deployment.kubernetes.io/desired-replicas: 10
+                deployment.kubernetes.io/max-replicas: 11
+                deployment.kubernetes.io/revision: 1
+Controlled By:  Deployment/hello-deploy
+Replicas:       10 current / 10 desired
+Pods Status:    10 Running / 0 Waiting / 0 Succeeded / 0 Failed
+Pod Template:
+  Labels:  app=hello-world
+           pod-template-hash=54f5d46964
+  Containers:
+   hello-pod:
+    Image:        nigelpoulton/k8sbook:1.0
+    Port:         8080/TCP
+…</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it tells you</th></tr>
+      <tr><td>Selector</td><td>the Deployment's selector <b>plus</b> <code>pod-template-hash</code>: this ReplicaSet only counts Pods of its own template version</td></tr>
+      <tr><td>Labels</td><td>the ReplicaSet's own labels: copied from the Pod template, plus the hash</td></tr>
+      <tr><td>desired-replicas: 10</td><td>the Deployment's <code>replicas</code></td></tr>
+      <tr><td>max-replicas: 11</td><td>the most Pods the Deployment may have during a rollout: 10 + <code>maxSurge</code> 1</td></tr>
+      <tr><td>revision: 1</td><td>which revision of the Deployment this ReplicaSet is</td></tr>
+      <tr><td>Controlled By: Deployment/hello-deploy</td><td>the owner (<code>metadata.ownerReferences</code>). Delete the Deployment and this ReplicaSet and its Pods are deleted too</td></tr>
+      <tr><td>Replicas, Pods Status</td><td>observed state: 10 current, 10 Running</td></tr>
+      <tr><td>Pod Template</td><td>the same template as in the Deployment, with the hash label added</td></tr>
+    </table>
+  </div>
+  <p>The two outputs look alike on purpose. Configuration flows <b>down</b>: the Deployment dictates the ReplicaSet's replicas, selector and template.
+    Status flows <b>up</b>: the ReplicaSet's observed state is rolled up into the Deployment's status.</p>
+
+  <h3 id="lb-yml">Reach the app: <code>lb.yml</code>, field by field</h3>
+  <p>The Deployment runs ten replicas, but nothing can connect to them yet. A <b>Service</b> gives network access to Pods. Services are the next module; for now: it selects Pods by label, just as the Deployment does.</p>
+  <p class="code-label">lb.yml (the book's file, complete)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: lb-svc
+  <span class="k">labels</span>:
+    <span class="k">app</span>: hello-world
+<span class="k">spec</span>:
+  <span class="k">type</span>: LoadBalancer
+  <span class="k">ports</span>:
+  - <span class="k">port</span>: 8080
+    <span class="k">protocol</span>: TCP
+  <span class="k">selector</span>:
+    <span class="k">app</span>: hello-world</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>apiVersion: v1, kind: Service</td><td>a Service, from the core API group</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>metadata.name: lb-svc</td><td>the Service's name; also its DNS name inside the cluster</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>metadata.labels</td><td>a label on the <b>Service object</b>, for your own queries. Not the selector</td><td>none</td><td>Nothing.</td></tr>
+      <tr><td>spec.type: LoadBalancer</td><td>ask the cluster's environment for a load balancer with an address reachable from outside</td><td><code>ClusterIP</code> (inside the cluster only)</td><td>No address for your browser.</td></tr>
+      <tr><td>ports[].port: 8080</td><td>the port the Service listens on. No <code>targetPort</code> is written, so traffic goes to the same port on the Pods</td><td><code>targetPort</code> = <code>port</code></td><td>Rejected: a Service needs at least one port.</td></tr>
+      <tr><td>ports[].protocol: TCP</td><td>the transport protocol</td><td>TCP</td><td>Nothing: TCP is the default.</td></tr>
+      <tr><td>spec.selector<br>app: hello-world</td><td>send traffic to the Pods with this label: the ten Pods of the Deployment</td><td>none</td><td>The Service has no Pods behind it. One wrong letter does the same (<a href="#break-it">break-it A</a>).</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f lb.yml
+<span class="out">service/lb-svc created</span>
+<span class="pr">$ </span>kubectl get svc lb-svc
+<span class="out">NAME     TYPE           CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE
+lb-svc   LoadBalancer   10.96.247.251   &lt;pending&gt;     8080:31086/TCP   5s</span></pre>
+  <div class="book-vs"><b>The book; here</b> The book's output shows EXTERNAL-IP <code>localhost</code> (Docker Desktop), or a public IP or DNS name on a cloud cluster: copy it and open it on port 8080.
+    A kind cluster has no cloud, so the column stays <code>&lt;pending&gt;</code> until something hands out an address. That something is <code>cloud-provider-kind</code>.</div>
+  <pre class="code"><span class="cm"># in its own terminal, on your machine (not in the cluster); leave it running</span>
+<span class="pr">$ </span>cloud-provider-kind --enable-lb-port-mapping
+<span class="cm"># back in the first terminal</span>
+<span class="pr">$ </span>kubectl get svc lb-svc
+<span class="out">NAME     TYPE           CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE
+lb-svc   LoadBalancer   10.96.247.251   10.89.0.6     8080:31086/TCP   2m</span>
+<span class="pr">$ </span>podman ps --filter name=kindccm --format '{{.Names}}  {{.Ports}}'
+<span class="out">kindccm-…  0.0.0.0:42381-&gt;8080/tcp</span>
+<span class="pr">$ </span>curl -s localhost:42381 | grep -i '&lt;title&gt;'           <span class="cm"># or open http://localhost:42381 in your browser</span></pre>
+  <p class="muted small">Example output: your IP and port differ. The page of version 1.0 says <b>"Kubernetes rocks!"</b> (the book's Figure 6.6 shows it in a browser on <code>localhost:8080</code>).</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>cloud-provider-kind</td><td>a program from the Kubernetes project that plays "the cloud" for kind: for each LoadBalancer Service it starts one proxy container and writes its IP into the Service's status</td><td>not running: <code>&lt;pending&gt;</code></td><td>Not a Pod, not installed with kubectl. For labs only.</td></tr>
+      <tr><td>--enable-lb-port-mapping</td><td>also publishes each load balancer on a free port of your machine</td><td>off</td><td>With rootless podman the EXTERNAL-IP itself cannot be reached from your machine, so you use this port.</td></tr>
+      <tr><td>CLUSTER-IP</td><td>the Service's stable address <b>inside</b> the cluster</td><td>assigned</td><td>A LoadBalancer Service is a ClusterIP Service with more in front.</td></tr>
+      <tr><td>8080:31086/TCP</td><td>the Service's port : a <b>node port</b> opened on every node for the load balancer to send to</td><td>a free port in 30000–32767</td><td>Yours differs.</td></tr>
+      <tr><td>kubectl port-forward svc/lb-svc 8080:8080</td><td>the shortcut without any load balancer: a tunnel from <code>localhost:8080</code> to one Pod behind the Service</td><td></td><td>The book's exact URL. It skips the load balancing, and ends when you press Ctrl+C.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="scaling">Scale it by hand</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   10/10   10           10          28m</span>
+<span class="pr">$ </span>kubectl scale deploy hello-deploy --replicas 5
+<span class="out">deployment.apps/hello-deploy scaled</span>
+<span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   5/5     5            5           29m</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>scale deploy hello-deploy</td><td>changes <code>spec.replicas</code> of the live object, and nothing else</td><td></td><td>Imperative: quick, and not recorded in any file.</td></tr>
+      <tr><td>--replicas 5</td><td>the new number (<code>--replicas=5</code> is the same)</td><td>required</td><td><code>0</code> is allowed: the app is off, the Deployment and its history stay.</td></tr>
+      <tr><td>--current-replicas=10</td><td>only scale if the live number is 10 now</td><td>off</td><td>A guard against scaling something a colleague just changed.</td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>The cluster now says 5. The file still says 10.</strong>
+    Your environment no longer matches your declarative manifest. Nothing warns you. The next person who edits <code>deploy.yml</code> (a new image version, say) and applies it
+    also sets the replicas back to 10, wanted or not. Keep your YAML in sync with the live cluster. The easiest way: make every change in the YAML.
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl diff -f deploy.yml                    <span class="cm"># what would change if I applied this file now?</span>
+<span class="out">…
+-  replicas: 5
++  replicas: 10
+…</span>
+<span class="pr">$ </span>kubectl apply -f deploy.yml
+<span class="out">deployment.apps/hello-deploy configured</span>
+<span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   10/10   10           10          38m</span></pre>
+  <p class="muted small">Example output, shortened. <code>kubectl diff</code> is added here (not in the book): it compares the file with the live object and changes nothing. <code>configured</code> = the object existed and was changed.
+    Scaling is almost instant: READY climbs back to 10 as fast as the new Pods start (AVAILABLE follows 10 s later, because of <code>minReadySeconds</code>). A rolling update is not instant: next lesson.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. One wrong letter in the Service's selector</strong>
+    <p>In <code>lb.yml</code>, change the selector to <code>app: hello-wrold</code> and apply.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f lb.yml
+<span class="out">service/lb-svc configured</span>
+<span class="pr">$ </span>kubectl get endpointslices -l kubernetes.io/service-name=lb-svc
+<span class="out">NAME           ADDRESSTYPE   PORTS     ENDPOINTS   AGE
+lb-svc-x7k2p   IPv4          &lt;unset&gt;   &lt;unset&gt;     40m</span>
+<span class="pr">$ </span>kubectl get pods -l app=hello-wrold
+<span class="out">No resources found in default namespace.</span></pre>
+    No error anywhere: the Service is valid, the Pods are healthy, <code>kubectl get deploy</code> says 10/10. But the selector matches no Pod, so the Service has no endpoints and every request fails.
+    A Deployment refuses a selector that does not match its template; a Service cannot check, because its Pods are defined somewhere else.
+    <b>Fix:</b> put <code>app: hello-world</code> back, apply, and the EndpointSlice lists ten addresses again.
+  </div>
+  <div class="tryit">
+    <strong>B. Drift: the command and the file disagree</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl scale deploy hello-deploy --replicas 5
+<span class="pr">$ </span>kubectl diff -f deploy.yml | grep replicas      <span class="cm"># the file would bring back 10</span></pre>
+    <b>Fix:</b> decide which number is right. If 10: <code>kubectl apply -f deploy.yml</code>. If 5: change the file to 5 first, then apply. Either way the file wins from now on.
+  </div>
+  <div class="tryit">
+    <strong>C. EXTERNAL-IP stays <code>&lt;pending&gt;</code></strong>
+    Not an error in your YAML: nothing in the cluster's environment hands out load balancers. On kind: start <code>cloud-provider-kind</code> (above). On a cloud cluster it takes up to a minute by itself.
+    A Service that is still pending works from inside the cluster, and through <code>kubectl port-forward</code>.
+  </div>
+  <div class="tryit">
+    <strong>D. A name that is not a DNS name</strong>
+    <p>In a copy of <code>deploy.yml</code>, change the name to <code>Hello_Deploy</code> and apply.</p>
+    <pre class="code"><span class="out">The Deployment "Hello_Deploy" is invalid: metadata.name: Invalid value: "Hello_Deploy": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character …</span></pre>
+    Object names end up in DNS names and host names, so they follow DNS rules. <b>Fix:</b> lowercase letters, digits and dashes.
+    <span class="muted small">Example output, shortened.</span>
+  </div>
+  <p>Leave the Deployment and the Service running: the next lesson updates them. To stop here instead: <code>kubectl delete -f deploy.yml -f lb.yml</code>.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: what <code>deploy.yml</code> and <code>lb.yml</code> create, and how a request gets in. Each number is a step of <a href="#scale-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><code>deploy.yml</code>: <code>apps/v1</code> Deployment <code>hello-deploy</code>, <code>replicas: 10</code>, a selector that must match the template's labels, and the Pod under <code>spec.template</code>.</li>
+      <li><code>revisionHistoryLimit</code> (default 10) = old ReplicaSets kept for rollbacks. <code>progressDeadlineSeconds</code> (default 600) = how long without progress before "stalled" is reported.</li>
+      <li><code>kubectl apply -f deploy.yml</code> → <code>created</code>: a record of intent in the cluster store; the controllers do the rest.</li>
+      <li><code>kubectl get deploy</code>: READY, UP-TO-DATE, AVAILABLE. <code>kubectl describe deploy</code>: revision, selector, replica counts, strategy, conditions, Old/New ReplicaSets.</li>
+      <li>ReplicaSet name = Deployment name + hash of the Pod template. Its selector adds <code>pod-template-hash</code>. Its status rolls up into the Deployment.</li>
+      <li><code>lb.yml</code>: a LoadBalancer Service that selects <code>app: hello-world</code>. EXTERNAL-IP: <code>localhost</code> on Docker Desktop, a public address in a cloud, <code>cloud-provider-kind</code> on kind.</li>
+      <li>Scale: <code>kubectl scale … --replicas 5</code> (imperative) or edit the YAML and apply (declarative, preferred). After an imperative change the file and the cluster disagree, and the next apply brings the file's number back.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-07_deployments_scale/</code></strong>
+    You fill the gaps in <code>deploy.yml</code> and <code>lb.yml</code>, create the ten Pods, read the Deployment and its ReplicaSet, reach the app through a load balancer on kind,
+    scale to 5 with a command and back to 10 with the file. Then you break the Service's selector and find out why nothing answers.
+    <code>check.py</code> reads the Deployment, the ReplicaSet, the Service and its endpoints.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 6: "Kubernetes Deployments", "Create a Deployment" and "Manually scale the app" (pages 79–84)</strong>
+    This lesson covers: the <code>deploy.yml</code> walk-through, <code>kubectl apply</code>, inspecting Deployments and ReplicaSets, accessing the app with <code>lb.yml</code>, and scaling imperatively and declaratively.
+    Added here, beyond the book: every default, the Conditions and Events of <code>describe</code>, the status fields behind each column, <code>kubectl diff</code>, <code>--current-replicas</code>,
+    EndpointSlices in the break-it, the name rule's real error, and the load balancer on kind.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 6; the files <code>deploy.yml</code> and <code>lb.yml</code> from the book's repository (<code>deployments</code> folder, read 2026-11-25) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/">kubernetes.io: Deployments</a> (defaults of replicas, revisionHistoryLimit, progressDeadlineSeconds, minReadySeconds; "Kubernetes takes no action on a stalled Deployment"; status fields) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_scale/">kubernetes.io: kubectl scale</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_diff/">kubernetes.io: kubectl diff</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/names/">kubernetes.io: Object Names and IDs</a> ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/service/#loadbalancer">kubernetes.io: Service, type LoadBalancer</a> ·
+      <a href="https://kind.sigs.k8s.io/docs/user/loadbalancer/">kind: LoadBalancer</a> ·
+      <a href="https://github.com/kubernetes-sigs/cloud-provider-kind">cloud-provider-kind</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-06-deployment-theory.html"><small>◀ Back</small>02-06 · Deployments and ReplicaSets</a>
+    <a class="next" href="02-08-rolling-updates.html"><small>Next ▶</small>02-08 · Rolling updates and rollbacks</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-07-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: create, inspect, expose, scale (K8sLab.scene) ──
+     The book's numbers: 10 replicas, scaled to 5 and back. Two workers, as on the course's kind cluster: 5 + 5. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (desired, ready, endpoints, extip) => ({ desired, ready, endpoints, extip });
+    const pods = (count, text) => ({ queue: count, queueText: text === undefined ? `${count} Running` : text });
+    const RS = "hello-deploy-54f5d46964";
+    const hide = { hidden: true }, show = { hidden: false };
+    const owns = { "dep-rs": { label: "owns" } };
+    const full = { dep: show, rs: show, p1: pods(5), p2: pods(5) };
+    const withSvc = { ...full, svc: show };
+    const withLb = { ...withSvc, lb: show, user: show };
+    const half = { ...withLb, p1: pods(3), p2: pods(2) };
+    const svcWires = { "svc-p1": show, "svc-p2": show };
+    const lbWires = { ...svcWires, "lb-svc": show, "u-lb": show };
+    const traffic = [{ path: ["u-lb", "lb-svc", "svc-p1"], packet: "http", count: 2, period: 3 }, { path: ["u-lb", "lb-svc", "svc-p2"], packet: "http", count: 2, period: 3, phase: 0.5 }];
+    const DETAIL = [
+      `${S("sys", "# deploy.yml (the lines that matter here)")}
+${S("spec", `kind: Deployment
+metadata: { name: hello-deploy }
+spec:
+  replicas: 10
+  selector: { matchLabels: { app: hello-world } }
+  template:
+    metadata: { labels: { app: hello-world } }
+    spec: { containers: [ { image: nigelpoulton/k8sbook:1.0 } ] }`)}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy created`,
+      `${S("sys", "$ kubectl get deploy hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   ${S("ok", "10/10")}   10           10          105s
+
+${S("sys", "$ kubectl get pods -o wide | awk '{print $7}' | sort | uniq -c")}
+      5 k8s-lab-worker
+      5 k8s-lab-worker2`,
+      `${S("sys", "$ kubectl get rs")}
+NAME                      DESIRED   CURRENT   READY
+${S("spec", "hello-deploy")}-${S("ctl", "54f5d46964")}   10        10        10
+
+${S("sys", `$ kubectl describe rs ${RS}`)}
+Selector:       app=hello-world,${S("ctl", "pod-template-hash=54f5d46964")}
+Controlled By:  ${S("spec", "Deployment/hello-deploy")}
+Replicas:       10 current / 10 desired`,
+      `${S("sys", "$ kubectl get pods -o wide")}
+NAME                            IP
+${RS}-2bq8m   ${S("pod", "10.244.1.12")}
+${RS}-4x9wz   ${S("pod", "10.244.2.9")}
+…                               ${S("sys", "ten addresses, inside the cluster only")}
+
+${S("bad", "$ curl 10.244.1.12:8080        # from your machine")}
+${S("bad", "curl: (28) Connection timed out")}`,
+      `${S("sys", "# lb.yml")}
+${S("spec", `kind: Service
+metadata: { name: lb-svc }
+spec:
+  type: LoadBalancer
+  ports: [ { port: 8080, protocol: TCP } ]
+  selector: { app: hello-world }`)}
+${S("sys", "$ kubectl apply -f lb.yml")}
+service/lb-svc created
+${S("sys", "$ kubectl get endpointslices")}
+lb-svc-x7k2p   IPv4   8080   ${S("ok", "10.244.1.12,10.244.2.9 + 8 more")}`,
+      `${S("sys", "$ kubectl get svc lb-svc")}
+NAME     TYPE           CLUSTER-IP      EXTERNAL-IP   PORT(S)
+lb-svc   LoadBalancer   10.96.247.251   ${S("bad", "&lt;pending&gt;")}     8080:31086/TCP
+
+${S("sys", "the book, Docker Desktop:")}   EXTERNAL-IP ${S("ok", "localhost")}
+${S("sys", "a cloud cluster:")}            EXTERNAL-IP ${S("ok", "a public IP or DNS name")}
+${S("sys", "kind:")}                       nobody hands one out`,
+      `${S("sys", "$ cloud-provider-kind --enable-lb-port-mapping")}   ${S("sys", "# on your machine")}
+${S("sys", "$ kubectl get svc lb-svc")}
+lb-svc   LoadBalancer   10.96.247.251   ${S("ext", "10.89.0.6")}   8080:31086/TCP
+
+${S("ext", "browser")} → ${S("ext", "load balancer")} → ${S("svc", "Service lb-svc")} → ${S("wl", "one of 10 Pods")}
+${S("ok", "Kubernetes rocks!")}`,
+      `${S("sys", "$ kubectl scale deploy hello-deploy --replicas 5")}
+deployment.apps/hello-deploy scaled
+${S("sys", "$ kubectl get deploy hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   ${S("ok", "5/5")}     5            5           29m
+
+${S("sys", "the Service follows by itself: 5 endpoints")}`,
+      `${S("sys", "live object")}      ${S("bad", "replicas: 5")}
+${S("sys", "deploy.yml")}       ${S("spec", "replicas: 10")}
+
+${S("sys", "weeks later: a new image, same file")}
+${S("spec", "        image: nigelpoulton/k8sbook:2.0")}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy configured
+${S("bad", "→ new image AND 10 replicas again")}`,
+      `${S("sys", "$ kubectl diff -f deploy.yml")}
+${S("bad", "-  replicas: 5")}
+${S("ok", "+  replicas: 10")}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy configured
+${S("sys", "$ kubectl get deploy hello-deploy")}
+hello-deploy   ${S("ok", "10/10")}   10           10          38m`,
+      `${S("sys", "# lb.yml, one letter wrong")}
+${S("bad", "  selector: { app: hello-wrold }")}
+${S("sys", "$ kubectl apply -f lb.yml")}
+service/lb-svc configured          ${S("sys", "# no error")}
+${S("sys", "$ kubectl get endpointslices")}
+lb-svc-x7k2p   IPv4   &lt;unset&gt;   ${S("bad", "&lt;unset&gt;")}
+${S("sys", "$ kubectl get deploy hello-deploy")}
+hello-deploy   ${S("ok", "10/10")}   10           10    ${S("sys", "# the Pods are fine")}`,
+      `${S("sys", "compare the two sides of the match")}
+${S("sys", "$ kubectl get svc lb-svc -o jsonpath='{.spec.selector}'")}
+{"app":"hello-wrold"}
+${S("sys", "$ kubectl get pods --show-labels | head -2")}
+…   app=hello-world,pod-template-hash=54f5d46964
+
+${S("sys", "fix lb.yml, apply:")}
+lb-svc-x7k2p   IPv4   8080   ${S("ok", "10 addresses")}`,
+    ];
+    K8sLab.scene($("scale-scene"), {
+      id: "scale", label: "kubectl, the control plane with the Deployment and ReplicaSet objects, Pods on two worker nodes, a Service, and a load balancer and a browser outside the cluster",
+      size: { w: 624, h: 660 }, narrow: { layout: "column", gap: 92, collapse: true },
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w1", "w2", "svc"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "cm", "store"], narrow: { label: "Control plane" } },
+        { id: "store", label: "etcd: stored objects", kind: "plumbing", members: ["dep", "rs"], narrow: { label: "in etcd" } },
+        { id: "w1", label: "Worker 1", members: ["p1"] },
+        { id: "w2", label: "Worker 2", members: ["p2"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 46, y: 136, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "api", x: 196, y: 136, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "cm", x: 306, y: 136, kind: "controller", icon: "controller", label: "Controllers", sub: "2 control loops" },
+        { id: "dep", x: 440, y: 136, kind: "spec", icon: "deployment", label: "Deployment", sub: "hello-deploy" },
+        { id: "rs", x: 550, y: 136, kind: "spec", icon: "replicaset", label: "ReplicaSet", sub: "…-54f5d46964" },
+        { id: "p1", x: 430, y: 316, kind: "workload", icon: "pod", label: "Pods", sub: "app=hello-world", queue: { kind: "workload", cols: 5, rows: 1 } },
+        { id: "p2", x: 430, y: 536, kind: "workload", icon: "pod", label: "Pods", sub: "app=hello-world", queue: { kind: "workload", cols: 5, rows: 1 } },
+        { id: "svc", x: 236, y: 426, kind: "svcnet", icon: "service", label: "Service", sub: "lb-svc" },
+        { id: "lb", x: 46, y: 426, kind: "extnet", icon: "lb", label: "Load balancer", sub: "outside" },
+        { id: "user", x: 46, y: 566, kind: "extnet", icon: "client", label: "Browser", sub: "you again" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-cm", from: "api", to: "cm", both: true },
+        { id: "dep-rs", from: "dep", to: "rs", dashed: true, labelOffset: [0, -14] },
+        { id: "rs-p1", from: "rs", to: "p1", dashed: true },
+        { id: "rs-p2", from: "rs", to: "p2", dashed: true, via: [[584, 300], [584, 536]], narrow: { via: [] } },
+        { id: "svc-p1", from: "svc", to: "p1" },
+        { id: "svc-p2", from: "svc", to: "p2" },
+        { id: "lb-svc", from: "lb", to: "svc", labelOffset: [0, -14] },
+        { id: "u-lb", from: "user", to: "lb" },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event: wakes a control loop" },
+        http: { kind: "extnet", label: "an HTTP request from outside" },
+      },
+      legend: [{ kind: "workload", label: "a Running Pod" }],
+      metrics: [
+        { id: "desired", label: "Desired", unit: "Pods", kind: "spec" },
+        { id: "ready", label: "Ready", unit: "Pods", kind: "actual" },
+        { id: "endpoints", label: "Endpoints" },
+        { id: "extip", label: "External IP" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { dep: hide, rs: hide, svc: hide, lb: hide, user: hide, p1: pods(0, "0 Pods"), p2: pods(0, "0 Pods") },
+        wires: { "svc-p1": hide, "svc-p2": hide, "lb-svc": hide, "u-lb": hide } },
+      steps: [
+        { name: "Apply", title: "Post deploy.yml",
+          body: ["<code>kubectl apply -f deploy.yml</code>. kubectl takes the cluster's address and your credentials from your kubeconfig and sends the file to the API server.", "The Deployment is stored: a <b>record of intent</b>. kubectl prints <code>created</code>.", "<code>created</code> means stored. The Pods come next."],
+          changes: [["+", "Deployment <code>hello-deploy</code>"], ["~", "Desired – → 10 Pods"]],
+          metrics: nums(10, 0, "–", "–"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "dep"], nodes: { dep: { hidden: false, badge: "replicas: 10", badgeTone: "spec" } }, flows: [{ wire: "k-api", packet: "obj", count: 2, period: 2.2 }] } },
+        { name: "Ten Pods", title: "The controllers make it true",
+          body: ["The Deployment controller creates a ReplicaSet. The ReplicaSet controller creates ten Pods from <code>spec.template</code>.", "The scheduler places them on healthy worker nodes: five and five here. The kubelets pull the image and start them.", "<code>kubectl get deploy</code> climbs to <b>10/10</b>."],
+          changes: [["+", "ReplicaSet <code>hello-deploy-54f5d46964</code>"], ["+", "10 Pods"], ["~", "Ready 0 → 10 Pods"]],
+          metrics: nums(10, 10, "–", "–"), detail: DETAIL[1],
+          state: { focus: ["api", "cm", "dep", "rs", "p1", "p2"], nodes: { ...full, cm: { badge: "wants 10, makes 10", badgeTone: "controller" } }, wires: owns,
+            cycle: 5, flows: [{ wire: "api-cm", packet: "watch", once: true, period: 1.2 }, { wire: "-api-cm", packet: "obj", once: true, count: 4, spread: 0.5, delay: 1.4, period: 1.5 }] } },
+        { name: "Inspect", tag: "idea", title: "Read what was made: names tell the story",
+          body: ["<code>kubectl get rs</code>: one ReplicaSet. Its name is the Deployment's name plus a <b>hash of the Pod template</b>.", "<code>kubectl describe rs</code>: its selector has one label more than the Deployment's, <code>pod-template-hash</code>, and <code>Controlled By: Deployment/hello-deploy</code>.", "Configuration flows down (Deployment → ReplicaSet). Status flows up: the ReplicaSet's counts are rolled into the Deployment's status."],
+          metrics: nums(10, 10, "–", "–"), detail: DETAIL[2],
+          state: { focus: ["dep", "rs", "p1", "p2"], nodes: { ...full, rs: { hidden: false, badge: "10 / 10 / 10", badgeTone: "actual" } }, wires: { "dep-rs": { label: "owns" }, "rs-p1": { label: "owns" } } } },
+        { name: "No way in", tag: "problem", title: "Break it: ten Pods, and no way to reach them",
+          body: ["The app runs ten times. Each Pod has its own IP, on a network that exists only inside the cluster.", "From your machine nothing answers. And even from inside: which of the ten? The addresses change every time a Pod is replaced.", "A Deployment runs Pods. It does not make them reachable."],
+          changes: [["!", "no stable address, nothing from outside"]],
+          metrics: nums(10, 10, { value: 0, tone: "fail" }, "–"), detail: DETAIL[3],
+          state: { focus: ["p1", "p2"], nodes: { ...full, p1: { ...pods(5), badge: "5 Pod IPs", badgeTone: "fail" }, p2: { ...pods(5), badge: "5 Pod IPs", badgeTone: "fail" } }, wires: owns } },
+        { name: "Service", tag: "fix", title: "Fix: a Service in front of the Pods",
+          body: ["<code>kubectl apply -f lb.yml</code> creates the Service <code>lb-svc</code>. Its selector is <code>app: hello-world</code>: the same label the Deployment puts on its Pods.", "Kubernetes lists the matching, Ready Pods as the Service's <b>endpoints</b>: ten addresses, kept up to date by a controller.", "The Service has one stable name and one stable address in front of them."],
+          changes: [["+", "Service <code>lb-svc</code>"], ["~", "Endpoints 0 → 10"]],
+          metrics: nums(10, 10, 10, "–"), detail: DETAIL[4],
+          state: { focus: ["kubectl", "api", "svc", "p1", "p2"], nodes: { ...withSvc, svc: { hidden: false, badge: "selects app=hello-world", badgeTone: "svcnet" } }, wires: { ...owns, ...svcWires },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.4 }] } },
+        { name: "Pending", tag: "problem", title: "Break it: EXTERNAL-IP stays &lt;pending&gt;",
+          body: ["The Service is of type <code>LoadBalancer</code>: it asks the cluster's surroundings for a load balancer with an outside address.", "On a cloud, the cloud provides one. On the book's Docker Desktop, the answer is <code>localhost</code>. A kind cluster has no one to ask.", "The Service works inside the cluster. From your browser: still nothing."],
+          changes: [["!", "External IP: pending, forever"]],
+          metrics: nums(10, 10, 10, { value: "pending", tone: "fail" }), detail: DETAIL[5],
+          state: { focus: ["svc", "lb"], nodes: { ...withSvc, svc: { hidden: false, badge: "EXTERNAL-IP <pending>", badgeTone: "fail" }, lb: { hidden: false, badge: "nobody provides it", badgeTone: "fail", tone: "fail" } },
+            wires: { ...owns, ...svcWires, "lb-svc": { hidden: false, cut: true, tone: "fail" } } } },
+        { name: "Reach it", tag: "fix", title: "Fix: something plays the cloud",
+          body: ["<code>cloud-provider-kind</code> runs on your machine, outside the cluster. For each LoadBalancer Service it starts one small proxy container and writes its address into the Service.", "Your browser → the load balancer → the Service → <b>any</b> of the ten Pods. Reload and another Pod may answer.", "Version 1.0 of the book's app says \"Kubernetes rocks!\"."],
+          tip: { label: "No load balancer at hand?", html: "<code>kubectl port-forward svc/lb-svc 8080:8080</code>, then <code>localhost:8080</code>: the book's URL, through a tunnel to one Pod." },
+          changes: [["+", "a load balancer for <code>lb-svc</code>"], ["~", "External IP: pending → assigned"]],
+          metrics: nums(10, 10, 10, "assigned"), detail: DETAIL[6],
+          state: { focus: ["user", "lb", "svc", "p1", "p2"], nodes: { ...withLb, lb: { hidden: false, badge: "cloud-provider-kind", badgeTone: "extnet" } }, wires: { ...owns, ...lbWires, "lb-svc": { hidden: false, label: "8080" } }, flows: traffic } },
+        { name: "Scale", title: "Scale down with a command",
+          body: ["<code>kubectl scale deploy hello-deploy --replicas 5</code>. One field changes on the live object: <code>spec.replicas</code>.", "The ReplicaSet controller deletes five Pods. Almost at once: <b>5/5</b>.", "The Service notices by itself: the five deleted Pods leave its endpoints. No request is sent to a Pod that is gone."],
+          changes: [["~", "Desired 10 → 5 Pods"], ["-", "5 Pods"], ["~", "Endpoints 10 → 5"]],
+          metrics: nums(5, 5, 5, "assigned"), detail: DETAIL[7],
+          state: { nodes: { ...half, dep: { hidden: false, badge: "replicas: 5", badgeTone: "spec" } }, wires: { ...owns, ...lbWires },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.4 }, ...traffic] } },
+        { name: "Drift", tag: "problem", title: "Break it: the file and the cluster disagree",
+          body: ["The live Deployment says 5. <code>deploy.yml</code> still says 10. Nothing complains.", "Weeks later someone changes the image in the file and applies it. The file is the whole desired state, so the apply <b>also</b> sets replicas back to 10.", "An imperative change lives only in the cluster, and only until the next apply."],
+          changes: [["!", "live: 5 · file: 10"]],
+          metrics: nums({ value: 5, tone: "fail" }, 5, 5, "assigned"), detail: DETAIL[8],
+          state: { focus: ["kubectl", "api", "dep"], nodes: { ...half, dep: { hidden: false, badge: "live 5 ≠ file 10", badgeTone: "fail", tone: "fail" } }, wires: { ...owns, ...lbWires } } },
+        { name: "Sync", tag: "fix", title: "Fix: change the YAML, apply the YAML",
+          body: ["Make every change in the file. Here the file is right (10), so: <code>kubectl apply -f deploy.yml</code> → <code>configured</code>.", "Five new Pods start; the Service adds them as they become Ready.", "<code>kubectl diff -f deploy.yml</code> shows what an apply would change before you run it."],
+          changes: [["~", "Desired 5 → 10 Pods"], ["+", "5 Pods"], ["~", "Endpoints 5 → 10"]],
+          metrics: nums(10, 10, 10, "assigned"), detail: DETAIL[9],
+          state: { nodes: { ...withLb, dep: { hidden: false, badge: "replicas: 10", badgeTone: "actual" } }, wires: { ...owns, ...lbWires },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.4 }, ...traffic] } },
+        { name: "Typo", tag: "problem", title: "Break it: the Service selects nothing",
+          body: ["One wrong letter in <code>lb.yml</code>: <code>app: hello-wrold</code>. kubectl says <code>configured</code>. No error, no warning.", "The Pods are healthy. The Deployment shows 10/10. But no Pod carries that label, so the Service has <b>zero endpoints</b> and every request fails.", "A Deployment checks its own selector against its own template. A Service cannot: its Pods are defined elsewhere."],
+          changes: [["!", "Endpoints 10 → 0"]],
+          metrics: nums(10, 10, { value: 0, tone: "fail" }, "assigned"), detail: DETAIL[10],
+          state: { focus: ["user", "lb", "svc", "p1", "p2"], nodes: { ...withLb, svc: { hidden: false, badge: "selects app=hello-wrold", badgeTone: "fail", tone: "fail" } },
+            wires: { ...owns, "lb-svc": show, "u-lb": show, "svc-p1": { hidden: false, cut: true, tone: "fail" }, "svc-p2": { hidden: false, cut: true, tone: "fail" } },
+            flows: [{ path: ["u-lb", "lb-svc"], packet: "http", count: 2, period: 2.4 }] } },
+        { name: "Match", tag: "fix", title: "Fix: make the selector match the Pods' label",
+          body: ["Look at both sides: the Service's <code>spec.selector</code> and the Pods' labels (<code>kubectl get pods --show-labels</code>).", "Correct the file, apply it. The endpoints fill up again without touching a single Pod.", "\"Service has no endpoints\" is almost always a label that does not match, or Pods that are not Ready."],
+          changes: [["~", "Endpoints 0 → 10"]],
+          metrics: nums(10, 10, 10, "assigned"), detail: DETAIL[11],
+          state: { focus: ["user", "lb", "svc", "p1", "p2"], nodes: { ...withLb, svc: { hidden: false, badge: "10 endpoints", badgeTone: "actual" } }, wires: { ...owns, ...lbWires }, flows: traffic } },
+      ],
+    });
+  }
+
+  /* ── One picture ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-07");
+
+  /* ── 4. the columns of `kubectl get deploy`: a "👁 See it" explainer (K8sLab.explain, figure kind "ladder") ──
+     The data are the Deployment's own numbers: spec.replicas and four status fields. The start: the book's first output, 10/10 10 10. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("cols-rule"), {
+      says: `Three columns, three different questions: how many Pods are <b>Ready</b> out of how many you asked for, how many run the <b>current</b> template, and how many have been Ready <b>long enough</b> to count.`,
+      readAloud: [
+        [{ say: "READY", key: "ready" }, "is", { say: "the number of Ready Pods", key: "ready" }, "out of", { say: "the replicas you asked for", key: "desired" }],
+        [{ say: "UP-TO-DATE", key: "updated" }, "is the number of Pods made from the current Pod template"],
+        [{ say: "AVAILABLE", key: "avail" }, "is the number of Pods that have been Ready for at least min-ready-seconds"],
+      ],
+      symbolsTitle: "Columns and fields",
+      symbols: [
+        { symbol: P("spec", "replicas"), name: "desired", say: "replicas", key: "desired", means: "<code>spec.replicas</code>: what you asked for. The number after the slash in READY.", example: "10" },
+        { symbol: P("plumbing", "total"), name: "all Pods", say: "total", key: "total", means: "<code>status.replicas</code>: every Pod of this Deployment, old and new template together. Shown by <code>describe</code>, not by <code>get</code>.", example: "11 during a rollout" },
+        { symbol: P("controller", "UP-TO-DATE"), name: "updated", say: "up to date", key: "updated", means: "<code>status.updatedReplicas</code>: Pods of the newest ReplicaSet.", example: "6 of 10 mid-rollout" },
+        { symbol: P("actual", "READY"), name: "ready", say: "ready", key: "ready", means: "<code>status.readyReplicas</code>: Pods whose containers all pass their readiness checks.", example: "9/10" },
+        { symbol: P("actual", "AVAILABLE"), name: "available", say: "available", key: "avail", means: "<code>status.availableReplicas</code>: Ready for at least <code>minReadySeconds</code> (10 in the book's file).", example: "9" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> healthy and finished = all three equal the number you asked for: <code>10/10 · 10 · 10</code>. Any other picture is a rollout, a scale-up in progress, or a problem.`,
+      parts: [
+        { key: "desired", fig: "desired", means: "The only number that is yours.", depends: "<code>spec.replicas</code> (the file, <code>kubectl scale</code>, or an autoscaler)" },
+        { key: "updated", fig: "updated", means: "How far a rollout has got.", depends: "which ReplicaSet each Pod belongs to" },
+        { key: "ready", fig: "ready", means: "How many Pods can take traffic right now.", depends: "the containers' state and readiness probes" },
+        { key: "avail", fig: "avail unavail", means: "The number the rollout rules (maxUnavailable) are counted against.", depends: "Ready + <code>minReadySeconds</code>" },
+      ],
+      buildTitle: "How to read one line",
+      buildSteps: [
+        { math: `${P("spec", "replicas")} = 10`, caption: "What you asked for.", step: 0, key: "desired" },
+        { math: `${P("plumbing", "total")} = 10`, caption: "Pods that exist for this Deployment.", step: 1 },
+        { math: `${P("controller", "UP-TO-DATE")} = 10`, caption: "All of them are made from the current template.", step: 2, key: "updated" },
+        { math: `${P("actual", "READY")} = 10/10`, caption: "All of them pass their readiness checks.", step: 3, key: "ready" },
+        { math: `${P("actual", "AVAILABLE")} = 10 · unavailable = total − available = 0`, caption: "All have been Ready for 10 s or more.", step: 5, key: "avail" },
+      ],
+      figure: { kind: "ladder", label: "The numbers behind kubectl get deploy: desired, total, up to date, ready, available, unavailable", digits: 0,
+        data: () => ({ desired: 10, total: 10, updated: 10, ready: 10, avail: 10 }),
+        rows: [
+          { key: "desired", label: "replicas", kind: "spec", unit: "p", calc: (d) => d.desired, full: (d) => Math.max(11, d.total) },
+          { key: "total", label: "total", kind: "plumbing", unit: "p", calc: (d) => d.total },
+          { key: "updated", label: "UP-TO-DATE", kind: "controller", unit: "p", calc: (d) => d.updated },
+          { key: "ready", label: "READY", kind: "actual", unit: "p", calc: (d) => d.ready },
+          { key: "avail", label: "AVAILABLE", kind: "actual", unit: "p", calc: (d) => d.avail },
+          { key: "unavail", label: "unavailable", kind: "plumbing", unit: "p", total: true, calc: (d, v) => Math.max(0, v.total - v.avail), how: (d, v, t) => `${t(v.total)} − ${t(v.avail)}` },
+        ],
+        results: [{ token: "ready", label: "ready", kind: "actual" }, { token: "updated", label: "up to date", kind: "controller" }, { token: "avail", label: "available", kind: "actual" }] },
+      steps: [
+        { stage: "desired", title: "Desired", html: `You asked for <b class="s-spec">{desired}</b> replicas.` },
+        { stage: "total", title: "Total", html: `<b>{total}</b> Pods exist for this Deployment (all ReplicaSets together).` },
+        { stage: "updated", title: "UP-TO-DATE", html: `<b class="s-controller">{updated}</b> of them are made from the current Pod template.` },
+        { stage: "ready", title: "READY", html: `<b class="s-actual">{ready}/{desired}</b>: Ready Pods out of the replicas you asked for.` },
+        { stage: "avail", title: "AVAILABLE", html: `<b class="s-actual">{avail}</b> have been Ready for at least <code>minReadySeconds</code>.` },
+        { stage: "unavail", title: "Unavailable", html: `total − available = {total} − {avail} = <b>{unavail}</b>. <code>describe</code> prints it as "unavailable".` },
+      ],
+      whatIf: [
+        { label: "just applied: images still pulling", set: { ready: 0, avail: 0 }, step: 5, html: `<code>{ready}/{desired} · {updated} · {avail}</code>. The ten Pods exist and are up to date, but none is Ready yet: unavailable <b>{unavail}</b>. Normal for the first seconds.` },
+        { label: "Ready, but for less than 10 s", set: { ready: 10, avail: 4 }, step: 5, html: `<code>{ready}/{desired} · {updated} · {avail}</code>. READY is already full; AVAILABLE lags behind by <code>minReadySeconds</code>. Wait ten seconds.` },
+        { label: "kubectl scale --replicas 5", set: { desired: 5, total: 5, updated: 5, ready: 5, avail: 5 }, step: 5, html: `<code>{ready}/{desired} · {updated} · {avail}</code>. Everything follows the new number, almost at once.` },
+        { label: "one Pod keeps crashing", set: { ready: 9, avail: 9 }, step: 5, html: `<code>{ready}/{desired} · {updated} · {avail}</code>. All ten exist and are up to date, one is not Ready: unavailable <b>{unavail}</b>. Look at it: <code>kubectl get pods</code>, then <code>kubectl describe pod</code>.` },
+        { label: "mid-rollout (the book's 9/10 · 6 · 9)", set: { total: 11, updated: 6, ready: 9, avail: 9 }, step: 5, html: `<code>{ready}/{desired} · {updated} · {avail}</code>, and {total} Pods in total: 6 new + 5 old. One above ten (maxSurge), one below ten available (maxUnavailable): unavailable <b>{unavail}</b>. Next lesson.` },
+      ],
+      whatIfReset: "Back to 10/10 · 10 · 10",
+      whatIfHint: "Pick one. The bars and the three results change. The start: the book's healthy Deployment.",
+      why: [
+        `<b>Why three columns and not one?</b> "Is it healthy" and "is it updated" are different questions. A Deployment can be fully Ready on the old version, or fully updated and not Ready.`,
+        `<b>Why AVAILABLE as well as READY?</b> A Pod that is Ready for one second and then crashes should not count. <code>minReadySeconds</code> makes "available" mean "Ready, and it stayed that way".`,
+      ],
+      again: [
+        { href: "#scale-2", label: "Scene, step 2", note: "0/10 climbing to 10/10." },
+        { href: "02-08-rolling-updates.html", label: "02-08 Rolling updates", note: "where these numbers move one by one." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

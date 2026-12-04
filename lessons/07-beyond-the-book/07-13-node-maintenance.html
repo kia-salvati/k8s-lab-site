@@ -1,0 +1,781 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-13 · Node maintenance, disruptions and upgrades</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods: blue. The PodDisruptionBudget you write: orange. Healthy and Ready: green.
+       kubectl, API server, kubelet, nodes: gray. Red only where a drain is blocked or too many Pods go at once. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .skew { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 6px 0 10px; }
+    .skew th { text-align: left; font: 600 11px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--text-dim); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+    .skew td { padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .skew td.ok { color: var(--actual); font-weight: 700; }
+    .skew td.no { color: var(--fail); font-weight: 700; }
+    .skew tr.off td { opacity: .35; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 13 · ~75 min</span>
+  <h1>Node maintenance, disruptions and upgrades</h1>
+  <p class="lede">Nodes need kernel patches, new kubelets, reboots, replacement. Each time, every Pod on the node has to go somewhere else, without your users noticing.
+    Three tools make that safe: <b>cordon and drain</b> (empty a node politely), a <b>PodDisruptionBudget</b> (how many Pods of an app may be down at once), and the <b>upgrade order</b> (which component may be newer than which).</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the PodDisruptionBudget</span>
+    <span class="chip c-actual">actual state: healthy, Ready</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server, kubelet, nodes</span>
+    <span class="chip c-fail">failure: a blocked drain, too many Pods gone at once</span>
+  </div>
+  <p class="muted small">Beyond the book. The book says a highly available cluster store is not a backup (<a href="../01-big-picture/01-02-architecture.html#etcd">01-02</a>), that node failures are hard to tell from short hiccups (<a href="../04-state-and-config/04-05-statefulset-theory.html#volumes">04-05</a>), and that Kubernetes rotates certificates (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#mtls">05-06</a>). It never drains a node or upgrades a cluster; here in full.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="drain-flow">1. See it: draining a node without an outage</h2>
+  <div class="card">
+    <div id="drain-scene"></div>
+    <p class="muted small">A Deployment <code>web</code> with 3 replicas on two workers, and a PodDisruptionBudget that wants at least 2 of them available. You drain Worker 1 for maintenance.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Cordon</h4><p>Mark the node unschedulable. Running Pods stay; no new Pod lands there.</p></div>
+    <div class="card"><h4>Drain</h4><p>Cordon, then ask the API server to <b>evict</b> each Pod. An eviction is a delete that first asks the app's budget for permission.</p></div>
+    <div class="card"><h4>PodDisruptionBudget</h4><p>Your rule for voluntary disruptions: "at least 2 available" or "at most 1 unavailable". The eviction API refuses requests that would break it.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Disruption</th><th>Examples</th><th>Does a PDB limit it?</th></tr>
+      <tr><td>voluntary, through the Eviction API</td><td><code>kubectl drain</code>, a cluster upgrade, the cluster autoscaler removing a node, a cloud provider's node repair</td><td><b>yes</b>: this is what PDBs are for</td></tr>
+      <tr><td>voluntary, direct</td><td><code>kubectl delete pod</code>, deleting a Deployment, a rolling update</td><td>no: "deleting deployments or pods bypasses Pod Disruption Budgets". A rolling update is limited by its own <code>maxUnavailable</code> (<a href="../02-workloads/02-08-rolling-updates.html#math">02-08</a>)</td></tr>
+      <tr><td>involuntary</td><td>hardware failure, kernel panic, a network partition, node-pressure eviction by the kubelet (<a href="07-02-resources-qos.html#eviction">07-02</a>)</td><td>no: nobody asks first. But the lost Pods <b>count</b> against the budget, so a drain elsewhere waits</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Two people who never talk: the <b>cluster admin</b> wants to empty a node now; the <b>app owner</b> knows the app dies if two of its three Pods are gone. Without a contract the admin either breaks apps or never dares to patch.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>The PDB is that contract, written by the app owner and enforced by the API server. The admin's tools ask through the Eviction API and wait when the answer is "not now".</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every managed cluster upgrades nodes this way, whether you watch or not. A drain that hangs for hours is almost always a PDB with zero allowed disruptions.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="drain">3. Cordon, drain, uncordon</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Command / flag</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>kubectl cordon NODE</td><td>sets <code>spec.unschedulable: true</code>; the node controller adds the taint <code>node.kubernetes.io/unschedulable:NoSchedule</code></td><td></td><td><code>kubectl get nodes</code> shows <code>Ready,SchedulingDisabled</code>. Nothing is stopped (<a href="07-06-scheduling.html#builtin-taints">07-06</a>).</td></tr>
+      <tr><td>kubectl drain NODE</td><td>cordons, then evicts every Pod it is allowed to, and waits until they are gone</td><td></td><td>"You should not operate on the machine until the command completes." One node per command; several drains may run in parallel and still respect PDBs.</td></tr>
+      <tr><td>--ignore-daemonsets</td><td>go on although DaemonSet Pods are on the node</td><td>off: drain refuses to start</td><td>Needed on practically every node (kube-proxy, the CNI agent). Their Pods are <b>not</b> evicted: the DaemonSet controller would put them straight back (<a href="07-05-daemonsets.html">07-05</a>).</td></tr>
+      <tr><td>--delete-emptydir-data</td><td>go on although Pods use <code>emptyDir</code> volumes</td><td>off: drain refuses</td><td>The data in those volumes is lost with the Pod. The flag is you saying "I know".</td></tr>
+      <tr><td>--force</td><td>also delete Pods that no controller owns (bare Pods)</td><td>off: drain refuses</td><td>Nothing recreates a bare Pod. It is gone for good.</td></tr>
+      <tr><td>--grace-period=N</td><td>seconds each Pod gets to stop</td><td>-1: the Pod's own <code>terminationGracePeriodSeconds</code></td><td>Do not shorten it without a reason (<a href="07-01-probes-lifecycle.html#shutdown">07-01</a>).</td></tr>
+      <tr><td>--timeout=5m</td><td>give up after this long</td><td>0: wait forever</td><td>Set it in scripts, so a blocked drain fails instead of hanging.</td></tr>
+      <tr><td>--pod-selector='app!=db'</td><td>only evict Pods matching a label selector</td><td>all Pods</td><td></td></tr>
+      <tr><td>--disable-eviction</td><td>use plain DELETE instead of the Eviction API</td><td>off</td><td>"This will bypass checking PodDisruptionBudgets, use with caution." An emergency switch.</td></tr>
+      <tr><td>--dry-run=client</td><td>print what would be evicted</td><td></td><td>The preview.</td></tr>
+      <tr><td>kubectl uncordon NODE</td><td>makes the node schedulable again</td><td></td><td>Easy to forget. Pods do <b>not</b> move back by themselves.</td></tr>
+    </table>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Pod on the node</th><th>What drain does</th></tr>
+      <tr><td>owned by a ReplicaSet, StatefulSet or Job</td><td>evicts it; the owner creates a replacement on another node</td></tr>
+      <tr><td>owned by a DaemonSet</td><td>leaves it (and needs <code>--ignore-daemonsets</code> to proceed)</td></tr>
+      <tr><td>static Pod (its mirror Pod)</td><td>leaves it: it is defined by a file on the node, not by the API (<a href="../01-big-picture/01-04-cluster-kind.html">01-04</a>)</td></tr>
+      <tr><td>bare Pod, no owner</td><td>refuses, unless <code>--force</code>: then deleted, never recreated</td></tr>
+      <tr><td>uses an <code>emptyDir</code></td><td>refuses, unless <code>--delete-emptydir-data</code></td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="eviction">4. Eviction is not delete</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>The Eviction API</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A subresource of a Pod: <code>POST /api/v1/namespaces/NS/pods/POD/eviction</code> with a small <code>Eviction</code> object (<code>policy/v1</code>). "A policy-controlled DELETE."</dd>
+        <dt>Why built</dt><dd>So that tools which remove Pods for the cluster's sake (drain, autoscalers, upgrades) must ask the app's budget first.</dd>
+        <dt>Where</dt><dd><code>kubectl drain</code>, the cluster autoscaler, Karpenter, managed node upgrades, the descheduler.</dd>
+        <dt>How</dt><dd>The API server looks for a PDB that selects the Pod and checks <code>disruptionsAllowed</code>. Allowed: it sets the deletion timestamp, and the normal graceful shutdown follows.</dd>
+        <dt>Not for</dt><dd>Protecting against <code>kubectl delete</code>, rolling updates or crashes. Those never call it.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>The three answers</h4>
+      <div class="table-scroll">
+        <table class="fields">
+          <tr><th>Status</th><th>Means</th></tr>
+          <tr><td>200 OK</td><td>allowed: the Pod is being deleted, with its grace period. Also the answer for every Pod that no PDB selects. (The documentation says 200; on the wire a successful eviction is answered with 201 Created.)</td></tr>
+          <tr><td>429 Too Many Requests</td><td>not now: the budget has no disruption left. Try again later. <code>kubectl drain</code> retries every 5 seconds.</td></tr>
+          <tr><td>500 Internal Server Error</td><td>misconfigured: more than one PDB selects this Pod. It cannot be evicted until that is fixed.</td></tr>
+        </table>
+      </div>
+      <p class="muted small">Stuck on 429 for good (the replacement Pods never get Ready)? Stop, find out why the app is unhealthy. Only then, as a last resort, delete the Pod directly.</p>
+    </div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl create --raw /api/v1/namespaces/default/pods/web-7c5ddbdf54-x8f9z/eviction -f - &lt;&lt;'EOF'
+{ "apiVersion": "policy/v1", "kind": "Eviction",
+  "metadata": { "name": "web-7c5ddbdf54-x8f9z", "namespace": "default" } }
+EOF
+<span class="out">{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success","code":201}                    # evicted
+Error from server (TooManyRequests): Cannot evict pod as it would violate the pod's disruption budget.   # or: 429</span></pre>
+  <p class="muted small">Example output: what one eviction by hand looks like. You rarely do this yourself; <code>kubectl drain</code> sends one such request per Pod.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="pdb">5. PodDisruptionBudget, field by field</h2>
+  <p class="code-label">pdb.yml</p>
+  <pre class="code"><span class="k">apiVersion</span>: policy/v1
+<span class="k">kind</span>: PodDisruptionBudget
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web-pdb
+<span class="k">spec</span>:
+  <span class="k">minAvailable</span>: 2                       <span class="cm"># or: maxUnavailable: 1   (never both)</span>
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>: { app: web }           <span class="cm"># the same labels as the Deployment's Pods</span>
+  <span class="k">unhealthyPodEvictionPolicy</span>: AlwaysAllow   <span class="cm"># recommended</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>spec.selector</td><td>which Pods this budget covers, in the PDB's Namespace</td><td>required</td><td>Must match the Pod labels. No match: the PDB protects nothing and <code>ALLOWED DISRUPTIONS</code> shows 0 with 0 expected Pods. A Pod matched by two PDBs cannot be evicted at all.</td></tr>
+      <tr><td>spec.minAvailable</td><td>at least this many Pods must stay healthy after an eviction</td><td>one of the two is required</td><td>A number or a percentage (<code>"50%"</code>, rounded up). A fixed number does not grow when you scale the app up.</td></tr>
+      <tr><td>spec.maxUnavailable</td><td>at most this many Pods may be unavailable</td><td></td><td>A number or a percentage (rounded up). Follows the replica count automatically: usually the better choice. Works only for Pods with a controller that has a replica count.</td></tr>
+      <tr><td>spec.unhealthyPodEvictionPolicy</td><td>may Pods that are running but <b>not Ready</b> be evicted when the budget is used up?</td><td><code>IfHealthyBudget</code>: no</td><td><code>AlwaysAllow</code>: yes. Without it, an app that is already broken (CrashLoopBackOff) blocks the drain of its node forever. Stable since 1.31.</td></tr>
+      <tr><td>status.expectedPods · currentHealthy · desiredHealthy · disruptionsAllowed</td><td>what the disruption controller computed</td><td></td><td><code>kubectl get pdb</code> shows the last one as <code>ALLOWED DISRUPTIONS</code>. Healthy = the Pod's <code>Ready</code> condition is True.</td></tr>
+    </table>
+  </div>
+  <div class="formula wrap rule" id="pdb-rule">
+    <span class="eq"><span class="s-actual" data-sym="allowed">disruptionsAllowed</span> = <span class="s-actual" data-sym="healthy">currentHealthy</span> − <span class="s-spec" data-sym="desired">desiredHealthy</span> (never below 0) &nbsp;·&nbsp; <span class="s-spec" data-sym="desired">desiredHealthy</span> = <span class="s-spec" data-sym="budget">minAvailable</span>, or <span class="s-workload" data-sym="expected">expectedPods</span> − <span class="s-spec" data-sym="budget">maxUnavailable</span></span>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get pdb
+<span class="out">NAME      MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+web-pdb   2               N/A               1                     40s</span></pre>
+  <div class="callout warn">
+    <strong>Zero allowed = no drain</strong>
+    "If you set <code>maxUnavailable</code> to 0% or 0, or you set <code>minAvailable</code> to 100% or the number of replicas, you are requiring zero voluntary evictions … the drain never completes." The classic case: a Deployment with 1 replica and <code>minAvailable: 1</code>. A PDB cannot make one replica highly available; it can only block maintenance.
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="upgrades">6. Upgrading a cluster</h2>
+  <div class="formula wrap rule" id="skew-rule">
+    <span class="eq">the <span class="s-plumbing" data-sym="api">API server</span> is always the newest &nbsp;·&nbsp; <span class="s-controller" data-sym="cm">controller manager, scheduler</span>: same or 1 minor older &nbsp;·&nbsp; <span class="s-plumbing" data-sym="kubelet">kubelet, kube-proxy</span>: same or up to 3 minors older &nbsp;·&nbsp; <span class="s-plumbing" data-sym="kubectl">kubectl</span>: 1 minor either way &nbsp;·&nbsp; <span class="s-spec" data-sym="step">one minor version per upgrade</span></span>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The order</h4><p>1. kube-apiserver (all of them, in an HA control plane). 2. controller manager, scheduler, cloud controller manager. 3. kubelets, node by node, each after a drain. 4. kube-proxy. Add-ons (CoreDNS, the CNI plugin) per their own notes.</p></div>
+    <div class="card"><h4>Why control plane first</h4><p>An older kubelet speaks an older API that the newer API server still serves. A newer kubelet could ask for something the old API server does not know. So nothing may be newer than the API server.</p></div>
+    <div class="card"><h4>No skipping</h4><p>1.35 → 1.37 is two upgrades: 1.35 → 1.36 → 1.37. Each minor may remove APIs that were deprecated before (<a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a>): read the release notes for removals before each step. Three minors are maintained at a time: 1.37, 1.36, 1.35.</p></div>
+  </div>
+  <p class="code-label">a kubeadm cluster, 1.36 → 1.37 (the documented steps; not for kind)</p>
+  <pre class="code"><span class="cm"># ── first control plane node ──</span>
+<span class="pr">$ </span>sudo dnf install -y kubeadm-'1.37.x-*' --setopt=disable_excludes=kubernetes     <span class="cm"># the new kubeadm first (apt on Debian/Ubuntu)</span>
+<span class="pr">$ </span>sudo kubeadm upgrade plan                    <span class="cm"># checks the cluster, lists what it can upgrade to</span>
+<span class="pr">$ </span>sudo kubeadm upgrade apply v1.37.x           <span class="cm"># new static Pod manifests for API server, controller manager, scheduler, etcd; renews certificates</span>
+<span class="out">[upgrade/successful] SUCCESS! Your cluster was upgraded to "v1.37.x". Enjoy!</span>
+<span class="cm"># ── every other control plane node ──</span>
+<span class="pr">$ </span>sudo kubeadm upgrade node
+<span class="cm"># ── then every node, control plane and workers, one at a time ──</span>
+<span class="pr">$ </span>kubectl drain &lt;node&gt; --ignore-daemonsets
+<span class="pr">$ </span>sudo kubeadm upgrade node                    <span class="cm"># on a worker: fetches the new kubelet configuration</span>
+<span class="pr">$ </span>sudo dnf install -y kubelet-'1.37.x-*' kubectl-'1.37.x-*' --setopt=disable_excludes=kubernetes
+<span class="pr">$ </span>sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart kubelet
+<span class="pr">$ </span>kubectl uncordon &lt;node&gt;
+<span class="pr">$ </span>kubectl get nodes                            <span class="cm"># VERSION column: every node on v1.37.x, STATUS Ready</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubeadm upgrade plan</td><td>verifies the cluster is upgradeable and shows target versions</td><td>Read its warnings. It changes nothing.</td></tr>
+      <tr><td>kubeadm upgrade apply vX</td><td>upgrades the control plane on the first node; rolls back if a component does not come up; applies new CoreDNS and kube-proxy manifests</td><td>"Renews kubeadm-managed certificates" unless <code>--certificate-renewal=false</code>. Backups of etcd data and the old manifests are left in <code>/etc/kubernetes/tmp</code>.</td></tr>
+      <tr><td>kubeadm upgrade node</td><td>other control plane nodes: new static Pod manifests and certificates. Workers: only the kubelet configuration</td><td>The kubelet <b>binary</b> is a package: that is the <code>dnf</code> / <code>apt</code> line.</td></tr>
+      <tr><td>drain before the kubelet</td><td>empties the node first</td><td>"In-place minor version kubelet upgrades are not supported." All containers restart anyway: the container spec hash changes.</td></tr>
+      <tr><td>the CNI plugin</td><td>upgraded separately, by its own instructions</td><td>kubeadm does not manage it.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>On kind: recreate</h4><p>kind has no upgrade command. A kind cluster's Kubernetes version is its node image: delete the cluster and create it with a newer <code>kindest/node</code> image (<a href="../01-big-picture/01-04-cluster-kind.html">01-04</a>). Everything you applied must be applied again: one more reason to keep it in Git (<a href="07-12-gitops.html">07-12</a>).</p></div>
+    <div class="card"><h4>On a managed cluster</h4><p>The provider upgrades the control plane on request or on a release channel. Node pools follow by <b>surge</b>: add a new node with the new version, drain an old one, delete it, repeat. The drain respects your PDBs, with a time limit after which the provider forces it.</p></div>
+    <div class="card"><h4>Replace, do not patch</h4><p>The same idea as for Pods: nodes are cattle. Rolling in fresh node images and draining old ones is easier to reason about than upgrading packages on long-lived machines.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="shutdown">7. When a node goes down</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Case</th><th>What happens</th><th>What you do</th></tr>
+      <tr><td>planned: drain first</td><td>Pods are evicted gracefully, replacements start elsewhere, then you shut down</td><td>the way of this lesson</td></tr>
+      <tr><td><b>graceful node shutdown</b>: the machine is told to power off without a drain</td><td>The kubelet delays the shutdown (a systemd inhibitor lock) and stops Pods in order: normal Pods first, critical Pods last. Pods end as <code>Terminated</code>, the node reports NotReady "node is shutting down".</td><td>Off until configured: kubelet settings <code>shutdownGracePeriod</code> and <code>shutdownGracePeriodCriticalPods</code> both default to zero. Example 30s / 10s = 20 s for normal Pods, then 10 s for critical ones.</td></tr>
+      <tr><td><b>non-graceful</b>: power loss, crash, the kubelet never got the signal</td><td>After 50 s without heartbeats the node is <code>NotReady</code> (status Unknown); after another 300 s its Pods are marked for deletion. Deployment Pods are replaced. StatefulSet Pods <b>stay Terminating</b> (nobody can confirm they stopped), and their volumes stay attached (<a href="../04-state-and-config/04-05-statefulset-theory.html#volumes">04-05</a>).</td><td>Make sure the node is really off. Then <code>kubectl taint nodes NODE node.kubernetes.io/out-of-service=nodeshutdown:NoExecute</code>: the Pods are force-deleted and volumes detached at once. Remove the taint yourself when the node is back.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The out-of-service taint is stable since Kubernetes 1.28. Without it, a volume of an unhealthy node is force-detached after 6 minutes at the earliest. Never set the taint on a node that might still be running: two Pods would write the same volume.</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="backup">8. Before you touch anything: backup and certificates</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>etcd snapshot</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>One file with every object of the cluster at one moment.</dd>
+        <dt>Why built</dt><dd>Three etcd members protect against losing a node. They do not protect against <code>kubectl delete namespace prod</code>, which is replicated to all three at once. The book: HA "is not a backup".</dd>
+        <dt>Where</dt><dd>Taken on a control plane node, stored <b>off</b> the cluster, encrypted: it contains every Secret.</dd>
+        <dt>How</dt><dd><code>etcdctl snapshot save</code> against a live member; <code>etcdutl snapshot restore</code> into a new data directory.</dd>
+        <dt>Not for</dt><dd>The data in PersistentVolumes (that needs volume snapshots or app-level backups), or container images.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>On the kind control plane node</h4>
+      <pre class="code"><span class="pr">$ </span>kubectl -n kube-system exec etcd-k8s-lab-control-plane -- etcdctl \
+    --endpoints=https://127.0.0.1:2379 \
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+    --cert=/etc/kubernetes/pki/etcd/server.crt \
+    --key=/etc/kubernetes/pki/etcd/server.key \
+    snapshot save /var/lib/etcd/snapshot.db
+<span class="out">Snapshot saved at /var/lib/etcd/snapshot.db</span>
+<span class="pr">$ </span>kubectl -n kube-system exec etcd-k8s-lab-control-plane -- \
+    etcdutl --write-out=table snapshot status /var/lib/etcd/snapshot.db</pre>
+      <p class="muted small">Example output. <code>/var/lib/etcd</code> is a host path of the etcd static Pod, so the file is on the node. The three certificate flags are the ones in the etcd Pod's own manifest.</p>
+    </div>
+    <div class="card">
+      <h4>Restore, in outline</h4>
+      <p>1. Stop <b>all</b> API servers (on kubeadm: move the static Pod manifests out of <code>/etc/kubernetes/manifests</code>). 2. <code>etcdutl --data-dir /var/lib/etcd-restored snapshot restore snapshot.db</code> on every etcd member. 3. Point etcd at the new directory. 4. Start the API servers; restart scheduler, controller manager and kubelets so they drop stale state.</p>
+      <p class="muted small"><code>etcdctl snapshot restore</code> is the older, deprecated spelling. On kind, recreating the cluster from Git is the realistic "restore".</p>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Certificates expire</h4><p>A kubeadm control plane's certificates are valid for one year. <code>kubeadm certs check-expiration</code> lists them; every <code>kubeadm upgrade</code> renews them, so a cluster that is upgraded regularly never notices. One that is not: <code>kubeadm certs renew all</code>, then restart the control plane Pods.</p></div>
+    <div class="card"><h4>The kubelet's own</h4><p>Each kubelet rotates its client certificate by itself before it expires (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#csr">05-06</a>). A node that was switched off for longer than the certificate's life comes back unable to log in and must join again.</p></div>
+    <div class="card"><h4>A maintenance checklist</h4><p>Snapshot etcd. Check <code>kubectl get pdb -A</code> for <code>ALLOWED DISRUPTIONS 0</code>. Read the release notes for removed APIs. Upgrade a test cluster first. One node at a time. Watch <code>kubectl get nodes</code> and your dashboards between steps (<a href="07-10-observability.html">07-10</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="questions">9. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How many replicas and what budget?</h4><p>At least 2 replicas for anything that must survive a drain; 3 if it must also survive a failure during the drain. <code>maxUnavailable: 1</code> fits most stateless apps. Quorum systems (etcd, databases with 3 members): <code>maxUnavailable: 1</code> as well, never more.</p></div>
+    <div class="card"><h4>Why did all my Pods end up on one node?</h4><p>After a drain and uncordon nothing moves back: the scheduler only places new Pods. Use <code>topologySpreadConstraints</code> (<a href="07-06-scheduling.html#spread">07-06</a>) so replacements spread, or restart the Deployment (<code>kubectl rollout restart</code>) once all nodes are back.</p></div>
+    <div class="card"><h4>Where does a drain hang?</h4><p>Read its output: it names the Pod and says "Cannot evict pod as it would violate the pod's disruption budget". Then <code>kubectl get pdb -A</code>. Other causes: a Pod that ignores SIGTERM (waits for its whole grace period), a finalizer.</p></div>
+    <div class="card"><h4>Does a PDB help when a node dies?</h4><p>No. It cannot stop a crash. What helps is spreading replicas over nodes and zones, so that one node never holds too many of them.</p></div>
+    <div class="card"><h4>Do single Pods get any protection?</h4><p>A bare Pod is simply deleted by <code>drain --force</code>. Run everything that matters under a controller.</p></div>
+    <div class="card"><h4>How often should I upgrade?</h4><p>A minor version gets patches for about a year. Staying within the three maintained versions means at least one minor upgrade every few months. Small, regular steps are far less painful than a jump of four versions.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What these tools are NOT</strong>
+    A PDB is not high availability: it limits how many Pods <i>you</i> take away at once; it does not add replicas and does not stop failures. <code>kubectl cordon</code> does not move anything. <code>kubectl drain</code> is not a shutdown: it empties the node and leaves it running. An etcd snapshot is not a backup of your application data. And a node's <code>NotReady</code> is not proof that its containers stopped.
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="hands-on">10. Hands-on: drain a kind worker</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl create deployment web --image=nginx --replicas=3
+<span class="pr">$ </span>kubectl apply -f pdb.yml                            <span class="cm"># section 5: minAvailable 2, selector app=web</span>
+<span class="pr">$ </span>kubectl get pods -l app=web -o wide
+<span class="out">NAME                   READY   STATUS    NODE
+web-7c5ddbdf54-4hq2w   1/1     Running   k8s-lab-worker
+web-7c5ddbdf54-x8f9z   1/1     Running   k8s-lab-worker
+web-7c5ddbdf54-n6k7v   1/1     Running   k8s-lab-worker2</span>
+<span class="pr">$ </span>kubectl drain k8s-lab-worker --ignore-daemonsets --delete-emptydir-data
+<span class="out">node/k8s-lab-worker cordoned
+Warning: ignoring DaemonSet-managed Pods: kube-system/kindnet-8xk2p, kube-system/kube-proxy-5tq7m
+evicting pod default/web-7c5ddbdf54-4hq2w
+evicting pod default/web-7c5ddbdf54-x8f9z
+error when evicting pods/"web-7c5ddbdf54-x8f9z" -n "default" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+pod/web-7c5ddbdf54-4hq2w evicted
+evicting pod default/web-7c5ddbdf54-x8f9z
+pod/web-7c5ddbdf54-x8f9z evicted
+node/k8s-lab-worker drained</span>
+<span class="pr">$ </span>kubectl get nodes
+<span class="out">NAME                    STATUS                     ROLES           AGE   VERSION
+k8s-lab-control-plane   Ready                      control-plane   3d    v1.37.0
+k8s-lab-worker          Ready,SchedulingDisabled   &lt;none&gt;          3d    v1.37.0
+k8s-lab-worker2         Ready                      &lt;none&gt;          3d    v1.37.0</span>
+<span class="pr">$ </span>kubectl uncordon k8s-lab-worker
+<span class="out">node/k8s-lab-worker uncordoned</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it tells you</th></tr>
+      <tr><td>cordoned</td><td>step one of every drain</td></tr>
+      <tr><td>ignoring DaemonSet-managed Pods</td><td>the CNI agent and kube-proxy stay on the node</td></tr>
+      <tr><td>error when evicting … (will retry after 5s)</td><td>a 429 from the Eviction API: the PDB allowed one disruption and it is in use. Not a failure: the drain waits for the first replacement to get Ready.</td></tr>
+      <tr><td>Ready,SchedulingDisabled</td><td>the node is healthy and cordoned. Do your maintenance now.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. On kind a "node" is a container: <code>podman stop k8s-lab-worker</code> and <code>podman start k8s-lab-worker</code> play the reboot.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A budget that allows nothing</strong>
+    Set <code>minAvailable: 3</code> (all three replicas) and apply.
+    <pre class="code"><span class="pr">$ </span>kubectl get pdb web-pdb
+<span class="out">NAME      MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+web-pdb   3               N/A               0                     5m</span>
+<span class="pr">$ </span>kubectl drain k8s-lab-worker --ignore-daemonsets --timeout=30s
+<span class="out">error when evicting pods/"web-7c5ddbdf54-b2x9k" -n "default" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+…
+error: unable to drain node "k8s-lab-worker" due to error: … global timeout reached: 30s</span></pre>
+    Without <code>--timeout</code> it would retry forever. The node stays cordoned. <b>Fix:</b> replace <code>minAvailable: 3</code> with <code>maxUnavailable: 1</code>, apply, drain again, <code>kubectl uncordon</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. Delete instead of evict</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pod -l app=web --field-selector spec.nodeName=k8s-lab-worker2
+<span class="pr">$ </span>kubectl get pdb web-pdb          <span class="cm"># ALLOWED DISRUPTIONS 0 until the replacements are Ready</span></pre>
+    Every <code>web</code> Pod on that node is gone at once. Nobody asked the PDB: <code>kubectl delete</code> does not use the Eviction API. If all three had been on that node, the app would be down.
+    <b>Fix:</b> empty nodes with <code>drain</code>, and spread the replicas so one node never holds most of them (<a href="07-06-scheduling.html">07-06</a>).
+  </div>
+  <div class="tryit">
+    <strong>C. A node that just stops</strong>
+    <code>podman stop k8s-lab-worker2</code>. Watch <code>kubectl get nodes -w</code>: <code>NotReady</code> after about 50 seconds. <code>kubectl get pods -o wide -w</code>: the Pods on it stay <code>Running</code> in the list for 5 more minutes, then <code>Terminating</code>, and replacements start on the other worker.
+    <b>Fix:</b> <code>podman start k8s-lab-worker2</code>; the node becomes Ready and the stuck Pods disappear.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete deployment web; kubectl delete pdb web-pdb
+<span class="pr">$ </span>kubectl get nodes                  <span class="cm"># no SchedulingDisabled left? else: kubectl uncordon &lt;node&gt;</span></pre>
+  </div>
+
+  <!-- ─────────────────────────────── cheat sheet -->
+  <h2 id="cheat-sheet">Cheat sheet</h2>
+  <p>Module 07 on one page: the pictures of all thirteen lessons. Each number opens the step of that lesson's scene. Print it and pin it up.</p>
+  <div id="cheat-sheet-figure"></div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who asks whom before a Pod leaves a node, and in which order a cluster is upgraded. Each number is a step of <a href="#drain-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><code>kubectl cordon</code> = no new Pods. <code>kubectl drain --ignore-daemonsets</code> = cordon + evict everything + wait. <code>kubectl uncordon</code> when done. Pods do not move back.</li>
+      <li>Drain evicts through the <b>Eviction API</b>, which asks the Pod's <b>PodDisruptionBudget</b>: 200 = go, 429 = not now (drain retries), 500 = two PDBs on one Pod.</li>
+      <li>PDB: <code>selector</code> + <code>minAvailable</code> <b>or</b> <code>maxUnavailable</code>. <code>disruptionsAllowed = currentHealthy − desiredHealthy</code>. Zero allowed = the drain never finishes.</li>
+      <li>PDBs limit only voluntary evictions. <code>kubectl delete</code>, rolling updates and crashes do not ask.</li>
+      <li>Upgrade order: API server → controller manager and scheduler → kubelets (drain each node) → kube-proxy. One minor at a time. Kubelets may be up to 3 minors older, never newer.</li>
+      <li>kubeadm: <code>upgrade plan</code>, <code>upgrade apply</code>, <code>upgrade node</code>, then the kubelet package per node. kind: recreate the cluster.</li>
+      <li>Graceful node shutdown is off until the kubelet is configured. A dead node: NotReady after 50 s, Pods deleted after 300 s more; StatefulSet Pods need the <code>out-of-service</code> taint.</li>
+      <li>Snapshot etcd before maintenance; HA is not a backup. <code>kubeadm upgrade</code> renews certificates.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-13_node_maintenance/</code></strong>
+    You run a 3-replica Deployment spread over both kind workers with a PodDisruptionBudget, drain a worker and read the drain's output line by line, watch <code>ALLOWED DISRUPTIONS</code> change, uncordon, and take an etcd snapshot.
+    Break-its: a budget that allows nothing (the drain hangs), delete instead of evict, and a worker that is stopped with podman. <code>check.py</code> reads the nodes, the PDB's status and where the Pods run.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book never empties a node or upgrades a cluster. It mentions three neighbors of this lesson: a highly available cluster store "is not a substitute for backup and recovery" (ch 2, page 13); with node failures "it's hard to know if a node has failed or is just experiencing a transient event", and older clusters needed manual intervention (ch 13, page 201); and Kubernetes rotates certificates automatically (ch 16).
+    The book; today: a silent node is NotReady after 50 seconds (40 in the book's version); the out-of-service taint for non-graceful shutdowns is stable; <code>etcdutl</code> replaces <code>etcdctl</code> for restores.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 13, 201 ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/safely-drain-node/">kubernetes.io: Safely Drain a Node</a> (DaemonSet Pods; parallel drains respect the PDB; uncordon; the AlwaysAllow recommendation) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_drain/">kubectl drain</a> (the flags and defaults; "bypass checking PodDisruptionBudgets, use with caution"; mirror Pods; "You should not operate on the machine until the command completes") ·
+      <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/api-eviction/">kubernetes.io: API-initiated Eviction</a> ("a policy-controlled DELETE"; 200, 429, 500; stuck evictions) ·
+      <a href="https://kubernetes.io/docs/tasks/run-application/configure-pdb/">kubernetes.io: Specifying a Disruption Budget</a> (<code>policy/v1</code>; one of <code>minAvailable</code> / <code>maxUnavailable</code>; "Kubernetes rounds up"; the status fields; <code>unhealthyPodEvictionPolicy</code>, stable since 1.31; "you are requiring zero voluntary evictions … the drain never completes") ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/disruptions/">kubernetes.io: Disruptions</a> (voluntary and involuntary; "deleting deployments or pods bypasses Pod Disruption Budgets"; rolling upgrades are not limited by PDBs) ·
+      <a href="https://kubernetes.io/releases/version-skew-policy/">kubernetes.io: Version Skew Policy</a> (the ranges; the upgrade order; "not skip minor versions"; "In-place minor version kubelet upgrades are not supported") ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/">kubernetes.io: Upgrading kubeadm clusters</a> (the commands; certificate renewal; <code>/etc/kubernetes/tmp</code> backups; what <code>upgrade apply</code> and <code>upgrade node</code> do) ·
+      <a href="https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/">kubernetes.io: Node Shutdowns</a> (graceful shutdown settings default to zero; the 30s / 10s example; the <code>out-of-service</code> taint, stable since 1.28; forced detach after 6 minutes) ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/">kubernetes.io: Operating etcd clusters</a> (<code>etcdctl snapshot save</code>, <code>etcdutl snapshot status / restore</code>; stop all API servers before a restore) ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-certs/">kubernetes.io: Certificate Management with kubeadm</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-12-gitops.html"><small>◀ Back</small>07-12 · GitOps with Argo CD or Flux</a>
+    <a class="next" href="../08-capstone/08-01-capstone-design.html"><small>Next ▶</small>08-01 · Capstone: design a real multi-tier app</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-01-picture.js"></script>
+<script src="07-02-picture.js"></script>
+<script src="07-03-picture.js"></script>
+<script src="07-04-picture.js"></script>
+<script src="07-05-picture.js"></script>
+<script src="07-06-picture.js"></script>
+<script src="07-07-picture.js"></script>
+<script src="07-08-picture.js"></script>
+<script src="07-09-picture.js"></script>
+<script src="07-10-picture.js"></script>
+<script src="07-11-picture.js"></script>
+<script src="07-12-picture.js"></script>
+<script src="07-13-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: draining Worker 1 under a PodDisruptionBudget (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (healthy, want, allowed, w1) => ({ healthy, want, allowed, w1 });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const once = (wire, packet, delay) => ({ wire, packet, once: true, delay: delay || 0, period: 1.2 });
+    const ask = [once("y-a", "ask"), once("a-pdb", "ask", 1)];
+    const ready3 = { a: okB("Ready"), b: okB("Ready"), c: okB("Ready") };
+    const DETAIL = [
+      `${S("sys", "$ kubectl get pods -l app=web -o wide")}
+web-1   1/1   Running   worker-1          web-2   1/1   Running   worker-1          web-3   1/1   Running   worker-2
+${S("sys", "$ kubectl get pdb web-pdb")}
+NAME      MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS
+web-pdb   ${S("spec", "2")}               N/A               ${S("ok", "1")}
+${S("sys", "status: expectedPods 3 · currentHealthy 3 · desiredHealthy 2 · disruptionsAllowed 3 − 2 = 1")}`,
+      `${S("sys", "$ kubectl cordon worker-1")}
+node/worker-1 cordoned
+${S("sys", "$ kubectl get nodes")}
+worker-1   Ready,${S("spec", "SchedulingDisabled")}
+worker-2   Ready
+${S("sys", "spec.unschedulable: true  +  taint node.kubernetes.io/unschedulable:NoSchedule")}
+${S("sys", "# web-1 and web-2 keep running: cordon stops nothing")}`,
+      `${S("sys", "$ kubectl drain worker-1 --ignore-daemonsets")}
+evicting pod default/web-1
+${S("sys", "POST /api/v1/namespaces/default/pods/web-1/eviction")}
+${S("sys", "PDB web-pdb: disruptionsAllowed 1 ≥ 1")}  →  ${S("ok", "200 OK")}
+pod/web-1 evicted        ${S("sys", "# deletionTimestamp set; preStop, SIGTERM, grace period as always")}
+${S("sys", "PDB now: currentHealthy 2 · disruptionsAllowed")} ${S("spec", "0")}`,
+      `evicting pod default/web-2
+${S("sys", "PDB web-pdb: disruptionsAllowed 0")}  →  ${S("spec", "429 Too Many Requests")}
+error when evicting pods/"web-2" -n "default" (will retry after 5s):
+  Cannot evict pod as it would violate the pod's disruption budget.
+${S("sys", "# not a failure. The drain waits, and asks again every 5 seconds.")}`,
+      `${S("sys", "ReplicaSet web-…: 2 of 3 → creates web-4.  worker-1 is cordoned → the scheduler picks worker-2")}
+web-4   0/1   ContainerCreating   worker-2
+web-4   ${S("ok", "1/1   Running")}             worker-2
+${S("sys", "PDB: currentHealthy 3 · disruptionsAllowed")} ${S("ok", "1")}
+evicting pod default/web-2   →  ${S("ok", "200 OK")}
+pod/web-2 evicted`,
+      `node/worker-1 drained
+${S("sys", "$ kubectl get pods -A -o wide --field-selector spec.nodeName=worker-1")}
+kube-system   kindnet-8xk2p      1/1   Running      ${S("sys", "# DaemonSet Pods stay")}
+kube-system   kube-proxy-5tq7m   1/1   Running
+${S("sys", "# now: patch the kernel, upgrade the kubelet, reboot. Nobody is served from this node.")}`,
+      `${S("sys", "$ kubectl uncordon worker-1")}
+node/worker-1 uncordoned
+${S("sys", "$ kubectl get pods -l app=web -o wide")}
+web-3   worker-2        web-4   worker-2        web-5   worker-2       ${S("sys", "# all on one node now")}
+${S("sys", "# nothing moves back by itself. Spread them: topologySpreadConstraints + kubectl rollout restart deployment web")}`,
+      `spec: { ${S("bad", "minAvailable: 3")}, selector: { matchLabels: { app: web } } }      ${S("sys", "# 3 replicas")}
+${S("sys", "$ kubectl get pdb web-pdb")}
+web-pdb   3   N/A   ${S("bad", "0")}
+${S("sys", "$ kubectl drain worker-1 --ignore-daemonsets")}
+error when evicting pods/"web-1" … (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+error when evicting pods/"web-1" … (will retry after 5s): …          ${S("bad", "# for ever")}`,
+      `spec: { ${S("ok", "maxUnavailable: 1")}, selector: { matchLabels: { app: web } } }
+${S("sys", "$ kubectl get pdb web-pdb")}
+NAME      MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS
+web-pdb   N/A             1                 ${S("ok", "1")}
+${S("sys", "# desiredHealthy = expectedPods − 1, whatever the replica count becomes")}
+${S("sys", "$ kubectl drain worker-1 --ignore-daemonsets")}     …     node/worker-1 drained`,
+      `${S("sys", "$ kubectl delete pod web-1 web-2")}             ${S("sys", "# or: kubectl drain … --disable-eviction, or the node loses power")}
+pod "web-1" deleted
+pod "web-2" deleted
+${S("sys", "$ kubectl get pdb web-pdb")}
+web-pdb   2   N/A   ${S("bad", "0")}          ${S("sys", "currentHealthy")} ${S("bad", "1")} ${S("sys", "< desiredHealthy 2")}
+${S("sys", "# the budget was never asked: DELETE does not go through the Eviction API")}`,
+      `topologySpreadConstraints:
+- { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule,
+    labelSelector: { matchLabels: { app: web } } }
+${S("sys", "→ at most one Pod more on any node than on the emptiest one")}
+${S("sys", "empty nodes with:")}  kubectl drain ${S("ok", "(evictions, the PDB is asked)")}
+${S("sys", "a PDB cannot stop a crash; spread and replicas limit what one crash can take")}`,
+    ];
+    K8sLab.scene($("drain-scene"), {
+      id: "drain", label: "You with kubectl outside the cluster; inside, the API server with its Eviction API, the PodDisruptionBudget web-pdb, Worker 1 with the Pods web-1 and web-2, and Worker 2 with web-3 and room for replacements",
+      size: { w: 640, h: 560 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "pdb", "w1", "w2"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["api"] },
+        { id: "w1", label: "Worker 1", members: ["a", "b"] },
+        { id: "w2", label: "Worker 2", members: ["c", "n"] },
+      ],
+      nodes: [
+        { id: "you", x: 60, y: 36, kind: "plumbing", icon: "kubectl", label: "You", sub: "cordon, drain, uncordon", labelAt: "right" },
+        { id: "api", x: 290, y: 220, kind: "plumbing", icon: "apiserver", label: "API server", sub: "Eviction API" },
+        { id: "pdb", x: 510, y: 220, kind: "spec", icon: "shield", label: "PDB web-pdb", sub: "minAvailable: 2" },
+        { id: "a", x: 110, y: 450, kind: "workload", icon: "pod", label: "web-1", sub: "app=web" },
+        { id: "b", x: 250, y: 450, kind: "workload", icon: "pod", label: "web-2", sub: "app=web" },
+        { id: "c", x: 420, y: 450, kind: "workload", icon: "pod", label: "web-3", sub: "app=web" },
+        { id: "n", x: 560, y: 450, kind: "workload", icon: "pod", label: "new Pods", sub: "replacements" },
+      ],
+      wires: [
+        { id: "y-a", from: "you", to: "api", labelAt: 0.45, labelOffset: [46, 0] },
+        { id: "a-pdb", from: "api", to: "pdb", both: true, labelOffset: [0, -12] },
+        { id: "e-a", from: "api", to: "a", labelAt: 0.55, labelOffset: [-34, 0] },
+        { id: "e-b", from: "api", to: "b", labelAt: 0.6, labelOffset: [34, 0] },
+        { id: "e-n", from: "api", to: "n", labelAt: 0.6, labelOffset: [30, -8] },
+      ],
+      packets: {
+        ask: { kind: "plumbing", label: "a kubectl command, an eviction request" },
+        ok: { kind: "actual", label: "allowed · a replacement is Ready" },
+        wait: { kind: "spec", label: "the budget says: not now (429)" },
+        no: { kind: "fail", label: "blocked for good, or removed without asking" },
+      },
+      metrics: [
+        { id: "healthy", label: "Healthy", kind: "actual" },
+        { id: "want", label: "Must stay", kind: "spec" },
+        { id: "allowed", label: "Allowed" },
+        { id: "w1", label: "Worker 1" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { n: { hidden: true } } },
+      steps: [
+        { name: "Normal", title: "Three healthy Pods, a budget of one disruption",
+          body: ["Deployment <code>web</code>: 3 replicas, two on Worker 1, one on Worker 2.", "The PodDisruptionBudget says <code>minAvailable: 2</code>. The disruption controller counts 3 healthy Pods and writes <code>disruptionsAllowed: 1</code> into the PDB's status.", "Worker 1 needs a new kernel. Powering it off now would take two of the three Pods at once."],
+          metrics: nums("3 / 3", 2, 1, "Ready"), detail: DETAIL[0],
+          state: { nodes: { ...ready3, pdb: okB("1 allowed") } } },
+        { name: "Cordon", title: "Cordon: no new Pods on this node",
+          body: ["<code>kubectl cordon</code> marks Worker 1 unschedulable. <code>kubectl get nodes</code> shows <code>Ready,SchedulingDisabled</code>.", "The scheduler now skips the node. Its running Pods are untouched.", "<code>kubectl drain</code> does this as its first step."],
+          changes: [["~", "Worker 1: <code>SchedulingDisabled</code>"]],
+          metrics: nums("3 / 3", 2, 1, "cordoned"), detail: DETAIL[1],
+          state: { focus: ["you", "api", "a", "b"], groups: { w1: { label: "Worker 1 · cordoned", lit: true } }, nodes: { ...ready3, pdb: okB("1 allowed") }, wires: { "y-a": quiet("cordon") }, flows: [once("y-a", "ask")], cycle: 4 } },
+        { name: "Evict", title: "Drain asks to evict web-1: the budget says yes",
+          body: ["Drain sends an <b>eviction</b> request for <code>web-1</code>. The API server finds the PDB that selects the Pod.", "One disruption is allowed: 200 OK. <code>web-1</code> gets its deletion timestamp and shuts down gracefully.", "The budget is used up: 2 healthy, 2 must stay, 0 allowed."],
+          changes: [["-", "<code>web-1</code>: evicted"], ["~", "allowed 1 → 0"]],
+          metrics: nums("2 / 3", 2, 0, "draining"), detail: DETAIL[2],
+          state: { groups: { w1: { label: "Worker 1 · cordoned" } }, nodes: { a: { badge: "Terminating" }, b: okB("Ready"), c: okB("Ready"), pdb: { badge: "0 allowed" } },
+            wires: { "y-a": quiet("drain"), "a-pdb": quiet("1 allowed?"), "e-a": quiet("evict") }, flows: [...ask, once("-a-pdb", "ok", 2), once("e-a", "ok", 3)], cycle: 7 } },
+        { name: "Wait", tag: "technique", title: "web-2 must wait: 429, retry in 5 seconds",
+          body: ["Drain asks for <code>web-2</code> next. Zero disruptions allowed: the API server answers <b>429 Too Many Requests</b>.", "Drain prints the message and tries again every 5 seconds. Nothing is broken; the contract is being kept.", "This is the moment a PDB earns its place: without it, both Pods of Worker 1 would be stopping right now."],
+          changes: [["~", "eviction of <code>web-2</code>: refused for now"]],
+          metrics: nums("2 / 3", 2, 0, "draining"), detail: DETAIL[3],
+          state: { groups: { w1: { label: "Worker 1 · cordoned" } }, nodes: { a: { hidden: true }, b: okB("Ready, protected"), c: okB("Ready"), pdb: { badge: "0 allowed: wait" } },
+            wires: { "a-pdb": quiet("429"), "e-b": { cut: true } }, flows: [once("y-a", "ask"), once("a-pdb", "ask", 1), once("-a-pdb", "wait", 2)], cycle: 5 } },
+        { name: "Replace", title: "A replacement gets Ready elsewhere, the budget opens again",
+          body: ["The ReplicaSet saw one Pod missing and created <code>web-4</code>. Worker 1 is cordoned, so it lands on Worker 2.", "When <code>web-4</code> is Ready, the PDB counts 3 healthy again: 1 disruption allowed.", "Drain's next try for <code>web-2</code> gets 200 OK."],
+          changes: [["+", "<code>web-4</code> Ready on Worker 2"], ["~", "allowed 0 → 1"], ["-", "<code>web-2</code>: evicted"]],
+          metrics: nums("3 / 3", 2, 1, "draining"), detail: DETAIL[4],
+          state: { groups: { w1: { label: "Worker 1 · cordoned" } }, nodes: { a: { hidden: true }, b: { badge: "Terminating" }, c: okB("Ready"), n: { hidden: false, label: "web-4", ...okB("Ready") }, pdb: okB("1 allowed") },
+            wires: { "e-n": quiet("new Pod"), "e-b": quiet("evict") }, flows: [once("e-n", "ok"), once("a-pdb", "ask", 1.5), once("-a-pdb", "ok", 2.5), once("e-b", "ok", 3.5)], cycle: 8 } },
+        { name: "Drained", title: "The node is empty: do the maintenance",
+          body: ["<code>node/worker-1 drained</code>. A second replacement, <code>web-5</code>, runs on Worker 2.", "Only DaemonSet Pods are left on Worker 1 (the CNI agent, kube-proxy): they belong to the node.", "Patch, upgrade the kubelet, reboot. At no moment were fewer than 2 <code>web</code> Pods available."],
+          changes: [["~", "Worker 1: drained"], ["+", "<code>web-5</code> on Worker 2"]],
+          metrics: nums("3 / 3", 2, 1, "drained"), detail: DETAIL[5],
+          state: { groups: { w1: { label: "Worker 1 · drained", dim: false } }, nodes: { a: { hidden: true }, b: { hidden: true }, c: okB("Ready"), n: { hidden: false, label: "web-4, web-5", ...okB("Ready") }, pdb: okB("1 allowed") } } },
+        { name: "Uncordon", title: "Uncordon: schedulable again, and still empty",
+          body: ["<code>kubectl uncordon</code> removes the mark. New Pods may land on Worker 1 again.", "The existing Pods stay where they are: all three on Worker 2 now. The scheduler never moves a running Pod.", "That is a new risk: one node holds the whole app. Topology spread constraints (<a href=\"07-06-scheduling.html#spread\">07-06</a>) and a rollout restart fix it."],
+          changes: [["~", "Worker 1: Ready, schedulable, 0 web Pods"]],
+          metrics: nums("3 / 3", 2, 1, "Ready"), detail: DETAIL[6],
+          state: { nodes: { a: { hidden: true }, b: { hidden: true }, c: okB("Ready"), n: { hidden: false, label: "web-4, web-5", ...okB("Ready") }, pdb: okB("1 allowed") }, wires: { "y-a": quiet("uncordon") }, flows: [once("y-a", "ask")], cycle: 4 } },
+        { name: "Blocked", tag: "problem", title: "Break it: a budget that allows nothing",
+          body: ["Someone wanted to be extra safe: <code>minAvailable: 3</code> for 3 replicas.", "3 healthy, 3 must stay: <code>disruptionsAllowed: 0</code>, always. Every eviction gets 429.", "The drain retries every 5 seconds until someone notices. On a managed cluster this blocks the node upgrade until the provider's deadline, then it is forced."],
+          changes: [["!", "<code>ALLOWED DISRUPTIONS 0</code>: the drain never finishes"]],
+          metrics: nums("3 / 3", bad(3), bad(0), "cordoned"), detail: DETAIL[7],
+          state: { groups: { w1: { tone: "fail", label: "Worker 1 · drain blocked" } }, nodes: { ...ready3, pdb: failB("0 allowed, always") },
+            wires: { "a-pdb": { tone: "fail", ...quiet("429") }, "e-a": { tone: "fail", cut: true }, "y-a": quiet("drain") }, flows: [once("y-a", "ask"), once("a-pdb", "ask", 1), { wire: "-a-pdb", packet: "no", count: 1, period: 2.6 }], cycle: 6 } },
+        { name: "Budget", tag: "fix", title: "Fix: leave room for one",
+          body: ["<code>maxUnavailable: 1</code>: at most one Pod down at a time, for any replica count.", "<code>disruptionsAllowed</code> is 1 again; the drain proceeds as in steps 3 to 6.", "A budget must always allow at least one disruption, or it is a maintenance blocker. One replica with <code>minAvailable: 1</code> is the same trap."],
+          changes: [["~", "<code>minAvailable: 3</code> → <code>maxUnavailable: 1</code>"], ["~", "allowed 0 → 1"]],
+          metrics: nums("3 / 3", 2, 1, "draining"), detail: DETAIL[8],
+          state: { groups: { w1: { label: "Worker 1 · cordoned" } }, nodes: { a: { badge: "Terminating" }, b: okB("Ready"), c: okB("Ready"), pdb: { label: "PDB web-pdb", sub: "maxUnavailable: 1", ...okB("1 allowed") } },
+            wires: { "e-a": quiet("evict") }, flows: [...ask, once("-a-pdb", "ok", 2), once("e-a", "ok", 3)], cycle: 7 } },
+        { name: "Delete", tag: "problem", title: "Break it: delete does not ask",
+          body: ["<code>kubectl delete pod web-1 web-2</code>. Or <code>drain --disable-eviction</code>. Or Worker 1 loses power.", "None of these goes through the Eviction API, so the PDB is never consulted. Both Pods go at once.", "1 healthy Pod where 2 must stay. The budget did not fail: it was not asked."],
+          changes: [["!", "2 Pods removed at once, 1 of 3 left"]],
+          metrics: nums(bad("1 / 3"), 2, 0, bad("2 Pods lost")), detail: DETAIL[9],
+          state: { groups: { w1: { tone: "fail", label: "Worker 1 · both Pods gone" } }, nodes: { a: failB("deleted"), b: failB("deleted"), c: okB("Ready, alone"), pdb: { badge: "not asked" } },
+            wires: { "e-a": { tone: "fail", ...quiet("DELETE") }, "e-b": { tone: "fail", ...quiet("DELETE") }, "y-a": quiet("kubectl delete") },
+            flows: [once("y-a", "ask"), { wire: "e-a", packet: "no", count: 1, period: 2.6 }, { wire: "e-b", packet: "no", count: 1, period: 2.6, phase: 0.3 }] } },
+        { name: "Spread", tag: "fix", title: "Fix: evict, do not delete; and spread the replicas",
+          body: ["Empty nodes with <code>kubectl drain</code>: it evicts, and evictions ask the budget.", "Against crashes no budget helps. What helps: a topology spread constraint, so that the three Pods sit on as many different nodes as possible. Then one node can take at most its share.", "With two workers and three replicas that is 2 + 1. With three nodes, one each."],
+          changes: [["+", "topologySpreadConstraints: maxSkew 1 per node"]],
+          metrics: nums("3 / 3", 2, 1, "Ready"), detail: DETAIL[10],
+          state: { nodes: { a: okB("Ready"), b: { hidden: true }, c: okB("Ready"), n: { hidden: false, label: "web-2", ...okB("Ready") }, pdb: okB("1 allowed") } } },
+      ],
+    });
+  }
+
+  /* ── Module cheat sheet: every lesson's picture of module 07 (nothing copied by hand), then this lesson's own picture ── */
+  K8sLab.onePicture.sheet($("cheat-sheet-figure"), { title: "Module 07 · Beyond the book on one page",
+    pictures: ["07-01", "07-02", "07-03", "07-04", "07-05", "07-06", "07-07", "07-08", "07-09", "07-10", "07-11", "07-12", "07-13"], cols: 2, flow: false });
+  K8sLab.onePicture($("one-picture-figure"), "07-13");
+
+  /* ── 5. the PDB arithmetic: a "👁 See it" explainer (figure kind "ladder") ──
+     desiredHealthy = minAvailable, or expectedPods − maxUnavailable; percentages are rounded up (kubernetes.io, Specifying a Disruption Budget).
+     disruptionsAllowed = max(0, currentHealthy − desiredHealthy). kind: 0 = minAvailable (number) · 1 = maxUnavailable (number) · 2 = minAvailable % · 3 = maxUnavailable % */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const budgetText = (d) => `${d.kind % 2 === 0 ? "minAvailable" : "maxUnavailable"}: ${d.kind >= 2 ? `"${d.value}%"` : d.value}`;
+    const desired = (d) => (d.kind === 0 ? d.value : d.kind === 1 ? d.replicas - d.value : d.kind === 2 ? Math.ceil((d.replicas * d.value) / 100) : d.replicas - Math.ceil((d.replicas * d.value) / 100));
+    K8sLab.explain($("pdb-rule"), {
+      says: `The disruption controller turns your budget into one number, <code>desiredHealthy</code>: how many Pods must stay healthy. An eviction is allowed while the healthy Pods outnumber it. One eviction uses one unit; a replacement that gets Ready gives it back.`,
+      readAloud: [{ say: "disruptions allowed", key: "allowed" }, "equals", { say: "current healthy", key: "healthy" }, "minus", { say: "desired healthy,", key: "desired" }, "never below zero; desired healthy is", { say: "min available,", key: "budget" }, "or", { say: "expected Pods", key: "expected" }, "minus", { say: "max unavailable", key: "budget" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("workload", "expectedPods"), name: "how many Pods the app should have", key: "expected", means: "The replica count of the controller that owns the selected Pods.", example: "3" },
+        { symbol: P("spec", "minAvailable / maxUnavailable"), name: "your budget", key: "budget", means: "One of the two, a number or a percentage. Percentages are rounded up.", example: "minAvailable: 2" },
+        { symbol: P("spec", "desiredHealthy"), name: "must stay healthy", key: "desired", means: "Computed from the budget.", example: "2" },
+        { symbol: P("actual", "currentHealthy"), name: "healthy right now", key: "healthy", means: "Selected Pods whose Ready condition is True.", example: "3" },
+        { symbol: P("actual", "disruptionsAllowed"), name: "evictions that may happen now", key: "allowed", means: "ALLOWED DISRUPTIONS in kubectl get pdb. 0 = every eviction gets a 429.", example: "1" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the answer you care about is in the PDB's <b>status</b>, not in its spec: <code>kubectl get pdb</code> before every drain.`,
+      parts: [
+        { key: "expected", fig: "expected", means: "From the Deployment.", depends: "spec.replicas" },
+        { key: "budget", fig: "budget", means: "What you wrote.", depends: "the PDB's spec" },
+        { key: "desired", fig: "desired", means: "The line that must hold.", depends: "budget and replicas" },
+        { key: "healthy", fig: "healthy", means: "Changes all the time.", depends: "probes, rollouts, failures" },
+        { key: "allowed", fig: "allowed", means: "What an eviction asks for.", depends: "the two above" },
+      ],
+      buildTitle: "How the number is built",
+      buildSteps: [
+        { math: `desiredHealthy = ${P("spec", "minAvailable")} = 2`, caption: "With maxUnavailable it would be expectedPods − maxUnavailable.", step: 2, key: "desired" },
+        { math: `disruptionsAllowed = ${P("actual", "3")} − ${P("spec", "2")} = 1`, caption: "Three healthy, two must stay: one may go.", step: 4, key: "allowed" },
+      ],
+      figure: { kind: "ladder", label: "From the replica count and the budget to desiredHealthy, then with currentHealthy to disruptionsAllowed", digits: 0,
+        data: () => ({ replicas: 3, kind: 0, value: 2, healthy: 3 }),
+        rows: [
+          { key: "expected", label: "expectedPods", kind: "workload", unit: "pods", calc: (d) => d.replicas },
+          { key: "budget", label: "your budget", kind: "spec", calc: (d) => d.value, full: (d) => (d.kind >= 2 ? 100 : d.replicas), format: (v, d) => budgetText(d) },
+          { key: "desired", label: "desiredHealthy", kind: "spec", unit: "pods", calc: (d) => desired(d),
+            how: (d, v, t) => (d.kind === 0 ? "= minAvailable" : d.kind === 1 ? `${t(d.replicas)} − ${t(d.value)}` : d.kind === 2 ? `⌈${t(d.replicas)} × ${t(d.value)}%⌉` : `${t(d.replicas)} − ⌈${t(d.replicas)} × ${t(d.value)}%⌉`) },
+          { key: "healthy", label: "currentHealthy", kind: "actual", unit: "pods", calc: (d) => d.healthy },
+          { key: "allowed", label: "allowed now", kind: "actual", unit: "pods", total: true, calc: (d, v) => Math.max(0, v.healthy - v.desired), how: (d, v, t) => `max(0, ${t(v.healthy)} − ${t(v.desired)})`,
+            format: (value) => (value === 0 ? "0: every eviction is refused" : `${value} eviction${value === 1 ? "" : "s"}`) },
+        ],
+        results: [{ token: "desired", label: "must stay healthy", kind: "spec" }, { token: "allowed", label: "disruptionsAllowed", kind: "actual" }] },
+      steps: [
+        { stage: "expected", title: "The app", html: `<b>{replicas}</b> replicas.` },
+        { stage: "budget", title: "Your budget", html: `<code>{budget.text}</code>.` },
+        { stage: "desired", title: "Must stay", html: `desiredHealthy = <b>{desired}</b>.` },
+        { stage: "healthy", title: "Right now", html: `<b>{healthy}</b> Pods are Ready.` },
+        { stage: "allowed", title: "Allowed", html: `{healthy} − {desired} → <b>{allowed.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "minAvailable = replicas (3)", set: { value: 3 }, step: 4, html: `desiredHealthy <b>{desired}</b> (before: {desired.before}): <b>{allowed.text}</b>. A drain of any node with a <code>web</code> Pod never finishes.` },
+        { label: "maxUnavailable: 1", set: { kind: 1, value: 1 }, step: 4, html: `desiredHealthy = {replicas} − 1 = <b>{desired}</b>: <b>{allowed.text}</b>. The same as before for 3 replicas, and it stays right when the app is scaled.` },
+        { label: "one Pod is not Ready", set: { healthy: 2 }, step: 4, html: `A crash or a rollout already took one: currentHealthy <b>{healthy}</b>, <b>{allowed.text}</b>. Involuntary disruptions use up the budget too; the drain waits for the app to recover.` },
+        { label: "1 replica, minAvailable: 1", set: { replicas: 1, value: 1, healthy: 1 }, step: 4, html: `<b>{allowed.text}</b>. A single replica cannot be both always available and movable. Either accept the gap (no PDB) or run 2.` },
+        { label: "scaled to 10, minAvailable: 2", set: { replicas: 10, healthy: 10 }, step: 4, html: `The fixed number did not grow with the app: <b>{allowed.text}</b> at the same time. 8 of 10 Pods may be evicted together.` },
+        { label: "scaled to 10, maxUnavailable: 1", set: { replicas: 10, healthy: 10, kind: 1, value: 1 }, step: 4, html: `desiredHealthy follows the replicas: <b>{desired}</b>. Still <b>{allowed.text}</b> at a time.` },
+        { label: "7 replicas, minAvailable: 50%", set: { replicas: 7, healthy: 7, kind: 2, value: 50 }, step: 4, html: `50% of 7 is 3.5, rounded <b>up</b>: desiredHealthy <b>{desired}</b>, <b>{allowed.text}</b>.` },
+        { label: "7 replicas, maxUnavailable: 25%", set: { replicas: 7, healthy: 7, kind: 3, value: 25 }, step: 4, html: `25% of 7 is 1.75, rounded <b>up</b> to 2 that may be down: desiredHealthy <b>{desired}</b>, <b>{allowed.text}</b>. Rounding up here means more disruption than the percentage says.` },
+      ],
+      whatIfReset: "Back to 3 replicas, minAvailable: 2",
+      whatIfHint: "Change the budget, the replica count or the healthy Pods and watch ALLOWED DISRUPTIONS.",
+      why: [
+        `<b>Why a status number and not a rule check per request?</b> Many evictions may arrive at once, from several drains. One counter that each allowed eviction decreases keeps them honest together.`,
+        `<b>Why do unready Pods count against the budget?</b> The budget is about the app's capacity, whoever reduced it. If one Pod is already down, removing another is the second disruption.`,
+        `<b>Why only one of the two fields?</b> Both express the same line from two sides. Two lines could contradict each other.`,
+      ],
+      again: [
+        { href: "#drain-3", label: "Scene, steps 3 to 5", note: "the counter going 1 → 0 → 1." },
+        { href: "#drain-8", label: "Scene, step 8", note: "zero allowed: the blocked drain." },
+        { href: "../02-workloads/02-08-rolling-updates.html#math", label: "02-08: maxUnavailable of a rollout", note: "the same word, another controller: rollouts do not read PDBs." },
+      ],
+    });
+  }
+
+  /* ── 6. version skew: a "👁 See it" explainer (figure kind "html"). Ranges from the Version Skew Policy, read 2026-12-02 ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const v = (minor) => `1.${minor}`;
+    const model = (S) => {
+      const rows = [
+        { name: "kube-apiserver", ver: S.api, lo: S.api, hi: S.api, rule: "the reference: everything else is measured against it" },
+        { name: "controller manager, scheduler", ver: S.cm, lo: S.api - 1, hi: S.api, rule: "same, or 1 minor older" },
+        { name: "kubelet", ver: S.kubelet, lo: S.api - 3, hi: S.api, rule: "same, or up to 3 minors older; never newer" },
+        { name: "kube-proxy", ver: S.proxy, lo: S.api - 3, hi: S.api, rule: "same, or up to 3 minors older; never newer" },
+        { name: "kubectl", ver: S.kubectl, lo: S.api - 1, hi: S.api + 1, rule: "1 minor older or newer" },
+      ].map((r) => ({ ...r, ok: r.ver >= r.lo && r.ver <= r.hi }));
+      const stepOk = S.api - S.from <= 1;
+      const wrong = rows.filter((r) => !r.ok).map((r) => `${r.name} ${v(r.ver)}`);
+      if (!stepOk) wrong.push(`the upgrade ${v(S.from)} → ${v(S.api)} skips a minor`);
+      return { rows, stepOk, wrong, verdict: wrong.length ? "not supported" : "supported" };
+    };
+    K8sLab.explain($("skew-rule"), {
+      says: `During an upgrade the components of one cluster run different versions for a while. The <b>version skew policy</b> says which combinations are supported. Everything follows from one idea: nothing may be newer than the API server it talks to (except kubectl, by one).`,
+      readAloud: ["the", { say: "API server", key: "api" }, "is always the newest;", { say: "controller manager and scheduler:", key: "cm" }, "the same or one minor older;", { say: "kubelet and kube-proxy:", key: "kubelet" }, "the same or up to three minors older;", { say: "kubectl:", key: "kubectl" }, "one minor either way;", { say: "one minor version per upgrade", key: "step" }],
+      symbolsTitle: "Components",
+      symbols: [
+        { symbol: P("plumbing", "kube-apiserver"), name: "the hub", key: "api", means: "In an HA control plane the API servers may differ by 1 minor while they are upgraded one by one.", example: "1.37" },
+        { symbol: P("controller", "kube-controller-manager, kube-scheduler"), name: "control plane clients", key: "cm", means: "Upgraded right after the API server.", example: "1.37 or 1.36" },
+        { symbol: P("plumbing", "kubelet, kube-proxy"), name: "on every node", key: "kubelet", means: "May lag, so that nodes can be upgraded slowly, one at a time.", example: "1.37 … 1.34" },
+        { symbol: P("plumbing", "kubectl"), name: "on your machine", key: "kubectl", means: "One minor older or newer than the API server.", example: "1.38, 1.37, 1.36" },
+        { symbol: P("spec", "the step"), name: "from which version you come", key: "step", means: "The API server never skips a minor version.", example: "1.36 → 1.37" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "minor" is the middle number: 1.<b>37</b>.2. Patch versions (the last number) may differ freely.`,
+      parts: [
+        { key: "api", fig: "rows", means: "Upgraded first.", depends: "your target version" },
+        { key: "cm", fig: "rows", means: "Second.", depends: "the API server" },
+        { key: "kubelet", fig: "rows", means: "Third, node by node.", depends: "the API server" },
+        { key: "kubectl", fig: "rows", means: "Whenever; keep it close.", depends: "your machine's packages" },
+        { key: "step", fig: "step", means: "The size of one upgrade.", depends: "where you start" },
+      ],
+      figureTitle: "Is this combination supported?",
+      figure: { kind: "html", label: "A table of cluster components with their versions, the supported range for each, and a verdict",
+        data: () => ({ from: 36, api: 37, cm: 36, kubelet: 36, proxy: 36, kubectl: 37 }), stages: ["rows", "check", "step", "out"],
+        render: (S, shown, h) => {
+          const M = model(S);
+          const table = `<table class="skew" data-fig="rows check"><tr><th>component</th><th>version</th><th>supported with API server ${v(S.api)}</th><th></th></tr>${
+            M.rows.map((r) => `<tr class="${shown < 1 ? "off" : ""}"><td>${r.name}</td><td><b>${v(r.ver)}</b></td><td>${shown >= 2 ? `${v(r.lo)}${r.lo === r.hi ? "" : ` … ${v(r.hi)}`} <span class="muted small">(${r.rule})</span>` : ""}</td>${
+              shown >= 2 ? `<td class="${r.ok ? "ok" : "no"}">${r.ok ? "✓" : "✗"}</td>` : "<td></td>"}</tr>`).join("")}</table>`;
+          const step = shown >= 3 ? h.row({ fig: "step", at: 3, n: "↑", label: "this upgrade", value: `${v(S.from)} → ${v(S.api)}: ${M.stepOk ? "one minor (or a patch): allowed" : "skips a minor: not allowed"}`, state: M.stepOk ? "win" : "bad" }) : "";
+          const out = shown >= 4 ? h.out({ fig: "out", at: 4, tone: M.wrong.length ? "bad" : undefined, html: M.wrong.length ? `Not supported: ${h.esc(M.wrong.join("; "))}.` : "Supported. A normal state in the middle of an upgrade.",
+            note: "Supported means tested by the project. Outside the range it may work until the day it does not." }) : "";
+          return h.cmd("kubectl version; kubectl get nodes          # Server Version, and the VERSION column = each node's kubelet") + table + step + out;
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { verdict: M.verdict, "verdict.before": B.verdict, wrong: M.wrong.join("; ") || "nothing", api: v(S.api), kubelet: v(S.kubelet), kubectl: v(S.kubectl), from: v(S.from) }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "this cluster", kind: M.wrong.length ? "fail" : "actual", value: M.verdict, before: B ? B.verdict : undefined }]; } },
+      steps: [
+        { stage: "rows", title: "What runs", html: `The API server is already on <b>{api}</b>; the rest still on the old version.` },
+        { stage: "check", title: "Each against the API server", html: `Every component has its own allowed range.` },
+        { stage: "step", title: "The step", html: `Coming from <b>{from}</b>.` },
+        { stage: "out", title: "Verdict", html: `<b>{verdict}</b>. Out of range: {wrong}.` },
+      ],
+      whatIf: [
+        { label: "upgrade finished", set: { cm: 37, kubelet: 37, proxy: 37 }, step: 3, html: `Everything on {api}: <b>{verdict}</b>.` },
+        { label: "nodes left behind: kubelet 1.34", set: { cm: 37, kubelet: 34, proxy: 34 }, step: 3, html: `Three minors behind the API server: <b>{verdict}</b>, and at the very edge. The next control plane upgrade would push these nodes out of range.` },
+        { label: "kubelet 1.33", set: { cm: 37, kubelet: 33, proxy: 33 }, step: 3, html: `Four minors behind: <b>{verdict}</b>. Out of range: {wrong}.` },
+        { label: "nodes first: kubelet 1.38", set: { cm: 37, kubelet: 38, proxy: 38 }, step: 3, html: `A kubelet newer than the API server: <b>{verdict}</b>. This is what "control plane first" prevents.` },
+        { label: "old kubectl: 1.35", set: { cm: 37, kubelet: 37, proxy: 37, kubectl: 35 }, step: 3, html: `Two minors behind: <b>{verdict}</b> (out of range: {wrong}). Most commands still work; some output and new fields will not. Update the client.` },
+        { label: "skip a minor: 1.35 → 1.37", set: { from: 35, cm: 36, kubelet: 35, proxy: 35 }, step: 3, html: `<b>{verdict}</b>: {wrong}. Go 1.35 → 1.36 → 1.37, with the full procedure each time.` },
+      ],
+      whatIfReset: "Back to the middle of a 1.36 → 1.37 upgrade",
+      whatIfHint: "Pick a combination. A ✗ marks the component that is out of range for this API server.",
+      why: [
+        `<b>Why may kubelets be three minors old?</b> Draining and upgrading hundreds of nodes takes time. The wide window lets the control plane move on while node pools follow at their own pace.`,
+        `<b>Why never newer than the API server?</b> Clients only use what the server offers. A newer client may rely on an API or a field the older server does not have.`,
+        `<b>Why no skipping?</b> Each minor converts stored objects and removes APIs deprecated before. Those steps are only tested one version apart.`,
+      ],
+      again: [
+        { href: "../01-big-picture/01-06-kubectl-kubeconfig.html", label: "01-06: kubectl", note: "kubectl version, and installing a matching client." },
+        { href: "../05-api-and-security/05-05-api-groups-crds.html", label: "05-05: API versions", note: "what \"deprecated\" and \"removed\" mean for your YAML." },
+        { href: "#upgrades", label: "The kubeadm steps", note: "the order, as commands." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

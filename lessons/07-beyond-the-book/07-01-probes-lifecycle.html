@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-01 · Health probes and graceful shutdown</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Containers and Pods: blue. The fields you write: orange. Ready: green. The kubelet, its probes, hooks and signals: gray.
+       Service and EndpointSlice: amber. Client traffic: pink. Red only where a probe fails or a request is lost. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 01 · ~60 min</span>
+  <h1>Health probes and graceful shutdown</h1>
+  <p class="lede">A process that is running is not the same as an app that works. <b>Probes</b> are how the kubelet asks your container three questions: have you started, can you take traffic, are you still alive.
+    The answers decide whether the Pod gets requests and whether the container is restarted. The other end of a container's life needs the same care: a <b>graceful shutdown</b> lets it finish its requests before it is killed.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: containers, Pods</span>
+    <span class="chip c-spec">desired state: the probe and lifecycle fields you write</span>
+    <span class="chip c-actual">actual state: Ready</span>
+    <span class="chip c-plumbing">plumbing: the kubelet, its probes, hooks and signals</span>
+    <span class="chip c-svcnet">Service and EndpointSlice</span>
+    <span class="chip c-extnet">client traffic</span>
+    <span class="chip c-fail">failure: a failed probe, a lost request</span>
+  </div>
+  <p class="muted small">Beyond the book. The book mentions health probes and termination control as things Pods add (<a href="../02-workloads/02-01-pod-theory.html#augment">02-01</a>), the "healthy Pods" a Service sends to (<a href="../03-networking/03-01-service-theory.html#front-back">03-01</a>) and <code>terminationGracePeriodSeconds</code> (<a href="../04-state-and-config/04-05-statefulset-theory.html#order">04-05</a>); here in full.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="probe-flow">1. See it: three probes, then a shutdown</h2>
+  <div class="card">
+    <div id="probe-scene"></div>
+    <p class="muted small">One Service, two Pods of a Deployment on one worker node. The kubelet reports each probe result to the API server; the EndpointSlice controller in the control plane writes it into the EndpointSlice (the scene draws that as one wire).
+      Times are for the probe settings shown in each step.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Startup</h4><p>"Has the app finished starting?" Until it passes, the other two probes do not run. Fails too often: the container is killed and restarted.</p></div>
+    <div class="card"><h4>Readiness</h4><p>"Can you take traffic right now?" Fails: the Pod is taken out of every Service. The container is <b>not</b> restarted. Passes again: back in.</p></div>
+    <div class="card"><h4>Liveness</h4><p>"Are you beyond repair?" Fails: the kubelet kills the container and starts it again, following the Pod's <code>restartPolicy</code>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Without probes Kubernetes knows one thing: the process exists. A Java app that needs 40 seconds to warm up gets traffic in second 1. A deadlocked worker stays "Running" for days. A Pod being deleted drops the requests it was serving.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Only the app knows whether it works. Probes are a small contract: the app exposes a cheap check, the kubelet calls it on a timer and acts. Self-healing (<a href="../01-big-picture/01-03-declarative-model.html">01-03</a>) and zero-downtime rollouts (<a href="../02-workloads/02-08-rolling-updates.html">02-08</a>) both depend on it.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every production Deployment. <code>READY 0/1</code> in <code>kubectl get pods</code>. A rollout that never finishes. <code>RESTARTS</code> climbing with events "Liveness probe failed". A Service with no endpoints.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="three-probes">3. The three probes</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Probe</th><th>Question</th><th>After <code>failureThreshold</code> failures in a row</th><th>No probe written</th><th>Runs</th></tr>
+      <tr><td><code>startupProbe</code></td><td>Has the app started?</td><td>The kubelet kills the container; <code>restartPolicy</code> decides what follows</td><td>counts as passed</td><td>from container start until its first success, then never again</td></tr>
+      <tr><td><code>readinessProbe</code></td><td>May traffic come in?</td><td>Container <code>ready: false</code> → Pod condition <code>Ready: False</code> → endpoint <code>ready: false</code>. No restart; probing goes on</td><td>ready as soon as the container runs</td><td>for the container's whole life</td></tr>
+      <tr><td><code>livenessProbe</code></td><td>Must it be restarted?</td><td>The kubelet stops the container (with its grace period) and starts it again. <code>RESTARTS</code> + 1</td><td>alive as long as the process runs</td><td>for the container's whole life</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>A probe</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A check that the <b>kubelet</b> runs against one container, on a timer. Results: Success, Failure, or Unknown (the check itself broke: nothing happens, it is tried again).</dd>
+        <dt>Why built</dt><dd>"The process is running" misses slow starts, overload, lost dependencies and deadlocks.</dd>
+        <dt>Where</dt><dd>Per container, in <code>spec.containers[]</code> (and for native sidecars in <code>initContainers[]</code>). Run from the node, not from other Pods.</dd>
+        <dt>How</dt><dd>One of four mechanisms (section 4), five timing fields (section 5).</dd>
+        <dt>Not for</dt><dd>Monitoring or alerting (<a href="07-10-observability.html">07-10</a>). Checking other services: a probe speaks for <b>this</b> container only.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Rules worth knowing</h4>
+      <ul>
+        <li>Readiness and liveness "do not depend on each other": both run in parallel once startup has passed. Liveness does not wait for Ready.</li>
+        <li>A Pod is Ready when <b>all</b> its containers are ready (<a href="../02-workloads/02-01-pod-theory.html#ready-rule">02-01</a>).</li>
+        <li>If the process exits by itself when it is broken, you need no liveness probe: the kubelet restarts an exited container anyway (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">02-04</a>).</li>
+        <li>Restarts caused by liveness use the same back-off as crashes: <a href="../02-workloads/02-04-pod-lifecycle-exec.html#backoff">CrashLoopBackOff</a>.</li>
+        <li>A liveness probe restarts the <b>container</b>, in place. The Pod, its IP and its node stay.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="mechanisms">4. Four ways to ask</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Mechanism</th><th>What the kubelet does</th><th>Success</th><th>Good to know</th></tr>
+      <tr><td><code>httpGet</code></td><td>HTTP GET to the Pod IP, <code>port</code> + <code>path</code></td><td>status 200–399</td><td><code>path</code> defaults to <code>/</code>, <code>scheme</code> to <code>HTTP</code> (<code>HTTPS</code> skips certificate checks). <code>httpHeaders</code> adds headers; the User-Agent is <code>kube-probe/&lt;version&gt;</code>. Redirects to the same host are followed. <code>port</code> may be a container port's name.</td></tr>
+      <tr><td><code>tcpSocket</code></td><td>opens a TCP connection to <code>port</code></td><td>the port accepts</td><td>For databases, caches, anything without HTTP. An open port says little: a hung app can still accept connections.</td></tr>
+      <tr><td><code>exec</code></td><td>runs <code>command</code> inside the container</td><td>exit code 0</td><td>Needs the binary in the image (a distroless image has no <code>sh</code>). Starts a process each time: costly on busy nodes. No shell unless you call one.</td></tr>
+      <tr><td><code>grpc</code></td><td>calls the gRPC Health Checking Protocol on <code>port</code></td><td>status <code>SERVING</code></td><td>Stable since Kubernetes 1.27. Port by number only. <code>service</code> lets one endpoint answer differently for liveness and readiness.</td></tr>
+    </table>
+  </div>
+  <p class="code-label">one container, all three probes</p>
+  <pre class="code"><span class="k">containers</span>:
+- <span class="k">name</span>: app
+  <span class="k">image</span>: registry.example.com/shop/web:1.4
+  <span class="k">ports</span>:
+  - <span class="k">name</span>: http
+    <span class="k">containerPort</span>: 8080
+  <span class="k">startupProbe</span>:                 <span class="cm"># "has it started?"  up to 30 × 10 s = 300 s</span>
+    <span class="k">httpGet</span>: { path: /healthz, port: http }
+    <span class="k">periodSeconds</span>: 10
+    <span class="k">failureThreshold</span>: 30
+  <span class="k">readinessProbe</span>:               <span class="cm"># "may traffic come in?"</span>
+    <span class="k">httpGet</span>: { path: /ready, port: http }
+    <span class="k">periodSeconds</span>: 5
+    <span class="k">failureThreshold</span>: 3
+  <span class="k">livenessProbe</span>:                <span class="cm"># "must it be restarted?"</span>
+    <span class="k">httpGet</span>: { path: /healthz, port: http }
+    <span class="k">periodSeconds</span>: 10
+    <span class="k">timeoutSeconds</span>: 2
+    <span class="k">failureThreshold</span>: 3</pre>
+  <p class="code-label">the other three mechanisms</p>
+  <pre class="code"><span class="k">livenessProbe</span>:
+  <span class="k">tcpSocket</span>: { port: 5432 }
+---
+<span class="k">readinessProbe</span>:
+  <span class="k">exec</span>:
+    <span class="k">command</span>: ["pg_isready", "-U", "postgres"]   <span class="cm"># exit 0 = ready</span>
+---
+<span class="k">livenessProbe</span>:
+  <span class="k">grpc</span>: { port: 9090, service: liveness }</pre>
+  <div class="grid">
+    <div class="card"><h4>What <code>/healthz</code> should check</h4><p>Only this process: "my event loop answers". Cheap, no network calls. If it fails, a restart must be the cure.</p></div>
+    <div class="card"><h4>What <code>/ready</code> should check</h4><p>"I can serve a request now": caches loaded, connection pool open, not overloaded. It may look at a dependency the app cannot work without, because failing only pauses traffic.</p></div>
+    <div class="card"><h4>The classic mistake</h4><p>A <b>liveness</b> probe that checks the database. The database blips, every Pod fails liveness, every Pod restarts at once, and the restart storm outlasts the blip. Dependencies belong in readiness, if anywhere.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="timing">5. The timing fields</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>initialDelaySeconds</td><td>wait this long after the container starts before the first probe</td><td>0</td><td>With a startup probe, the delays of the other two count from the startup probe's success. A big delay on liveness is the old way to protect a slow start: it also delays detection after every restart.</td></tr>
+      <tr><td>periodSeconds</td><td>how often to probe</td><td>10 (min 1)</td><td>Short period = fast reaction and more load on the app.</td></tr>
+      <tr><td>timeoutSeconds</td><td>no answer within this time = one failure</td><td>1 (min 1)</td><td>1 second is tight for an endpoint that can pause (garbage collection, a cold disk). The most common cause of "random" restarts.</td></tr>
+      <tr><td>failureThreshold</td><td>failures <b>in a row</b> before the kubelet acts</td><td>3 (min 1)</td><td>One success resets the count.</td></tr>
+      <tr><td>successThreshold</td><td>successes in a row before a failed probe counts as passed again</td><td>1</td><td>Must be 1 for liveness and startup. Raise it on readiness to stop a flapping Pod from bouncing in and out.</td></tr>
+      <tr><td>terminationGracePeriodSeconds</td><td>on a liveness or startup probe: the grace period for a restart caused by that probe</td><td>the Pod's value</td><td>Stable since 1.28. Not allowed on a readiness probe. Lets a hung app be killed fast while a normal shutdown keeps its long grace period.</td></tr>
+    </table>
+  </div>
+  <div class="formula wrap rule" id="probe-rule">
+    <span class="eq">the kubelet acts at the latest after <span class="s-spec" data-sym="delay">initialDelaySeconds</span> + <span class="s-spec" data-sym="fails">failureThreshold</span> × <span class="s-spec" data-sym="period">periodSeconds</span> &nbsp;·&nbsp; an app that needs <span class="s-workload" data-sym="start">longer to start</span> than that is <span class="s-fail" data-sym="margin">killed before it is up</span></span>
+  </div>
+  <p class="muted small">"At the latest": the first probe runs somewhere in the first period after the delay, and a probe that times out adds <code>timeoutSeconds</code>. For a running app the same product, <code>failureThreshold × periodSeconds</code>, is the time to restart (liveness) or the time to unready (readiness): 30 seconds with the defaults.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="readiness-services">6. Readiness, Services and rollouts</h2>
+  <div class="grid">
+    <div class="card"><h4>The chain</h4><p>Probe fails → container <code>ready: false</code> → Pod condition <code>Ready: False</code> → the EndpointSlice controller sets the endpoint's <code>conditions.ready: false</code> → kube-proxy on every node removes the Pod IP from the Service's rules (<a href="../03-networking/03-01-service-theory.html#endpointslices">03-01</a>). The Pod stays in the slice; it is only marked.</p></div>
+    <div class="card"><h4>Rollouts wait for it</h4><p>A Deployment counts a new Pod as available only when it is Ready (for <code>minReadySeconds</code>). No readiness probe = Ready at once = old Pods are removed while the new ones are still booting (<a href="../02-workloads/02-08-rolling-updates.html#settings">02-08</a>). A readiness probe that never passes stops the rollout with the old version still serving.</p></div>
+    <div class="card"><h4>All Pods unready</h4><p>The Service then has no ready endpoints: clients get "connection refused" or time out. Readiness removes Pods one by one without asking how many are left. An over-strict check can take a whole app offline.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>EndpointSlice condition</th><th>Meaning</th><th>Running, probe passes</th><th>Running, probe fails</th><th>Being deleted</th></tr>
+      <tr><td><code>ready</code></td><td>send normal traffic here</td><td>true</td><td>false</td><td>always false</td></tr>
+      <tr><td><code>serving</code></td><td>the readiness probe passes, whatever else is going on</td><td>true</td><td>false</td><td>true while the app still answers</td></tr>
+      <tr><td><code>terminating</code></td><td>the Pod has a deletion timestamp</td><td>false</td><td>false</td><td>true</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Also in the Pod's spec, rarely needed: <code>readinessGates</code> adds extra conditions that an outside controller (a cloud load balancer) must set to True before the Pod counts as Ready.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hooks">7. Lifecycle hooks: postStart and preStop</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Hook</th><th>When</th><th>Blocks what</th><th>If it fails</th><th>Use it for</th></tr>
+      <tr><td><code>lifecycle.postStart</code></td><td>right after the container is created, <b>at the same time</b> as its ENTRYPOINT: no order between the two</td><td>the container is not "Running" (and no probe runs) until the hook returns</td><td>the container is killed. Event <code>FailedPostStartHook</code></td><td>rarely. An init container (<a href="../02-workloads/02-02-multi-container-pods.html#init-flow">02-02</a>) is usually clearer.</td></tr>
+      <tr><td><code>lifecycle.preStop</code></td><td>before the kubelet stops the container: Pod deletion, a failed liveness or startup probe, preemption, eviction. Not when the process exits by itself</td><td>SIGTERM is sent only after the hook returns</td><td>the container is killed anyway. Event <code>FailedPreStopHook</code></td><td>waiting for traffic to stop, telling the app to drain, deregistering.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="k">lifecycle</span>:
+  <span class="k">preStop</span>:
+    <span class="k">sleep</span>: { seconds: 5 }                       <span class="cm"># built-in: the kubelet just waits</span>
+---
+<span class="k">lifecycle</span>:
+  <span class="k">preStop</span>:
+    <span class="k">exec</span>:
+      <span class="k">command</span>: ["sh", "-c", "sleep 5"]         <span class="cm"># the older spelling: needs sh and sleep in the image</span>
+---
+<span class="k">lifecycle</span>:
+  <span class="k">preStop</span>:
+    <span class="k">httpGet</span>: { path: /drain, port: 8080 }       <span class="cm"># ask the app itself</span></pre>
+  <p class="muted small">Handlers: <code>exec</code> (runs in the container), <code>httpGet</code> and <code>sleep</code> (done by the kubelet). Hooks are delivered "at least once": write them so that running twice does no harm. Their output is not in <code>kubectl logs</code>; a failure shows up only as an event.</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="shutdown">8. Graceful shutdown</h2>
+  <p>A Pod is deleted far more often than it crashes: every rollout, every scale-down, every node drain. What happens, in order:</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>#</th><th>What happens</th><th>Who</th></tr>
+      <tr><td>1</td><td><code>kubectl delete pod</code> (or a controller) sets <code>metadata.deletionTimestamp</code>. <code>kubectl get pods</code> shows <code>Terminating</code>. The grace clock starts: <code>terminationGracePeriodSeconds</code>, default <b>30</b>.</td><td>API server</td></tr>
+      <tr><td>2a</td><td>The endpoint is marked <code>terminating: true</code>, <code>ready: false</code>. Every node's kube-proxy, and every Ingress or Gateway controller, has to notice and stop sending. That takes a moment.</td><td>EndpointSlice controller, proxies</td></tr>
+      <tr><td>2b</td><td><b>At the same time</b>: the <code>preStop</code> hook runs, if there is one.</td><td>kubelet</td></tr>
+      <tr><td>3</td><td>The hook is done: <b>SIGTERM</b> to process 1 of every container (or the image's <code>STOPSIGNAL</code>).</td><td>kubelet → container runtime</td></tr>
+      <tr><td>4</td><td>The app stops accepting, finishes what is in flight, closes connections, exits.</td><td>your code</td></tr>
+      <tr><td>5</td><td>Grace period over and something still runs: <b>SIGKILL</b>. No handler can catch it. Exit code 137.</td><td>kubelet → container runtime</td></tr>
+      <tr><td>6</td><td>The Pod object is removed from the API.</td><td>kubelet, API server</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The race</h4><p>2a and 2b are not ordered. An app that exits the instant it gets SIGTERM can be gone before the last proxy has stopped sending to it. Those requests fail. The usual cure is a few seconds of <code>preStop</code> sleep: the app keeps serving while the endpoint removal spreads.</p></div>
+    <div class="card"><h4>One budget</h4><p>The grace period covers the hook <b>and</b> the app's own shutdown. The documentation's example: grace 60, hook 55 s, app needs 10 s: killed, because 55 + 10 &gt; 60. A hook still running at the deadline gets one extra 2 seconds.</p></div>
+    <div class="card"><h4>PID 1 must get the signal</h4><p>SIGTERM goes to process 1. With a shell-form <code>CMD ./start.sh</code> process 1 is <code>sh</code>, which does not pass signals on: the app never hears SIGTERM and is killed after 30 s every time (<a href="../00-containers/00-04-run-and-build.html">00-04</a>: exec form, or <code>exec</code> in the script).</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field / flag</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>spec.terminationGracePeriodSeconds</td><td>seconds between "stop" and SIGKILL, for the whole Pod</td><td>30</td><td>Set it to the longest request or job step plus the preStop time. The book's StatefulSet lesson asks for at least 10 so data can be flushed (<a href="../04-state-and-config/04-05-statefulset-theory.html#order">04-05</a>).</td></tr>
+      <tr><td>kubectl delete pod --grace-period=N</td><td>overrides the grace period for this deletion</td><td>the Pod's value</td><td></td></tr>
+      <tr><td>--grace-period=0 --force</td><td>removes the Pod object <b>at once</b>, without waiting for the node to confirm</td><td></td><td>The containers may keep running for a while. Dangerous for StatefulSets: two Pods with the same identity.</td></tr>
+      <tr><td>STOPSIGNAL (image) · lifecycle.stopSignal</td><td>another signal than SIGTERM</td><td>SIGTERM</td><td>The official nginx image sets <code>STOPSIGNAL SIGQUIT</code>, nginx's graceful stop. The Pod field is newer (feature <code>ContainerStopSignals</code>; needs <code>spec.os.name</code>).</td></tr>
+    </table>
+  </div>
+  <p><b>Sidecars.</b> A native sidecar (an init container with <code>restartPolicy: Always</code>, <a href="../02-workloads/02-02-multi-container-pods.html#native">02-02</a>) starts before the app containers and gets its SIGTERM only after the last app container has stopped, in reverse order of the list.
+    So a proxy or log shipper outlives the app it serves. Sidecars can have their own startup, readiness and liveness probes; a sidecar's readiness counts for the Pod's.</p>
+  <p class="muted small">Node-pressure evictions do not wait: a hard eviction uses a grace period of 0 (lesson <a href="07-02-resources-qos.html">07-02</a>).</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="questions">9. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I pick the numbers?</h4><p>Measure the slowest start you have seen and give the startup probe twice that. Keep liveness slow and forgiving (period 10, threshold 3, timeout 2 or more). Make readiness quicker (period 5): being out of rotation for a moment is cheap.</p></div>
+    <div class="card"><h4>Why not always add a liveness probe?</h4><p>A wrong liveness probe causes outages that would not exist without it. A restart helps only when the app cannot recover alone. Start with readiness; add liveness for hangs you have actually seen.</p></div>
+    <div class="card"><h4>Where do I see probe results?</h4><p><code>kubectl describe pod</code>: the three probe lines under the container, and events of type <code>Unhealthy</code> and <code>Killing</code>. Successes are not logged. <code>kubectl get pod -o wide</code> shows READY and RESTARTS.</p></div>
+    <div class="card"><h4>Who sends the probe, and from where?</h4><p>The kubelet of the Pod's node, to the Pod IP. A NetworkPolicy (<a href="07-07-networkpolicy.html">07-07</a>) does not block it. A service mesh that demands mTLS can: meshes rewrite probes for that reason.</p></div>
+    <div class="card"><h4>Does readiness matter for a Pod without a Service?</h4><p>For rollouts, yes (availability). For a queue worker with no inbound traffic it mostly decides how fast a rollout proceeds.</p></div>
+    <div class="card"><h4>What about Jobs?</h4><p>Probes work in Job Pods too, but a batch container that ends is not "unhealthy". Liveness on a Job is rare; see lesson <a href="07-04-jobs-cronjobs.html">07-04</a> for <code>activeDeadlineSeconds</code>.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What probes are NOT</strong>
+    Not monitoring: nobody is paged, and successes leave no trace. Not a check of the whole system: one container answers for itself. Not a load balancer's health check, although cloud load balancers have their own. Not a way to restart a Pod on another node: liveness restarts the container where it is.
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="hands-on">10. Hands-on: probes on a real Deployment</h2>
+  <p class="code-label">probes.yml: nginx, made slow to start on purpose</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 2
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>: { app: web }
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>: { app: web }
+    <span class="k">spec</span>:
+      <span class="k">terminationGracePeriodSeconds</span>: 30
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: app
+        <span class="k">image</span>: nginx
+        <span class="k">command</span>: ["sh", "-c", "sleep 20; exec nginx -g 'daemon off;'"]   <span class="cm"># a 20 s "warm-up"; exec = nginx becomes PID 1</span>
+        <span class="k">ports</span>:
+        - { name: http, containerPort: 80 }
+        <span class="k">startupProbe</span>:
+          <span class="k">httpGet</span>: { path: /, port: http }
+          <span class="k">periodSeconds</span>: 5
+          <span class="k">failureThreshold</span>: 12            <span class="cm"># 12 × 5 = 60 s to start</span>
+        <span class="k">readinessProbe</span>:
+          <span class="k">httpGet</span>: { path: /, port: http }
+          <span class="k">periodSeconds</span>: 5
+        <span class="k">livenessProbe</span>:
+          <span class="k">httpGet</span>: { path: /, port: http }
+          <span class="k">periodSeconds</span>: 10
+        <span class="k">lifecycle</span>:
+          <span class="k">preStop</span>:
+            <span class="k">sleep</span>: { seconds: 5 }
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web
+<span class="k">spec</span>:
+  <span class="k">selector</span>: { app: web }
+  <span class="k">ports</span>:
+  - { port: 80, targetPort: http }</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f probes.yml
+<span class="pr">$ </span>kubectl get pods -l app=web -w
+<span class="out">NAME                   READY   STATUS    RESTARTS   AGE
+web-6d9c7b8f5d-2xkqp   0/1     Running   0          4s
+web-6d9c7b8f5d-2xkqp   1/1     Running   0          26s</span>
+<span class="pr">$ </span>kubectl describe pod -l app=web | grep -E 'Liveness|Readiness|Startup'
+<span class="out">    Liveness:       http-get http://:http/ delay=0s timeout=1s period=10s #success=1 #failure=3
+    Readiness:      http-get http://:http/ delay=0s timeout=1s period=5s #success=1 #failure=3
+    Startup:        http-get http://:http/ delay=0s timeout=1s period=5s #success=1 #failure=12</span>
+<span class="pr">$ </span>kubectl get endpointslices -l kubernetes.io/service-name=web \
+    -o jsonpath='{range .items[*].endpoints[*]}{.addresses[0]}{"  ready="}{.conditions.ready}{"  serving="}{.conditions.serving}{"  terminating="}{.conditions.terminating}{"\n"}{end}'
+<span class="out">10.244.1.7  ready=true  serving=true  terminating=false
+10.244.2.9  ready=true  serving=true  terminating=false</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>get pods -w</td><td>watches: a new line each time a Pod changes</td><td><code>0/1 Running</code> = the process is up, a probe has not passed yet. This is the state readiness exists for.</td></tr>
+      <tr><td>describe pod | grep</td><td>the probes as the kubelet understood them, defaults filled in</td><td><code>delay</code> = initialDelaySeconds, <code>#failure</code> = failureThreshold.</td></tr>
+      <tr><td>-l kubernetes.io/service-name=web</td><td>the EndpointSlices of the Service <code>web</code></td><td>The label is set by the EndpointSlice controller.</td></tr>
+      <tr><td>-o jsonpath='{range …}'</td><td>one line per endpoint with its three conditions</td><td>Or <code>-o yaml</code> and read <code>endpoints[].conditions</code>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. The image is nginx (already on the nodes after Module 02); the <code>sleep 20</code> stands in for a real app's warm-up.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Liveness kills a slow starter</strong>
+    Delete the <code>startupProbe</code> block and change <code>sleep 20</code> to <code>sleep 60</code>. Apply.
+    <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=web
+<span class="out">NAME                   READY   STATUS             RESTARTS      AGE
+web-5b6f6c9d77-hx2lw   0/1     CrashLoopBackOff   4 (31s ago)   4m</span>
+<span class="pr">$ </span>kubectl describe pod web-5b6f6c9d77-hx2lw | tail -5
+<span class="out">  Warning  Unhealthy  2m (x12 over 4m)  kubelet  Liveness probe failed: Get "http://10.244.1.8:80/": dial tcp 10.244.1.8:80: connect: connection refused
+  Normal   Killing    2m (x4 over 4m)   kubelet  Container app failed liveness probe, will be restarted</span></pre>
+    Liveness acts after 3 × 10 s = 30 s; the app needs 60. It is killed half-way, every time, and the back-off makes each try later. The old Pods keep serving: the rollout is stuck, not down.
+    <b>Fix:</b> put the startup probe back with room to spare (<code>failureThreshold: 30</code>, <code>periodSeconds: 5</code> = 150 s). Do not "fix" it with a huge <code>initialDelaySeconds</code> on liveness.
+  </div>
+  <div class="tryit">
+    <strong>B. A readiness path that does not exist</strong>
+    Set the readiness probe's <code>path: /ready</code> (nginx answers 404). Apply.
+    <pre class="code"><span class="pr">$ </span>kubectl rollout status deployment/web
+<span class="out">Waiting for deployment "web" rollout to finish: 1 out of 2 new replicas have been updated...</span>
+<span class="pr">$ </span>kubectl describe pod -l app=web | grep Unhealthy
+<span class="out">  Warning  Unhealthy  5s (x6 over 30s)  kubelet  Readiness probe failed: HTTP probe failed with statuscode: 404</span></pre>
+    The new Pod runs, never becomes Ready, gets no traffic and is never restarted. The rollout waits. After 10 minutes (<code>progressDeadlineSeconds</code>) the Deployment reports <code>ProgressDeadlineExceeded</code>.
+    <b>Fix:</b> <code>path: /</code>, apply. Or <code>kubectl rollout undo deployment/web</code>.
+  </div>
+  <div class="tryit">
+    <strong>C. The shutdown race</strong>
+    In a second terminal, from a Pod inside the cluster, request the Service in a loop: <code>kubectl run load --image=busybox --restart=Never -it --rm -- sh -c 'while true; do wget -q -T 1 -O /dev/null http://web || echo FAIL; done'</code>.
+    Remove the <code>lifecycle</code> block, apply, and then restart the Pods: <code>kubectl rollout restart deployment/web</code>. You may see a few <code>FAIL</code> lines at each Pod's end.
+    <b>Fix:</b> put the <code>preStop</code> sleep back and restart again: none. <span class="muted small">On a small, idle kind cluster the endpoint removal is fast and the race is often invisible; under load and with an external load balancer it is not.</span>
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete -f probes.yml</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who probes whom, what each probe decides, and the order of a shutdown. Each number is a step of <a href="#probe-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>The <b>kubelet</b> probes each container: <code>startupProbe</code> (started?), <code>readinessProbe</code> (traffic?), <code>livenessProbe</code> (restart?). No probe = always passes.</li>
+      <li>Mechanisms: <code>httpGet</code> (200–399), <code>tcpSocket</code>, <code>exec</code> (exit 0), <code>grpc</code> (SERVING).</li>
+      <li>Defaults: delay 0, period 10, timeout 1, failureThreshold 3. The kubelet acts after about <code>failureThreshold × periodSeconds</code>: 30 s.</li>
+      <li>Readiness failing = <code>ready: false</code> in the EndpointSlice = no Service traffic, no restart. Liveness failing = container restart. Startup probe = time to start, holds the other two back.</li>
+      <li>Liveness checks only the process itself. Dependencies never go into liveness.</li>
+      <li>Shutdown: deletion timestamp → endpoint <code>terminating</code> and <code>preStop</code> in parallel → SIGTERM to PID 1 → <code>terminationGracePeriodSeconds</code> (30) → SIGKILL. A short preStop sleep closes the race.</li>
+      <li>Native sidecars start first and stop last.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-01_probes_lifecycle/</code></strong>
+    You fill in the three probes and the <code>preStop</code> hook of <code>probes.yml</code>, watch a Pod go from <code>0/1</code> to <code>1/1</code>, and read the EndpointSlice conditions.
+    Break-its: liveness kills a slow starter (CrashLoopBackOff), a readiness path that returns 404 (a stuck rollout), and the shutdown race. <code>check.py</code> reads the Deployment, its Pods and the EndpointSlices.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book mentions probes and shutdown in four places and teaches none of them: Pods add "health probes" and "termination control" (ch 4, page 37), a Deployment's rollout can test "the health of new replicas" (ch 6, page 78), a Service "only sends traffic to healthy Pods" (ch 7, page 95), and a StatefulSet Pod should get a <code>terminationGracePeriodSeconds</code> of at least 10 (ch 13, page 200).
+    Everything in this lesson is added on top of the book: the three probes, the four mechanisms, the timing math, EndpointSlice conditions, lifecycle hooks, the shutdown order and its race.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 37, 78, 95, 200 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">kubernetes.io: Liveness, Readiness, and Startup Probes</a> (field defaults; "must be 1 for liveness and startup"; no probe = Success; httpGet 200–399 and redirects; gRPC stable in 1.27; probe-level <code>terminationGracePeriodSeconds</code> stable in 1.28) ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/">kubernetes.io: Configure Liveness, Readiness and Startup Probes</a> ("30 * 10 = 300s"; "The readiness and liveness probes do not depend on each other to succeed") ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/">kubernetes.io: Pod Termination</a> (30 seconds; preStop before TERM; "one-off grace period extension of 2 seconds"; terminating endpoints "always have their ready status as false", the <code>serving</code> condition; sidecars "in the reverse order"; forced deletion; stop signals) ·
+      <a href="https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/">kubernetes.io: Container Lifecycle Hooks</a> (postStart "concurrently" with ENTRYPOINT; preStop "must complete before the TERM signal"; the 55 + 10 example; "at least once"; <code>FailedPostStartHook</code>, <code>FailedPreStopHook</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/">kubernetes.io: Sidecar Containers</a> ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/">kubernetes.io: EndpointSlices</a> (conditions).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../06-wasm/06-03-wasm-hands-on.html"><small>◀ Back</small>06-03 · Hands-on: build a Spin app and run it on Kubernetes</a>
+    <a class="next" href="07-02-resources-qos.html"><small>Next ▶</small>07-02 · Requests, limits and QoS classes</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: two Pods behind a Service, the kubelet probing them, then one Pod is deleted (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (ready, ends, restarts, err) => ({ ready, ends, restarts, err });
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const DETAIL = [
+      `${S("sys", "$ kubectl get pods -l app=web")}
+web-1   1/1   Running   0   9m
+web-2   ${S("bad", "0/1")}   Running   0   4s
+${S("sys", "EndpointSlice web-x7k2p:")}
+  10.244.1.7   ready: ${S("ok", "true")}
+  10.244.1.8   ready: ${S("bad", "false")}     ${S("sys", "# web-2: listed, but no traffic")}`,
+      `${S("sys", "kubelet → web-2, every periodSeconds: 5")}
+GET /ready HTTP/1.1          ${S("sys", "User-Agent: kube-probe/1.37")}
+${S("ok", "HTTP/1.1 200 OK")}
+${S("sys", "container ready: true → Pod condition Ready: True → endpoint")}
+  10.244.1.8   ready: ${S("ok", "true")}   serving: true   terminating: false`,
+      `GET /ready  → ${S("bad", "503")}    GET /ready  → ${S("bad", "503")}    GET /ready  → ${S("bad", "503")}
+${S("sys", "failureThreshold: 3 × periodSeconds: 5 = out after about 15 s")}
+${S("bad", "Warning  Unhealthy  kubelet  Readiness probe failed: HTTP probe failed with statuscode: 503")}
+web-1   ${S("bad", "0/1")}   Running   ${S("ok", "0")}        ${S("sys", "# RESTARTS stays 0")}
+  10.244.1.7   ready: ${S("bad", "false")}`,
+      `GET /ready  → ${S("ok", "200")}        ${S("sys", "# successThreshold: 1")}
+web-1   ${S("ok", "1/1")}   Running   0
+  10.244.1.7   ready: ${S("ok", "true")}
+${S("sys", "nobody did anything: the next passing probe put it back")}`,
+      `${S("sys", "the process exists; its threads wait on each other")}
+web-2   1/1   Running   0   3h      ${S("sys", "# without a liveness probe: forever")}
+GET /healthz  → ${S("bad", "(no answer within timeoutSeconds: 1)")}
+GET /ready    → ${S("bad", "(no answer)")}
+${S("sys", "readiness takes it out of the Service; only liveness can cure it")}`,
+      `${S("bad", "Warning  Unhealthy  kubelet  Liveness probe failed: context deadline exceeded")}
+Normal   Killing    kubelet  Container app failed liveness probe, will be restarted
+Normal   Started    kubelet  Started container app
+web-2   1/1   Running   ${S("ok", "1 (20s ago)")}
+${S("sys", "same Pod, same IP, same node: only the container is new")}`,
+      `livenessProbe: { initialDelaySeconds: 10, periodSeconds: 10, failureThreshold: 3 }
+${S("sys", "the new version needs 60 s to start")}
+ 10 s  ${S("bad", "connection refused")}     20 s  ${S("bad", "connection refused")}     30 s  ${S("bad", "connection refused")}
+${S("bad", "Killing: Container app failed liveness probe, will be restarted")}
+web-2   0/1   ${S("bad", "CrashLoopBackOff")}   5 (40s ago)`,
+      `startupProbe:  { httpGet: {path: /healthz, port: http}, periodSeconds: 10, ${S("ok", "failureThreshold: 30")} }
+${S("sys", "30 × 10 s = up to 300 s to start. Liveness and readiness wait.")}
+ 10 s refused … 50 s refused   ${S("ok", "60 s  200 OK")}   ${S("sys", "→ startup done, never asked again")}
+livenessProbe: { periodSeconds: 10, failureThreshold: 3 }   ${S("sys", "# stays quick: 30 s to catch a hang")}`,
+      `${S("sys", "$ kubectl delete pod web-1          # or a rollout, a scale-down, a drain")}
+metadata.deletionTimestamp: 2026-12-02T10:15:00Z      ${S("sys", "# STATUS Terminating")}
+${S("sys", "at the same time:")}
+  endpoint 10.244.1.7   ready: ${S("bad", "false")}   serving: true   ${S("spec", "terminating: true")}
+  kubelet: preStop hook (if any), then SIGTERM, grace period 30 s`,
+      `${S("sys", "t = 0.0 s")}  SIGTERM → app exits immediately
+${S("sys", "t = 0.0–1 s")}  some kube-proxy rules and the load balancer still list 10.244.1.7
+${S("bad", "curl: (7) Failed to connect to web port 80: Connection refused")}
+${S("bad", "502 Bad Gateway")}            ${S("sys", "# from an Ingress or Gateway in front")}
+${S("sys", "a handful of failed requests at every rollout")}`,
+      `lifecycle: { preStop: { sleep: { seconds: 5 } } }
+${S("sys", "t = 0–5 s")}   preStop: the app still serves; proxies drop the endpoint
+${S("sys", "t = 5 s")}     SIGTERM → stop accepting, finish in-flight requests
+${S("sys", "t = 7 s")}     exit 0                     ${S("ok", "0 failed requests")}
+${S("sys", "t = 30 s")}    SIGKILL, only if something still runs (exit 137)`,
+    ];
+    const both = [{ wire: "c-svc", packet: "req", count: 2, period: 2.2 }, { wire: "svc-a1", packet: "req", count: 1, period: 2.2 }, { wire: "svc-a2", packet: "req", count: 1, period: 2.2, phase: 0.5 }];
+    const only2 = [{ wire: "c-svc", packet: "req", count: 2, period: 2.2 }, { wire: "svc-a2", packet: "req", count: 2, period: 2.2 }];
+    const only1 = [{ wire: "c-svc", packet: "req", count: 2, period: 2.2 }, { wire: "svc-a1", packet: "req", count: 2, period: 2.2 }];
+    K8sLab.scene($("probe-scene"), {
+      id: "probe", label: "Clients outside the cluster call the Service web; in the cluster the Service, its EndpointSlice and a worker node with the kubelet and two Pods, each with one app container that the kubelet probes",
+      size: { w: 624, h: 530 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["svc", "eps", "w1"] },
+        { id: "w1", label: "Worker node", members: ["pod1", "pod2", "kubelet"] },
+        { id: "pod1", label: "Pod web-1", kind: "workload", members: ["app1"] },
+        { id: "pod2", label: "Pod web-2", kind: "workload", members: ["app2"] },
+      ],
+      nodes: [
+        { id: "client", x: 70, y: 44, kind: "extnet", icon: "client", label: "Clients", sub: "call the Service", labelAt: "right" },
+        { id: "svc", x: 70, y: 250, kind: "svcnet", icon: "service", label: "Service web", sub: "ClusterIP" },
+        { id: "eps", x: 550, y: 250, kind: "svcnet", icon: "table", label: "EndpointSlice", sub: "who gets traffic" },
+        { id: "app1", x: 230, y: 250, kind: "workload", icon: "container", label: "app", sub: "10.244.1.7" },
+        { id: "app2", x: 230, y: 450, kind: "workload", icon: "container", label: "app", sub: "10.244.1.8" },
+        { id: "kubelet", x: 390, y: 250, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "runs the probes", labelAt: "above" },
+      ],
+      wires: [
+        { id: "c-svc", from: "client", to: "svc" },
+        { id: "svc-a1", from: "svc", to: "app1", labelOffset: [0, -12] },
+        { id: "svc-a2", from: "svc", to: "app2", labelAt: 0.55, labelOffset: [-30, 8] },
+        { id: "k-a1", from: "kubelet", to: "app1", labelOffset: [0, 14] },
+        { id: "k-a2", from: "kubelet", to: "app2", labelAt: 0.55, labelOffset: [40, 0] },
+        { id: "k-eps", from: "kubelet", to: "eps", labelOffset: [0, 14] },
+      ],
+      packets: {
+        req: { kind: "extnet", label: "client request" },
+        probe: { kind: "plumbing", label: "probe, hook or signal from the kubelet" },
+        ok: { kind: "actual", label: "passed · ready" },
+        no: { kind: "fail", label: "failed probe, lost request" },
+      },
+      metrics: [
+        { id: "ready", label: "Ready Pods", kind: "actual" },
+        { id: "ends", label: "Ready endpts" },
+        { id: "restarts", label: "Restarts" },
+        { id: "err", label: "Failed req." },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      steps: [
+        { name: "Start", title: "A new Pod: running, not ready",
+          body: ["The Deployment scaled to 2. The container in <code>web-2</code> has started; its readiness probe has not passed yet.", "The Pod is already in the EndpointSlice, with <code>ready: false</code>. The Service sends everything to <code>web-1</code>.", "Without a readiness probe it would be \"ready\" this very second."],
+          changes: [["+", "Pod <code>web-2</code>: <code>0/1 Running</code>"]],
+          metrics: nums("1 / 2", 1, 0, 0), detail: DETAIL[0],
+          state: { focus: ["svc", "app1", "app2", "kubelet", "eps", "client"], nodes: { app1: okB("ready"), app2: { badge: "starting" }, eps: { badge: "1 of 2 ready" } },
+            wires: { "k-a2": { label: "GET /ready", narrow: { label: "" } } },
+            flows: [...only1, { wire: "k-a2", packet: "probe", count: 1, period: 2.5 }] } },
+        { name: "Ready", title: "The readiness probe passes",
+          body: ["<code>GET /ready</code> returns 200. The kubelet marks the container ready and reports the Pod as <code>Ready</code>.", "The endpoint flips to <code>ready: true</code>; kube-proxy on every node adds the Pod IP to the Service's rules.", "Traffic is now shared by both Pods."],
+          changes: [["~", "<code>web-2</code> <code>0/1</code> → <code>1/1</code>"], ["~", "ready endpoints 1 → 2"]],
+          metrics: nums("2 / 2", 2, 0, 0), detail: DETAIL[1],
+          state: { nodes: { app1: okB("ready"), app2: okB("ready"), eps: okB("2 of 2 ready") },
+            wires: { "k-a2": { label: "200", narrow: { label: "" } }, "k-eps": { label: "Ready", narrow: { label: "" } } },
+            flows: [...both, { wire: "-k-a2", packet: "ok", count: 1, period: 2.5 }, { wire: "k-eps", packet: "ok", count: 1, period: 2.5, phase: 0.5 }] } },
+        { name: "Not ready", tag: "problem", title: "Readiness fails: out of the Service",
+          body: ["<code>web-1</code> lost its database connection. <code>/ready</code> answers 503, three times in a row.", "The endpoint goes to <code>ready: false</code> and the Service stops sending to it. Clients do not notice: <code>web-2</code> takes everything.", "The container is <b>not</b> restarted. A restart would not bring the database back."],
+          changes: [["!", "<code>web-1</code> <code>0/1 Running</code>, RESTARTS 0"], ["~", "ready endpoints 2 → 1"]],
+          metrics: nums(bad("1 / 2"), 1, 0, 0), detail: DETAIL[2],
+          state: { groups: { pod1: { tone: "fail", label: "Pod web-1 · not ready" } }, nodes: { app1: { tone: "fail", badge: "503", badgeTone: "fail" }, app2: okB("ready"), eps: { badge: "1 of 2 ready" } },
+            wires: { "svc-a1": { tone: "fail", cut: true }, "k-a1": { tone: "fail", label: "GET /ready", narrow: { label: "" } }, "k-eps": { label: "not Ready", narrow: { label: "" } } },
+            flows: [...only2, { wire: "k-a1", packet: "probe", count: 1, period: 2.5 }, { wire: "-k-a1", packet: "no", count: 1, period: 2.5, phase: 0.5 }] } },
+        { name: "Back in", tag: "fix", title: "It recovers: one success is enough",
+          body: ["The database is back. The next <code>/ready</code> returns 200.", "With <code>successThreshold: 1</code> the Pod is Ready again at once, and the Service sends to both.", "This is the whole point of readiness: step aside, come back, no human needed."],
+          changes: [["~", "<code>web-1</code> <code>0/1</code> → <code>1/1</code>"]],
+          metrics: nums("2 / 2", 2, 0, 0), detail: DETAIL[3],
+          state: { nodes: { app1: okB("ready"), app2: okB("ready"), eps: okB("2 of 2 ready") },
+            wires: { "k-a1": { label: "200", narrow: { label: "" } } },
+            flows: [...both, { wire: "-k-a1", packet: "ok", count: 1, period: 2.5 }] } },
+        { name: "Deadlock", tag: "problem", title: "The app hangs",
+          body: ["A bug: two threads in <code>web-2</code> wait for each other. The process is alive and answers nothing.", "Kubernetes sees a running process. Without a liveness probe this Pod stays <code>Running</code> until someone notices.", "Readiness has already taken it out of the Service, but it will never come back by itself."],
+          changes: [["!", "<code>web-2</code>: no answer to any probe"]],
+          metrics: nums(bad("1 / 2"), 1, 0, 0), detail: DETAIL[4],
+          state: { groups: { pod2: { tone: "fail", label: "Pod web-2 · hung" } }, nodes: { app1: okB("ready"), app2: { tone: "fail", badge: "no answer", badgeTone: "fail" }, eps: { badge: "1 of 2 ready" } },
+            wires: { "svc-a2": { tone: "fail", cut: true }, "k-a2": { tone: "fail", label: "timeout", narrow: { label: "" } } },
+            flows: [...only1, { wire: "k-a2", packet: "probe", count: 1, period: 2.5 }] } },
+        { name: "Restart", tag: "fix", title: "Liveness fails 3 times: restart the container",
+          body: ["<code>/healthz</code> times out three times: 3 × 10 s.", "The kubelet stops the container (preStop, SIGTERM, grace period) and starts a new one from the same image, in the same Pod.", "<code>RESTARTS</code> goes to 1. Then readiness passes and traffic returns."],
+          changes: [["~", "restarts 0 → 1"], ["~", "<code>web-2</code> ready again"]],
+          metrics: nums("2 / 2", 2, 1, 0), detail: DETAIL[5],
+          state: { nodes: { app1: okB("ready"), app2: okB("restarted, ready"), eps: okB("2 of 2 ready") },
+            wires: { "k-a2": { label: "kill + start", narrow: { label: "" } } },
+            flows: [...both, { wire: "k-a2", packet: "probe", once: true, period: 1.4 }] } },
+        { name: "Slow start", tag: "problem", title: "Break it: liveness kills a slow starter",
+          body: ["A new version loads a big cache: 60 seconds until it listens.", "Its liveness probe starts after 10 s and gives up after 3 failures: the container is killed after about 30 to 40 seconds. Every time.", "It can never start. <code>CrashLoopBackOff</code>, restarts climbing. Nothing is wrong with the app."],
+          changes: [["!", "<code>web-2</code>: killed before it is up, again and again"]],
+          metrics: nums(bad("1 / 2"), 1, bad(5), 0), detail: DETAIL[6],
+          state: { groups: { pod2: { tone: "fail", label: "Pod web-2 · CrashLoopBackOff" } }, nodes: { app1: okB("ready"), app2: { tone: "fail", badge: "killed at ~40 s", badgeTone: "fail" }, eps: { badge: "1 of 2 ready" } },
+            wires: { "svc-a2": { tone: "fail", cut: true }, "k-a2": { tone: "fail", label: "liveness", narrow: { label: "" } } },
+            flows: [...only1, { wire: "k-a2", packet: "no", count: 2, period: 2 }] } },
+        { name: "Startup", tag: "fix", title: "Fix: a startup probe",
+          body: ["<code>startupProbe</code> with <code>failureThreshold: 30</code> and <code>periodSeconds: 10</code>: up to 300 seconds to start.", "While it runs, liveness and readiness are switched off. At its first success it hands over and never runs again.", "Liveness keeps its quick settings, so a later hang is still caught in 30 s."],
+          changes: [["+", "<code>startupProbe</code>: 30 × 10 s"], ["~", "<code>web-2</code> up after 60 s, ready"]],
+          metrics: nums("2 / 2", 2, 0, 0), detail: DETAIL[7],
+          state: { nodes: { app1: okB("ready"), app2: okB("started at 60 s"), eps: okB("2 of 2 ready") },
+            wires: { "k-a2": { label: "startup", narrow: { label: "" } } },
+            flows: [...both, { wire: "k-a2", packet: "probe", count: 1, period: 2.5 }, { wire: "-k-a2", packet: "ok", count: 1, period: 2.5, phase: 0.5 }] } },
+        { name: "Delete", title: "A Pod is deleted: two things start at once",
+          body: ["A rollout replaces <code>web-1</code>. The API server sets its deletion timestamp: <code>Terminating</code>.", "The endpoint is marked <code>terminating</code> and <code>ready: false</code>; every proxy has to pick that up.", "In parallel the kubelet begins the stop: preStop hook, then SIGTERM. Nothing makes one wait for the other."],
+          changes: [["~", "<code>web-1</code>: <code>Terminating</code>, grace period 30 s"]],
+          metrics: nums("1 / 2", 1, 0, 0), detail: DETAIL[8],
+          state: { nodes: { app1: { badge: "Terminating" }, app2: okB("ready"), eps: { badge: "web-1 terminating" } },
+            wires: { "k-a1": { label: "SIGTERM", narrow: { label: "" } }, "k-eps": { label: "terminating", narrow: { label: "" } } },
+            flows: [...only2, { wire: "k-a1", packet: "probe", once: true, period: 1.4 }, { wire: "k-eps", packet: "probe", once: true, period: 1.4 }], cycle: 5 } },
+        { name: "Race", tag: "problem", title: "Break it: gone before the traffic stopped",
+          body: ["The app exits the moment it gets SIGTERM.", "For a fraction of a second some nodes' rules, or a load balancer in front, still send to its IP. Nobody listens there any more.", "A few requests fail at every rollout. Small, regular, and hard to find."],
+          changes: [["!", "requests to a Pod that has already exited"]],
+          metrics: nums("1 / 2", 1, 0, bad(4)), detail: DETAIL[9],
+          state: { groups: { pod1: { tone: "fail", label: "Pod web-1 · exited" } }, nodes: { app1: { tone: "fail", badge: "exited", badgeTone: "fail" }, app2: okB("ready"), eps: { badge: "web-1 terminating" } },
+            wires: { "svc-a1": { tone: "fail", label: "refused", narrow: { label: "" } } },
+            flows: [{ wire: "c-svc", packet: "req", count: 2, period: 2.2 }, { wire: "svc-a2", packet: "req", count: 1, period: 2.2 }, { wire: "svc-a1", packet: "no", count: 1, period: 2.2, phase: 0.5 }] } },
+        { name: "Drain", tag: "fix", title: "Fix: preStop sleep, then finish and exit",
+          body: ["A <code>preStop</code> sleep of 5 seconds: the app keeps serving while the endpoint removal reaches every proxy.", "Then SIGTERM: the app stops accepting, finishes the requests it has, and exits.", "All inside <code>terminationGracePeriodSeconds</code>. Only what is still running at 30 s gets SIGKILL."],
+          changes: [["+", "<code>preStop: sleep 5</code>"], ["~", "failed requests 4 → 0"]],
+          metrics: nums("1 / 2", 1, 0, 0), detail: DETAIL[10],
+          state: { nodes: { app1: { badge: "draining" }, app2: okB("ready"), eps: { badge: "web-1 terminating" } },
+            wires: { "k-a1": { label: "preStop, SIGTERM", narrow: { label: "" } } },
+            flows: [...only2, { wire: "k-a1", packet: "probe", count: 1, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-01");
+
+  /* ── 5. probe timing: a "👁 See it" explainer (figure kind "ladder") ──
+     latest action = initialDelaySeconds + failureThreshold × periodSeconds (the documentation's own way of counting: "30 * 10 = 300s"). Start: the scene's step 7. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const secs = (value) => `${Math.round(value)} s`;
+    K8sLab.explain($("probe-rule"), {
+      says: `The kubelet probes every <b>period</b> and acts after <b>failureThreshold</b> failures in a row. So a probe that never passes leads to action after about delay + threshold × period seconds. If the app needs longer than that to start, a liveness probe kills it first.`,
+      readAloud: ["the kubelet acts at the latest after", { say: "the initial delay", key: "delay" }, "plus", { say: "the failure threshold", key: "fails" }, "times", { say: "the period;", key: "period" }, "an app that needs", { say: "longer to start", key: "start" }, "is", { say: "killed before it is up", key: "margin" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "initialDelaySeconds"), name: "wait before the first probe", key: "delay", means: "Seconds after the container starts. Default 0.", example: "10" },
+        { symbol: P("spec", "periodSeconds"), name: "time between probes", key: "period", means: "Default 10.", example: "10" },
+        { symbol: P("spec", "failureThreshold"), name: "failures in a row before acting", key: "fails", means: "Default 3. One success resets the count.", example: "3" },
+        { symbol: P("workload", "start time"), name: "what the app needs", key: "start", means: "Seconds from process start to the first good answer. You measure it.", example: "60 s" },
+        { symbol: P("fail", "margin"), name: "deadline minus start time", key: "margin", means: "Negative = the container is killed while it is still starting.", example: "−20 s" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> <code>failureThreshold × periodSeconds</code> alone is the reaction time for an app that is already running: time to restart for liveness, time to unready for readiness.`,
+      parts: [
+        { key: "period", fig: "period", means: "The timer.", depends: "your manifest" },
+        { key: "fails", fig: "fails", means: "The patience.", depends: "your manifest" },
+        { key: "delay", fig: "delay", means: "A head start.", depends: "your manifest" },
+        { key: "start", fig: "start", means: "The app's side.", depends: "the app, the node, the day" },
+        { key: "margin", fig: "margin", means: "What is left over.", depends: "all four" },
+      ],
+      buildTitle: "How the deadline is built",
+      buildSteps: [
+        { math: `react = ${P("spec", "3")} × ${P("spec", "10 s")} = 30 s`, caption: "Three failed probes, ten seconds apart.", step: 2 },
+        { math: `deadline = ${P("spec", "10 s")} + 30 s = 40 s`, caption: "Plus the initial delay. At the latest: the third failure may come up to one period earlier.", step: 4 },
+        { math: `margin = 40 s − ${P("workload", "60 s")} = −20 s`, caption: "The app would be up at 60 s. It is killed at 40 s at the latest.", step: 6, key: "margin" },
+      ],
+      figure: { kind: "ladder", label: "From the period, the failure threshold and the initial delay to the latest moment the kubelet acts, compared with the time the app needs to start", digits: 0,
+        data: () => ({ period: 10, fails: 3, delay: 10, start: 60 }),
+        rows: [
+          { key: "period", label: "periodSeconds", kind: "spec", unit: "s", calc: (d) => d.period, format: secs },
+          { key: "fails", label: "failureThresh.", kind: "spec", calc: (d) => d.fails, full: () => 30 },
+          { key: "react", label: "time to react", kind: "plumbing", unit: "s", calc: (d) => d.fails * d.period, format: secs, how: (d, v, t) => `${t(d.fails)} × ${t(d.period)}` },
+          { key: "delay", label: "initialDelay", kind: "spec", unit: "s", calc: (d) => d.delay, format: secs },
+          { key: "deadline", label: "acts at latest", kind: "plumbing", unit: "s", total: true, calc: (d, v) => d.delay + v.react, format: secs, how: (d, v, t) => `${t(d.delay)} + ${t(v.react)}` },
+          { key: "start", label: "app needs", kind: "workload", unit: "s", calc: (d) => d.start, format: secs },
+          { key: "margin", label: "margin", kind: "actual", unit: "s", total: true, calc: (d, v) => v.deadline - d.start, how: (d, v, t) => `${t(v.deadline)} − ${t(d.start)}`,
+            format: (value) => (value < 0 ? `killed ${Math.round(-value)} s too early` : `${Math.round(value)} s to spare`) },
+        ],
+        results: [{ token: "react", label: "time to react", kind: "plumbing" }, { token: "deadline", label: "acts at the latest", kind: "plumbing" }, { token: "margin", label: "start-up margin", kind: "actual" }] },
+      steps: [
+        { stage: "period", title: "The timer", html: `One probe every <b>{period.text}</b>.` },
+        { stage: "fails", title: "The patience", html: `<b>{fails}</b> failures in a row before the kubelet does anything.` },
+        { stage: "react", title: "Time to react", html: `{fails} × {period.text} = <b>{react.text}</b>. For a running app this is the time to restart (liveness) or to unready (readiness).` },
+        { stage: "delay", title: "The head start", html: `The first probe waits <b>{delay.text}</b> after the container starts.` },
+        { stage: "deadline", title: "The deadline", html: `A probe that never passes leads to action after <b>{deadline.text}</b> at the latest.` },
+        { stage: "start", title: "The app", html: `The app needs <b>{start.text}</b> before it can answer.` },
+        { stage: "margin", title: "Enough?", html: `{deadline.text} against {start.text}: <b>{margin.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "All defaults (delay 0)", set: { delay: 0 }, step: 6, html: `Deadline <b>{deadline.text}</b> (before: {deadline.text.before}). An app that needs {start.text}: <b>{margin.text}</b>.` },
+        { label: "The old cure: initialDelaySeconds 60", set: { delay: 60 }, step: 6, html: `Deadline <b>{deadline.text}</b>: <b>{margin.text}</b>. It works, until one slow day. And after every restart a broken container is left alone for 60 s first.` },
+        { label: "A slow day: the app needs 120 s", set: { delay: 60, start: 120 }, step: 6, html: `The delay that was enough yesterday: <b>{margin.text}</b>. Fixed delays age badly.` },
+        { label: "As a startupProbe: 30 × 10 s, delay 0", set: { delay: 0, fails: 30 }, step: 6, html: `Read the rows as the <b>startup</b> probe: deadline <b>{deadline.text}</b>, <b>{margin.text}</b>. It passes at the first success, so a fast start loses no time.` },
+        { label: "Liveness after startup: 3 × 10 s, app already up", set: { delay: 0, start: 0 }, step: 2, html: `For a running app only the product counts: a hang is cured after <b>{react.text}</b> (plus the grace period of the restart).` },
+        { label: "Readiness: period 5, threshold 2", set: { delay: 0, period: 5, fails: 2, start: 0 }, step: 2, html: `Out of the Service <b>{react.text}</b> after it stops answering (before: {react.text.before}). Faster, and twice the probe load.` },
+        { label: "failureThreshold 1", set: { delay: 0, fails: 1, start: 0 }, step: 2, html: `One slow answer (over <code>timeoutSeconds</code>) and the kubelet acts after <b>{react.text}</b>. For liveness that means a restart for one hiccup.` },
+      ],
+      whatIfReset: "Back to the scene's numbers",
+      whatIfHint: "Change a field and watch the deadline and the margin.",
+      why: [
+        `<b>Why failures "in a row"?</b> One slow answer is normal. Three in a row is a state.`,
+        `<b>Why a separate startup probe?</b> Starting and running need different patience. One probe with one setting must be either too slow to catch hangs or too quick for a slow start.`,
+        `<b>Why does the kubelet do it, not the control plane?</b> It is on the same node as the container: no network in between that could fail and look like a dead app.`,
+      ],
+      again: [
+        { href: "#probe-7", label: "Scene, step 7", note: "the same numbers, as a crash loop." },
+        { href: "#probe-8", label: "Scene, step 8", note: "the startup probe." },
+        { href: "../02-workloads/02-04-pod-lifecycle-exec.html#backoff", label: "02-04: the back-off", note: "what makes each restart wait longer." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-07 · NetworkPolicy: firewalling the Pod network</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods: blue. The policies you write: orange. Allowed traffic: green. The CNI plugin and DNS: gray.
+       Pod-to-Pod traffic: teal. Red only where traffic that should be blocked gets through, or traffic that should flow is dropped. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .np-yaml { font: 12.5px/1.5 var(--mono); white-space: pre; overflow-x: auto; background: var(--bg-soft, rgba(127,127,127,.08)); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 6px 0 10px; }
+    .np-yaml b { color: var(--spec); }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 07 · ~60 min</span>
+  <h1>NetworkPolicy: firewalling the Pod network</h1>
+  <p class="lede">In a new cluster every Pod can open a connection to every other Pod, in every Namespace. A <b>NetworkPolicy</b> is a firewall rule written as a Kubernetes object: it picks Pods by label and lists who may talk to them and who they may talk to.
+    The rules are simple. The traps are in the defaults, in one YAML dash, and in DNS.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the NetworkPolicy objects you write</span>
+    <span class="chip c-actual">actual state: a connection that is allowed</span>
+    <span class="chip c-plumbing">plumbing: the CNI plugin that enforces, CoreDNS</span>
+    <span class="chip c-podnet">Pod-to-Pod traffic</span>
+    <span class="chip c-fail">failure: an open path that should be closed, a dropped packet that was needed</span>
+  </div>
+  <p class="muted small">Beyond the book. The book mentions NetworkPolicies three times and shows none: the Pod network is often "very open … you should use Kubernetes Network Policies" (<a href="../02-workloads/02-01-pod-theory.html">02-01</a>), they live in the <code>networking.k8s.io</code> API group (<a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a>), and they limit Pod-to-Pod traffic against denial of service (<a href="../05-api-and-security/05-07-stride-disclosure-dos.html#dos-apps">05-07</a>); here in full.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="netpol-flow">1. See it: from wide open to least privilege</h2>
+  <div class="card">
+    <div id="netpol-scene"></div>
+    <p class="muted small">One cluster, three Namespaces. <code>shop</code> holds a web front end, an API and a database. <code>other</code> belongs to another team. A wire is a connection that somebody tries to open; a cut wire is a connection the CNI plugin drops.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Default: allow</h4><p>No policy selects a Pod: everything may reach it and it may reach everything. This is the state of every new cluster.</p></div>
+    <div class="card"><h4>Selected = isolated</h4><p>The first policy that selects a Pod for a direction flips that direction to "deny, except what a rule allows". Ingress and egress flip separately.</p></div>
+    <div class="card"><h4>Only allow rules</h4><p>There is no "deny" rule. Policies add up: a connection passes if <b>any</b> policy allows it. Order does not matter.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>The Pod network is flat (<a href="../03-networking/03-01-service-theory.html">03-01</a>): one compromised Pod, in any Namespace, can connect straight to your database port. A Namespace is a name, not a wall (<a href="../02-workloads/02-05-namespaces.html">02-05</a>).</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Classic firewalls filter by IP address. Pod IPs change at every restart. NetworkPolicy filters by <b>label</b>, the same way a Service finds its Pods, so the rule follows the Pods wherever they are scheduled.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>A "default deny" in every Namespace of a shared cluster. Compliance rules ("only the API may reach the database"). And as a debugging suspect: "it works from one Pod and times out from another".</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="model">3. The model: isolation per direction</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>State of a Pod</th><th>How it gets there</th><th>What is allowed</th></tr>
+      <tr><td>non-isolated for ingress</td><td>no policy with <code>Ingress</code> in <code>policyTypes</code> selects it (the default)</td><td>every inbound connection</td></tr>
+      <tr><td>isolated for ingress</td><td>at least one such policy selects it</td><td>only what the <code>ingress</code> rules of those policies list, plus connections from the Pod's own node, plus replies</td></tr>
+      <tr><td>non-isolated for egress</td><td>no policy with <code>Egress</code> in <code>policyTypes</code> selects it (the default)</td><td>every outbound connection</td></tr>
+      <tr><td>isolated for egress</td><td>at least one such policy selects it</td><td>only what the <code>egress</code> rules of those policies list, plus replies</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>NetworkPolicy <code>networking.k8s.io/v1</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A namespaced object: "these Pods (by label) accept connections from these peers on these ports, and may connect to those peers".</dd>
+        <dt>Why built</dt><dd>Pod IPs are short-lived. Labels are stable. A firewall rule on labels survives restarts and rescheduling.</dd>
+        <dt>Where</dt><dd>In the Namespace of the Pods it protects. It never selects Pods of another Namespace as its target.</dd>
+        <dt>How</dt><dd>The CNI plugin's agent on every node watches the policies and programs the node's packet filter (nftables, iptables or eBPF).</dd>
+        <dt>Not for</dt><dd>HTTP paths or methods, TLS, user identity, logging of blocked traffic, rules on Service names, cluster-wide defaults. Layer 3 and 4 only.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Rules worth knowing</h4>
+      <ul>
+        <li><b>Both ends decide.</b> A connection needs the source's egress <b>and</b> the destination's ingress to allow it.</li>
+        <li><b>Replies are free.</b> Policies are about who may <i>open</i> a connection. The answer packets follow.</li>
+        <li><b>The node is always allowed in.</b> Kubelet probes (<a href="07-01-probes-lifecycle.html#questions">07-01</a>) keep working under any policy.</li>
+        <li><b>Pod-level.</b> Init containers, sidecars and app containers share the Pod's network namespace and its policies.</li>
+        <li><b>TCP, UDP, SCTP.</b> What a "deny all" does to ICMP (ping) depends on the plugin.</li>
+        <li><b><code>hostNetwork</code> Pods</b> use the node's IP: most plugins ignore them when matching selectors.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="yaml">4. One policy, field by field</h2>
+  <p class="code-label">db-allow-api.yml: only the API may reach the database</p>
+  <pre class="code"><span class="k">apiVersion</span>: networking.k8s.io/v1
+<span class="k">kind</span>: NetworkPolicy
+<span class="k">metadata</span>:
+  <span class="k">name</span>: db-allow-api
+  <span class="k">namespace</span>: shop
+<span class="k">spec</span>:
+  <span class="k">podSelector</span>:                 <span class="cm"># WHO is protected: Pods in "shop" with app=db</span>
+    <span class="k">matchLabels</span>: { app: db }
+  <span class="k">policyTypes</span>: [Ingress]       <span class="cm"># which direction this policy isolates</span>
+  <span class="k">ingress</span>:
+  - <span class="k">from</span>:                      <span class="cm"># WHO may connect</span>
+    - <span class="k">podSelector</span>:
+        <span class="k">matchLabels</span>: { app: api }
+    <span class="k">ports</span>:                     <span class="cm"># ON WHICH port of the db Pod</span>
+    - { protocol: TCP, port: 5432 }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>spec.podSelector</td><td>the Pods this policy applies to, in the policy's own Namespace</td><td>required</td><td><code>{}</code> = every Pod in the Namespace. It is a normal label selector (<code>matchLabels</code>, <code>matchExpressions</code>).</td></tr>
+      <tr><td>spec.policyTypes</td><td><code>Ingress</code>, <code>Egress</code> or both: the directions the selected Pods become isolated for</td><td><code>Ingress</code> always; <code>Egress</code> only if the policy has <code>egress</code> rules</td><td>Write it out. A policy meant to deny all egress has no <code>egress</code> rules, so the default would not include <code>Egress</code> and nothing would be blocked.</td></tr>
+      <tr><td>spec.ingress[]</td><td>a list of allow rules for inbound connections</td><td>none = allow nothing</td><td>Each rule = <code>from</code> + <code>ports</code>. A connection must match one rule's <code>from</code> <b>and</b> that rule's <code>ports</code>.</td></tr>
+      <tr><td>ingress[].from[]</td><td>the allowed sources ("peers")</td><td>left out = any source</td><td>Peer kinds: <code>podSelector</code>, <code>namespaceSelector</code>, both in one item, or <code>ipBlock</code> (section 5).</td></tr>
+      <tr><td>ingress[].ports[]</td><td>allowed destination ports <b>on the selected Pod</b></td><td>left out = every port</td><td><code>protocol</code> defaults to TCP. <code>port</code> is the container's port (number or name), not the Service's port. <code>endPort</code> makes a range (stable since 1.25).</td></tr>
+      <tr><td>spec.egress[]</td><td>allow rules for outbound connections: <code>to</code> + <code>ports</code></td><td>none = allow nothing</td><td>Ports here are the <b>destination's</b> ports. See the DNS trap in section 7.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4><code>ingress: []</code> or no <code>ingress</code></h4><p>No rule: nothing is allowed in. With <code>podSelector: {}</code> this is the "default deny" policy.</p></div>
+    <div class="card"><h4><code>ingress: [{}]</code></h4><p>One empty rule: no <code>from</code>, no <code>ports</code>, so every source on every port. "Allow all". One pair of braces apart from the line above.</p></div>
+    <div class="card"><h4>Read it back</h4><p><code>kubectl describe networkpolicy db-allow-api</code> prints the policy as Kubernetes understood it, in words. When in doubt, read that, not your YAML.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="peers">5. Peers: one dash decides AND or OR</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Peer</th><th>Selects</th><th>Good to know</th></tr>
+      <tr><td>podSelector</td><td>Pods with these labels <b>in the policy's own Namespace</b></td><td><code>podSelector: {}</code> = every Pod of this Namespace.</td></tr>
+      <tr><td>namespaceSelector</td><td><b>every Pod</b> in the Namespaces with these labels</td><td>Selects by Namespace <b>label</b>, not name. Every Namespace carries the label <code>kubernetes.io/metadata.name: &lt;its name&gt;</code>, set by the control plane and immutable: use it to name one Namespace. <code>namespaceSelector: {}</code> = all Namespaces.</td></tr>
+      <tr><td>namespaceSelector + podSelector (one item)</td><td>Pods with these labels <b>inside</b> the selected Namespaces</td><td>The only way to pick specific Pods of another Namespace.</td></tr>
+      <tr><td>ipBlock</td><td>a CIDR range, with optional <code>except</code> ranges</td><td>For addresses <b>outside</b> the cluster. Pod IPs change, so never list them. Source IPs may have been rewritten by a load balancer or by the node before the policy sees them.</td></tr>
+    </table>
+  </div>
+  <div class="formula wrap rule" id="peer-rule">
+    <span class="eq">items of the <span class="s-spec" data-sym="list">from list</span> are joined by <span class="s-fail" data-sym="or">OR</span> &nbsp;·&nbsp; selectors inside <span class="s-spec" data-sym="item">one item</span> are joined by <span class="s-actual" data-sym="and">AND</span> &nbsp;·&nbsp; a <span class="s-plumbing" data-sym="dash">dash</span> starts a new item</span>
+  </div>
+  <p class="muted small">YAML: <code>- namespaceSelector: …</code> followed by an indented <code>podSelector: …</code> is one map (one item, AND). Put a dash in front of <code>podSelector</code> and it becomes a second item (OR). Both files are valid; they allow very different things.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="defaults">6. Default policies, and the verdict for one connection</h2>
+  <p class="code-label">the four policies every Namespace design starts from</p>
+  <pre class="code"><span class="k">apiVersion</span>: networking.k8s.io/v1
+<span class="k">kind</span>: NetworkPolicy
+<span class="k">metadata</span>: { name: default-deny-ingress }
+<span class="k">spec</span>:
+  <span class="k">podSelector</span>: {}              <span class="cm"># every Pod in this Namespace</span>
+  <span class="k">policyTypes</span>: [Ingress]       <span class="cm"># isolated for ingress, and no rule: nothing gets in</span>
+---
+<span class="k">metadata</span>: { name: default-deny-all }
+<span class="k">spec</span>:
+  <span class="k">podSelector</span>: {}
+  <span class="k">policyTypes</span>: [Ingress, Egress]    <span class="cm"># nothing in, nothing out (DNS too!)</span>
+---
+<span class="k">metadata</span>: { name: allow-same-namespace }
+<span class="k">spec</span>:
+  <span class="k">podSelector</span>: {}
+  <span class="k">policyTypes</span>: [Ingress]
+  <span class="k">ingress</span>:
+  - <span class="k">from</span>:
+    - <span class="k">podSelector</span>: {}          <span class="cm"># any Pod of this Namespace</span>
+---
+<span class="k">metadata</span>: { name: allow-all-ingress }
+<span class="k">spec</span>:
+  <span class="k">podSelector</span>: {}
+  <span class="k">policyTypes</span>: [Ingress]
+  <span class="k">ingress</span>:
+  - {}                         <span class="cm"># one empty rule = everything</span></pre>
+  <p class="muted small">The last three documents leave out <code>apiVersion</code> and <code>kind</code> to save space; a real file repeats them. A default-deny only covers its own Namespace: there is no cluster-wide NetworkPolicy in the core API, so each Namespace gets its own copy (a job for Kustomize, <a href="07-09-kustomize.html">07-09</a>, or a policy engine).</p>
+  <div class="formula wrap rule" id="verdict-rule">
+    <span class="eq">a connection is allowed when the <span class="s-podnet" data-sym="node">source is the Pod's own node</span>, or when the <span class="s-workload" data-sym="egress">source's egress</span> allows it <b>and</b> the <span class="s-workload" data-sym="ingress">destination's ingress</span> allows it &nbsp;·&nbsp; a side that is <span class="s-actual" data-sym="default">not isolated</span> allows everything</span>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="egress">7. Egress, and the DNS trap</h2>
+  <div class="grid">
+    <div class="card"><h4>Why egress at all</h4><p>Ingress rules protect your Pods from others. Egress rules limit what a compromised Pod of yours can reach: other teams, the cloud metadata address, the internet.</p></div>
+    <div class="card"><h4>The trap</h4><p>Almost every connection starts with a DNS lookup to CoreDNS in <code>kube-system</code>, UDP port 53 (<a href="../03-networking/03-06-service-discovery.html#resolv">03-06</a>). A default-deny egress blocks that lookup too. The app reports "bad address" or "could not resolve host", and it looks like a DNS outage (<a href="../03-networking/03-07-dns-troubleshooting.html#playbook">03-07</a>).</p></div>
+    <div class="card"><h4>Services are not peers</h4><p>You cannot write "allow egress to Service db". Rules match Pods and IPs. A connection to a ClusterIP is rewritten to a Pod IP on the node; plugins handle this, so allow the <b>Pods behind</b> the Service, on the Pods' port.</p></div>
+  </div>
+  <p class="code-label">api-egress.yml: DNS plus the database, nothing else</p>
+  <pre class="code"><span class="k">apiVersion</span>: networking.k8s.io/v1
+<span class="k">kind</span>: NetworkPolicy
+<span class="k">metadata</span>: { name: api-egress, namespace: shop }
+<span class="k">spec</span>:
+  <span class="k">podSelector</span>:
+    <span class="k">matchLabels</span>: { app: api }
+  <span class="k">policyTypes</span>: [Egress]
+  <span class="k">egress</span>:
+  - <span class="k">to</span>:                                  <span class="cm"># rule 1: DNS</span>
+    - <span class="k">namespaceSelector</span>:
+        <span class="k">matchLabels</span>: { kubernetes.io/metadata.name: kube-system }
+      <span class="k">podSelector</span>:                       <span class="cm"># no dash: same item = AND</span>
+        <span class="k">matchLabels</span>: { k8s-app: kube-dns }
+    <span class="k">ports</span>:
+    - { protocol: UDP, port: 53 }
+    - { protocol: TCP, port: 53 }        <span class="cm"># large answers fall back to TCP</span>
+  - <span class="k">to</span>:                                  <span class="cm"># rule 2: the database Pods</span>
+    - <span class="k">podSelector</span>:
+        <span class="k">matchLabels</span>: { app: db }
+    <span class="k">ports</span>:
+    - { protocol: TCP, port: 5432 }</pre>
+  <p class="muted small"><code>k8s-app: kube-dns</code> is the label CoreDNS Pods carry in kubeadm and kind clusters (<a href="../03-networking/03-07-dns-troubleshooting.html#components">03-07</a>). Clusters with NodeLocal DNSCache send lookups to a link-local address on the node instead: there the rule needs an <code>ipBlock</code>.</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="enforcement">8. Who enforces it: the CNI plugin</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>The enforcer</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The API server only <b>stores</b> NetworkPolicies. A network plugin (or a separate policy agent) on each node turns them into packet-filter rules.</dd>
+        <dt>Why built</dt><dd>Kubernetes defines the API and leaves networking to plugins (<a href="../02-workloads/02-01-pod-theory.html">02-01</a>). Each plugin enforces with what it has: iptables, nftables, eBPF.</dd>
+        <dt>Where</dt><dd>Calico, Cilium, Antrea, kube-router, and the cloud providers' own data planes enforce. Plain flannel does not.</dd>
+        <dt>How</dt><dd>The agent watches Pods, Namespaces and policies; on a change it updates the rules for the Pods on its node.</dd>
+        <dt>Not for</dt><dd>Telling you it is missing. "Creating a NetworkPolicy resource without a controller that implements it will have no effect": <code>kubectl apply</code> succeeds either way.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>kind: yes, since v0.24.0</h4>
+      <p>kind's default CNI, <b>kindnet</b>, enforces NetworkPolicy out of the box since <b>kind v0.24.0</b> (August 2024): its release notes list "Out-of-the-box support for network policy via <code>sigs.k8s.io/kube-network-policies</code>". The course cluster is built with a much newer kind, so the lab needs no extra CNI.</p>
+      <p>On an older kind, or to learn another plugin, create the cluster with <code>networking.disableDefaultCNI: true</code> and install Calico or Cilium. That is a download and uses more RAM.</p>
+      <p class="muted small">Always prove it: apply a default-deny and test a connection (hands-on, step 2). It is the only reliable check on any cluster.</p>
+    </div>
+    <div class="card">
+      <h4>Timing</h4>
+      <p>A new policy takes effect "eventually": the API gives no signal for "now enforced". A Pod created right after its policy may start before the rules are in place, or with deny rules in place and allow rules still missing. Apps must retry their first connections.</p>
+    </div>
+  </div>
+  <p class="muted small">Beyond the core API: cluster-wide rules with explicit deny and priorities (AdminNetworkPolicy, now being reshaped into ClusterNetworkPolicy by the network policy working group), and the plugins' own kinds (CiliumNetworkPolicy with DNS names and HTTP rules, Calico GlobalNetworkPolicy). They are extra CRDs, not part of <code>networking.k8s.io/v1</code>.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="questions">9. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I roll this out without an outage?</h4><p>Per Namespace: first write the allow rules for the traffic you know, then add the default-deny, then watch the apps' logs for timeouts. Start with ingress; add egress later.</p></div>
+    <div class="card"><h4>Why does it time out instead of "refused"?</h4><p>The packet is dropped silently. The client waits for an answer that never comes. A timeout between two Pods that used to talk = suspect a policy.</p></div>
+    <div class="card"><h4>Where do I see what is blocked?</h4><p>Not in Kubernetes: the API has no log of dropped connections. Use the plugin's tools (Cilium's Hubble, Calico's flow logs), or test with a debug Pod (<a href="07-11-debugging-playbook.html">07-11</a>).</p></div>
+    <div class="card"><h4>Does it apply to traffic through a Service?</h4><p>Yes. The policy is checked against the real Pod behind the ClusterIP. Traffic from outside (LoadBalancer, NodePort, Ingress) may arrive with the node's or the proxy's source IP, so a <code>podSelector</code> peer may not match it.</p></div>
+    <div class="card"><h4>Two policies select the same Pod. Which wins?</h4><p>Neither: the allowed set is the union of all their rules. You cannot take away with one policy what another allows.</p></div>
+    <div class="card"><h4>Is this enough for "zero trust"?</h4><p>No. It knows IPs, ports and labels. It does not encrypt, and it does not know who the caller is. That is mTLS and a service mesh (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#pod-mtls">05-06</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What NetworkPolicy is NOT</strong>
+    Not a layer-7 firewall (no URLs, no methods). Not encryption. Not a rule on Service names or node names. Not able to block traffic from the Pod's own node, or between containers of one Pod. Not active at all without a plugin that enforces it. And not a protection for the API server or the nodes themselves: it filters Pod traffic.
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="hands-on">10. Hands-on: lock down a Namespace</h2>
+  <p class="code-label">three Pods and a Service to test with</p>
+  <pre class="code"><span class="pr">$ </span>kubectl create namespace shop
+<span class="pr">$ </span>kubectl create namespace other
+<span class="pr">$ </span>kubectl -n shop run db --image=nginx --labels=app=db --port=80
+<span class="pr">$ </span>kubectl -n shop expose pod db --port=80
+<span class="pr">$ </span>kubectl -n shop run api --image=busybox --labels=app=api -- sleep 1d
+<span class="pr">$ </span>kubectl -n other run tools --image=busybox --labels=app=tools -- sleep 1d
+<span class="pr">$ </span>kubectl -n shop exec api -- wget -qO- -T 3 http://db | head -1
+<span class="out">&lt;!DOCTYPE html&gt;</span>
+<span class="pr">$ </span>kubectl -n other exec tools -- wget -qO- -T 3 http://db.shop | head -1
+<span class="out">&lt;!DOCTYPE html&gt;                                  # another team reads your "database"</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>run db --image=nginx --port=80</td><td>a stand-in "database": anything that listens</td><td>nginx on port 80 instead of PostgreSQL on 5432: no extra image to pull.</td></tr>
+      <tr><td>--labels=app=db</td><td>the label the policies select on</td><td><code>kubectl run</code> would set <code>run=db</code> by default.</td></tr>
+      <tr><td>wget -T 3</td><td>give up after 3 seconds</td><td>A dropped connection hangs until the timeout. Without <code>-T</code> you wait minutes.</td></tr>
+      <tr><td>http://db.shop</td><td>the Service <code>db</code> in Namespace <code>shop</code>, from another Namespace</td><td>The short name works because of the search path (<a href="../03-networking/03-06-service-discovery.html#ndots">03-06</a>).</td></tr>
+    </table>
+  </div>
+  <p class="code-label">default-deny, then one allow rule</p>
+  <pre class="code"><span class="pr">$ </span>kubectl -n shop apply -f default-deny-ingress.yml
+<span class="out">networkpolicy.networking.k8s.io/default-deny-ingress created</span>
+<span class="pr">$ </span>kubectl -n shop exec api -- wget -qO- -T 3 http://db
+<span class="out">wget: download timed out                         # enforced: your CNI plugin does its job</span>
+<span class="pr">$ </span>kubectl -n shop apply -f db-allow-api.yml         <span class="cm"># section 4, with port 80</span>
+<span class="pr">$ </span>kubectl -n shop exec api -- wget -qO- -T 3 http://db | head -1
+<span class="out">&lt;!DOCTYPE html&gt;</span>
+<span class="pr">$ </span>kubectl -n other exec tools -- wget -qO- -T 3 http://db.shop
+<span class="out">wget: download timed out</span>
+<span class="pr">$ </span>kubectl -n shop get networkpolicy
+<span class="out">NAME                   POD-SELECTOR   AGE
+db-allow-api           app=db         40s
+default-deny-ingress   &lt;none&gt;         2m</span>
+<span class="pr">$ </span>kubectl -n shop describe networkpolicy db-allow-api
+<span class="out">Spec:
+  PodSelector:     app=db
+  Allowing ingress traffic:
+    To Port: 80/TCP
+    From:
+      PodSelector: app=api
+  Not affecting egress traffic
+  Policy Types: Ingress</span></pre>
+  <p class="muted small">Example output. <code>POD-SELECTOR &lt;none&gt;</code> means the empty selector: all Pods. If the second <code>wget</code> still prints HTML, your cluster's plugin does not enforce NetworkPolicy (scene steps <a href="#netpol-10">10</a> and <a href="#netpol-11">11</a>).</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Default-deny egress kills DNS</strong>
+    Apply <code>default-deny-all</code> (section 6) in <code>shop</code>.
+    <pre class="code"><span class="pr">$ </span>kubectl -n shop exec api -- wget -qO- -T 3 http://db
+<span class="out">wget: bad address 'db'</span>
+<span class="pr">$ </span>kubectl -n shop exec api -- nslookup db
+<span class="out">;; connection timed out; no servers could be reached</span></pre>
+    The lookup to CoreDNS is an egress connection from <code>api</code>, and no rule allows it. The policy on <code>db</code> is fine; the request never gets that far.
+    <b>Fix:</b> apply <code>api-egress.yml</code> (section 7, with port 80 for the database rule). The name resolves and the page loads.
+  </div>
+  <div class="tryit">
+    <strong>B. One dash too many</strong>
+    You want "Pods labeled <code>app=api</code> in Namespaces labeled <code>team=other</code>" (a partner team's API). Write the peer as two items:
+    <pre class="code">  - <span class="k">from</span>:
+    - <span class="k">namespaceSelector</span>:
+        <span class="k">matchLabels</span>: { team: other }
+    - <span class="k">podSelector</span>:               <span class="cm"># ← the extra dash</span>
+        <span class="k">matchLabels</span>: { app: api }</pre>
+    <pre class="code"><span class="pr">$ </span>kubectl label namespace other team=other
+<span class="pr">$ </span>kubectl -n other exec tools -- wget -qO- -T 3 http://db.shop | head -1
+<span class="out">&lt;!DOCTYPE html&gt;                                  # every Pod of "other" is in</span>
+<span class="pr">$ </span>kubectl -n shop describe networkpolicy db-allow-api | grep -A4 From
+<span class="out">    From:
+      NamespaceSelector: team=other
+    From:
+      PodSelector: app=api</span></pre>
+    Two <code>From:</code> blocks = two peers = OR. <b>Fix:</b> remove the dash, apply, <code>describe</code> again: one <code>From:</code> block with both selectors.
+  </div>
+  <div class="tryit">
+    <strong>C. The wrong port</strong>
+    Set the allow rule's port to <code>8080</code>. The Service listens on 80 and so does the Pod; the rule now allows a port nobody uses. <code>wget</code> times out. <b>Fix:</b> the rule's port is the <b>Pod's</b> port (<code>targetPort</code>), here 80.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete namespace shop other</pre>
+    Deleting a Namespace deletes its policies. The Pods of other Namespaces are non-isolated again for traffic from there.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who is isolated, who may talk to whom, and who enforces it. Each number is a step of <a href="#netpol-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Default: every Pod may talk to every Pod. A Pod becomes <b>isolated</b> for a direction when a policy with that <code>policyTypes</code> entry selects it. Then only listed traffic passes.</li>
+      <li>Policies only allow, and add up. No deny rules, no order.</li>
+      <li>A connection needs the source's egress <b>and</b> the destination's ingress. Replies are free; the Pod's own node always gets in.</li>
+      <li>Peers: <code>podSelector</code> (own Namespace), <code>namespaceSelector</code> (all Pods there), both in <b>one</b> item (AND), <code>ipBlock</code> (outside addresses). A dash makes a new item = OR.</li>
+      <li>Start every Namespace with a default-deny (<code>podSelector: {}</code>), then allow what is needed.</li>
+      <li>Deny egress = deny DNS. Allow UDP and TCP 53 to CoreDNS in <code>kube-system</code>.</li>
+      <li>The CNI plugin enforces. No capable plugin = policies are stored and ignored. kind's kindnet enforces since kind v0.24.0.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-07_networkpolicy/</code></strong>
+    You build the <code>shop</code> and <code>other</code> Namespaces, prove that your cluster enforces policies, and fill in <code>policies.yml</code>: a default-deny for both directions, the API-to-database rule and the DNS egress rule.
+    Break-its: DNS dies under default-deny egress, the extra dash that lets a whole Namespace in, and the wrong port. <code>check.py</code> reads the NetworkPolicy objects and checks their selectors, peers and ports.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book mentions NetworkPolicies without showing one: "A lot of clusters create a very open pod network with little or no security … you should use Kubernetes Network Policies and other measures to secure it" (ch 4, page 44), NetworkPolicies as a resource of the <code>networking.k8s.io</code> group (ch 15, page 239), and "Define Kubernetes Network Policies to restrict Pod-to-Pod and Pod-to-external communications" (ch 16, page 262).
+    Everything in this lesson is added on top of the book: the isolation model, the fields, the AND/OR rule, default policies, the DNS trap and enforcement. The book's laptop cluster is Docker Desktop; here: kind, whose default CNI enforces policies.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 44, 239, 262 ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">kubernetes.io: Network Policies</a> (the two sorts of isolation; "those from the pod's node"; "The effects of those ingress lists combine additively"; <code>policyTypes</code> defaults; the single-element and two-element <code>from</code> examples; "use kubectl describe to see how Kubernetes has interpreted the policy"; the default policies; "A default deny-all egress policy also blocks DNS traffic"; <code>endPort</code> stable since v1.25; <code>kubernetes.io/metadata.name</code>; Pod lifecycle; hostNetwork Pods; "Creating a NetworkPolicy resource without a controller that implements it will have no effect"; "What you can't do with network policies") ·
+      <a href="https://github.com/kubernetes-sigs/kind/releases/tag/v0.24.0">kind v0.24.0 release notes</a> ("Out-of-the-box support for network policy via sigs.k8s.io/kube-network-policies") ·
+      <a href="https://kind.sigs.k8s.io/docs/user/configuration/">kind: Configuration</a> (kindnetd; "Disable Default CNI") ·
+      <a href="https://github.com/kubernetes-sigs/kube-network-policies">kubernetes-sigs/kube-network-policies</a> ·
+      <a href="https://network-policy-api.sigs.k8s.io/">Network Policy API working group</a> (cluster-wide policies).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-06-scheduling.html"><small>◀ Back</small>07-06 · Scheduling: nodeSelector, affinity, taints, topology spread</a>
+    <a class="next" href="07-08-helm.html"><small>Next ▶</small>07-08 · Helm: packaging apps</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-07-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: three Namespaces, one flat Pod network, policies added one by one (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const nums = (pol, iso, atk, dns) => ({ pol, iso, atk, dns });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const req = (wire, phase) => ({ wire, packet: "req", count: 1, period: 2.4, phase: phase || 0 });
+    const no = (wire, phase) => ({ wire, packet: "no", count: 1, period: 2.4, phase: phase || 0 });
+    const app = [req("w-a"), req("a-d", 0.4)];
+    const dnsOk = { wire: "a-dns", packet: "dns", count: 1, period: 3 };
+    const DETAIL = [
+      `${S("sys", "$ kubectl get networkpolicy -A")}
+No resources found
+${S("sys", "$ kubectl -n shop exec api -- wget -qO- -T 3 http://db")}        ${S("ok", "200 OK")}
+${S("sys", "$ kubectl -n other exec tools -- wget -qO- -T 3 http://db.shop")} ${S("ok", "200 OK")}
+${S("sys", "# no policy selects any Pod: nobody is isolated")}`,
+      `${S("sys", "an attacker has a shell in Pod tools (Namespace other)")}
+${S("sys", "$ nslookup db.shop")}             ${S("ok", "10.96.44.12")}      ${S("sys", "# DNS answers for every Namespace")}
+${S("sys", "$ nc -zv db.shop 5432")}          ${S("bad", "open")}
+${S("bad", "the database port is reachable from every Pod in the cluster")}
+${S("sys", "RBAC did not help: this is the network, not the API")}`,
+      `metadata: { name: default-deny-ingress, namespace: shop }
+spec:
+  ${S("spec", "podSelector: {}")}            ${S("sys", "# every Pod in shop")}
+  ${S("spec", "policyTypes: [Ingress]")}     ${S("sys", "# isolated for ingress; no rule = nothing gets in")}
+${S("sys", "$ kubectl -n shop exec api -- wget -qO- -T 3 http://db")}
+wget: download timed out        ${S("sys", "# your own app is cut off too: now allow what is needed")}`,
+      `metadata: { name: db-allow-api }
+spec:
+  podSelector: { matchLabels: { ${S("spec", "app: db")} } }
+  ingress:
+  - from: [ { podSelector: { matchLabels: { ${S("spec", "app: api")} } } } ]
+    ports: [ { protocol: TCP, port: ${S("spec", "5432")} } ]
+${S("sys", "api → db:5432")}  ${S("ok", "allowed")}     ${S("sys", "web → db, tools → db: still dropped")}`,
+      `metadata: { name: api-allow-web }
+spec:
+  podSelector: { matchLabels: { ${S("spec", "app: api")} } }
+  ingress:
+  - from: [ { podSelector: { matchLabels: { ${S("spec", "app: web")} } } } ]
+    ports: [ { port: 8080 } ]
+${S("sys", "web → api → db")}  ${S("ok", "works")}      ${S("sys", "tools → db.shop:5432")}  ${S("ok", "timed out: blocked")}`,
+      `metadata: { name: default-deny-all }
+spec: { podSelector: {}, ${S("spec", "policyTypes: [Ingress, Egress]")} }
+${S("sys", "$ kubectl -n shop exec api -- wget -qO- -T 3 http://db")}
+${S("bad", "wget: bad address 'db'")}
+${S("sys", "$ kubectl -n shop exec api -- nslookup db")}
+${S("bad", ";; connection timed out; no servers could be reached")}`,
+      `egress:
+- to:
+  - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+    podSelector:       { matchLabels: { k8s-app: kube-dns } }
+  ports: [ { protocol: UDP, port: ${S("spec", "53")} }, { protocol: TCP, port: ${S("spec", "53")} } ]
+- to: [ { podSelector: { matchLabels: { app: db } } } ]
+  ports: [ { port: 5432 } ]            ${S("sys", "# api may resolve names and reach db, nothing else")}`,
+      `- from:
+  - namespaceSelector: { matchLabels: { team: partner } }
+  ${S("bad", "- podSelector:")}       { matchLabels: { app: api } }      ${S("sys", "# a second list item")}
+${S("sys", "$ kubectl describe networkpolicy db-allow-api")}
+    From: NamespaceSelector: team=partner       ${S("bad", "# every Pod of those Namespaces")}
+    From: PodSelector: app=api
+${S("sys", "tools (Namespace other, labeled team=partner) → db")}  ${S("bad", "allowed")}`,
+      `- from:
+  - namespaceSelector: { matchLabels: { team: partner } }
+    ${S("ok", "podSelector:")}       { matchLabels: { app: api } }      ${S("sys", "# same item: AND")}
+${S("sys", "$ kubectl describe networkpolicy db-allow-api")}
+    From: NamespaceSelector: team=partner
+          PodSelector: app=api
+${S("sys", "tools → db")}  ${S("ok", "timed out: blocked")}`,
+      `${S("sys", "another cluster, a CNI plugin without policy support")}
+${S("sys", "$ kubectl -n shop apply -f policies.yml")}
+networkpolicy.networking.k8s.io/default-deny-all ${S("ok", "created")}      ${S("sys", "# the API server stores anything valid")}
+${S("sys", "$ kubectl -n other exec tools -- wget -qO- -T 3 http://db.shop")}
+${S("bad", "<!DOCTYPE html>")}            ${S("bad", "# nothing is enforced, and nothing says so")}`,
+      `${S("sys", "kind (v0.24.0 or newer): kindnet enforces. Elsewhere: Calico, Cilium, the cloud's data plane")}
+${S("sys", "the test that works on every cluster:")}
+${S("sys", "$ kubectl -n shop apply -f default-deny-ingress.yml")}
+${S("sys", "$ kubectl -n shop exec api -- wget -qO- -T 3 http://db")}
+${S("ok", "wget: download timed out")}     ${S("sys", "# a timeout here is the good answer")}`,
+    ];
+    K8sLab.scene($("netpol-scene"), {
+      id: "netpol", label: "A cluster with three Namespaces: shop with the Pods web, api and db and its NetworkPolicy objects, other with the Pod tools, kube-system with CoreDNS, and the CNI plugin that enforces the policies",
+      size: { w: 640, h: 540 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster · one flat Pod network", members: ["shop", "other", "ks", "cni"], narrow: { label: "Cluster" } },
+        { id: "shop", label: "Namespace shop", members: ["web", "api", "db", "np"] },
+        { id: "other", label: "Namespace other", members: ["tools"], narrow: { label: "ns other" } },
+        { id: "ks", label: "kube-system", members: ["dns"] },
+      ],
+      nodes: [
+        { id: "web", x: 90, y: 150, kind: "workload", icon: "pod", label: "Pod web", sub: "app=web" },
+        { id: "api", x: 240, y: 150, kind: "workload", icon: "pod", label: "Pod api", sub: "app=api" },
+        { id: "db", x: 390, y: 150, kind: "workload", icon: "db", label: "Pod db", sub: "app=db · port 5432" },
+        { id: "np", x: 550, y: 150, kind: "spec", icon: "doc", label: "NetworkPolicies", sub: "in Namespace shop" },
+        { id: "tools", x: 90, y: 420, kind: "workload", icon: "pod", label: "Pod tools", sub: "another team" },
+        { id: "dns", x: 320, y: 420, kind: "plumbing", icon: "dns", label: "CoreDNS", sub: "port 53" },
+        { id: "cni", x: 550, y: 420, kind: "plumbing", icon: "shield", label: "CNI plugin", sub: "on every node" },
+      ],
+      wires: [
+        { id: "w-a", from: "web", to: "api", labelOffset: [0, -12] },
+        { id: "a-d", from: "api", to: "db", labelOffset: [0, -12] },
+        { id: "t-d", from: "tools", to: "db", labelAt: 0.3, labelOffset: [-6, -14] },
+        { id: "a-dns", from: "api", to: "dns", labelAt: 0.62, labelOffset: [34, 0] },
+        { id: "np-cni", from: "np", to: "cni", dashed: true, labelAt: 0.55, labelOffset: [-34, 0] },
+      ],
+      packets: {
+        req: { kind: "podnet", label: "a connection between Pods" },
+        dns: { kind: "plumbing", label: "DNS lookup" },
+        pol: { kind: "spec", label: "policies read by the plugin" },
+        no: { kind: "fail", label: "should not pass, or wrongly dropped" },
+      },
+      metrics: [
+        { id: "pol", label: "Policies", kind: "spec" },
+        { id: "iso", label: "Isolated Pods" },
+        { id: "atk", label: "tools → db" },
+        { id: "dns", label: "api DNS" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { cni: okB("enforcing") } },
+      steps: [
+        { name: "Open", title: "A new cluster: everything may talk to everything",
+          body: ["Three Namespaces, no NetworkPolicy. The Pod network is flat: any Pod can open a connection to any Pod IP.", "The shop works: <code>web</code> calls <code>api</code>, <code>api</code> calls <code>db</code>. Pod <code>tools</code> of another team can reach <code>db</code> just as well.", "No Pod is <b>isolated</b>. This is the default, by design: a cluster that works out of the box."],
+          metrics: nums(0, 0, "open", "ok"), detail: DETAIL[0],
+          state: { nodes: { np: { badge: "0 policies" } }, flows: [...app, req("t-d", 0.7), dnsOk] } },
+        { name: "Lateral", tag: "problem", title: "One compromised Pod reaches the database",
+          body: ["An attacker gets a shell in <code>tools</code>: a leaked token, a vulnerable library.", "From there the database port in <code>shop</code> is one connection away. Namespaces and RBAC protect the API, not the network.", "This step sideways, from a weak Pod to a valuable one, is called lateral movement."],
+          changes: [["!", "<code>tools</code> → <code>db:5432</code>: open"]],
+          metrics: nums(0, 0, bad("open"), "ok"), detail: DETAIL[1],
+          state: { focus: ["tools", "db", "np"], groups: { other: { tone: "fail", label: "Namespace other · compromised", narrow: { label: "ns other" } } },
+            nodes: { tools: { tone: "fail", badge: "attacker", badgeTone: "fail" }, np: { badge: "0 policies" } },
+            wires: { "t-d": { tone: "fail", ...quiet("port 5432 open") } }, flows: [no("t-d"), no("t-d", 0.5)] } },
+        { name: "Deny all", tag: "technique", title: "Default-deny: select every Pod, allow nothing",
+          body: ["One policy in <code>shop</code>: <code>podSelector: {}</code>, <code>policyTypes: [Ingress]</code>, no rules.", "Every Pod of the Namespace is now isolated for ingress. The attacker is out. So is your own app: <code>web</code> cannot reach <code>api</code>.", "That is the idea: start from nothing, then add what is needed."],
+          changes: [["+", "<code>default-deny-ingress</code>"], ["~", "isolated Pods 0 → 3"]],
+          metrics: nums(1, 3, "blocked", "ok"), detail: DETAIL[2],
+          state: { nodes: { np: { badge: "default-deny" }, web: { badge: "isolated" }, api: { badge: "isolated" }, db: { badge: "isolated" } },
+            wires: { "w-a": { cut: true }, "a-d": { cut: true }, "t-d": { cut: true }, "np-cni": quiet("watch") },
+            flows: [{ wire: "np-cni", packet: "pol", once: true, period: 1.4 }, dnsOk], cycle: 5 } },
+        { name: "Allow db", title: "First allow rule: api → db on 5432",
+          body: ["A second policy selects <code>app=db</code> and lists one peer: Pods with <code>app=api</code>, port 5432.", "Policies add up: the database now accepts exactly that. Everything else into it is still dropped.", "<code>web</code> → <code>api</code> is still cut: <code>api</code> is isolated and no rule names <code>web</code> yet."],
+          changes: [["+", "<code>db-allow-api</code>"]],
+          metrics: nums(2, 3, "blocked", "ok"), detail: DETAIL[3],
+          state: { nodes: { np: { badge: "2 policies" }, db: okB("from api only") },
+            wires: { "w-a": { cut: true }, "t-d": { cut: true }, "a-d": quiet("5432") }, flows: [req("a-d"), dnsOk] } },
+        { name: "Allow api", tag: "fix", title: "Second rule: web → api. The attacker stays out",
+          body: ["A third policy selects <code>app=api</code> and allows <code>app=web</code>.", "The shop works again, and only along the path you wrote down.", "<code>tools</code> → <code>db</code> times out: no rule names it, so the packet is dropped without an answer."],
+          changes: [["+", "<code>api-allow-web</code>"], ["~", "<code>tools</code> → <code>db</code>: blocked"]],
+          metrics: nums(3, 3, "blocked", "ok"), detail: DETAIL[4],
+          state: { nodes: { np: { badge: "3 policies" }, db: okB("from api only"), api: okB("from web only") },
+            wires: { "t-d": { cut: true, ...quiet("dropped") } }, flows: [...app, dnsOk] } },
+        { name: "No DNS", tag: "problem", title: "Break it: deny egress, and DNS is gone",
+          body: ["You tighten further: the default-deny now lists <code>Egress</code> too. Every Pod in <code>shop</code> may only send what a rule allows. No rule exists.", "<code>api</code> can no longer ask CoreDNS for the address of <code>db</code>. The error is \"bad address\", not \"timed out\".", "It looks like a DNS failure. CoreDNS is healthy; the question never arrives."],
+          changes: [["~", "<code>default-deny-all</code>: Ingress + Egress"], ["!", "<code>api</code>: cannot resolve <code>db</code>"]],
+          metrics: nums(3, 3, "blocked", bad("blocked")), detail: DETAIL[5],
+          state: { groups: { shop: { tone: "fail", label: "Namespace shop · no egress" } },
+            nodes: { np: { badge: "deny egress" }, api: { tone: "fail", badge: "bad address 'db'", badgeTone: "fail" } },
+            wires: { "t-d": { cut: true }, "w-a": { cut: true }, "a-d": { cut: true }, "a-dns": { tone: "fail", cut: true, ...quiet("UDP 53 dropped") } },
+            flows: [no("a-dns")] } },
+        { name: "Allow DNS", tag: "fix", title: "Fix: allow port 53 to CoreDNS, then the real traffic",
+          body: ["An egress policy for <code>api</code> with two rules: UDP and TCP 53 to the CoreDNS Pods in <code>kube-system</code>, and TCP 5432 to <code>app=db</code>.", "<code>web</code> gets the same pair: DNS, and port 8080 of <code>api</code>.", "Rule of thumb: whenever you write <code>Egress</code>, write the DNS rule in the same file."],
+          changes: [["+", "<code>api-egress</code>, <code>web-egress</code>"], ["~", "DNS works again"]],
+          metrics: nums(5, 3, "blocked", "ok"), detail: DETAIL[6],
+          state: { nodes: { np: { badge: "5 policies" }, db: okB("from api only"), api: okB("DNS + db") },
+            wires: { "t-d": { cut: true }, "a-dns": quiet("UDP 53") }, flows: [...app, dnsOk] } },
+        { name: "The dash", tag: "problem", title: "Break it: one dash turns AND into OR",
+          body: ["A partner team's API must reach the database. You want: Pods <code>app=api</code> <b>in</b> Namespaces labeled <code>team=partner</code>.", "In the YAML, <code>podSelector</code> got its own dash. Now there are two peers: every Pod of those Namespaces, <b>or</b> <code>app=api</code> Pods of <code>shop</code>.", "Namespace <code>other</code> carries that label. <code>tools</code> is in again. The file is valid; nothing warns you."],
+          changes: [["!", "<code>tools</code> → <code>db</code>: allowed by a typo"]],
+          metrics: nums(5, 3, bad("open"), "ok"), detail: DETAIL[7],
+          state: { nodes: { np: { tone: "fail", badge: "from: 2 items", badgeTone: "fail" }, tools: { tone: "fail", badge: "let in", badgeTone: "fail" }, db: { badge: "from api + ns" } },
+            wires: { "t-d": { tone: "fail", ...quiet("allowed") } }, flows: [...app, no("t-d", 0.6), dnsOk] } },
+        { name: "One item", tag: "fix", title: "Fix: both selectors in one list item",
+          body: ["Remove the dash: <code>namespaceSelector</code> and <code>podSelector</code> are now keys of the same item, joined by AND.", "<code>kubectl describe networkpolicy</code> shows one <code>From:</code> block with both selectors under it.", "<code>tools</code> has the wrong label: dropped again."],
+          changes: [["~", "<code>from</code>: 2 items → 1 item"], ["~", "<code>tools</code> → <code>db</code>: blocked"]],
+          metrics: nums(5, 3, "blocked", "ok"), detail: DETAIL[8],
+          state: { nodes: { np: okB("from: 1 item"), db: okB("from api only") },
+            wires: { "t-d": { cut: true, ...quiet("dropped") } }, flows: [...app, dnsOk] } },
+        { name: "No enforcer", tag: "problem", title: "Break it: a plugin that does not enforce",
+          body: ["The same five policies, applied to a cluster whose CNI plugin has no policy support.", "<code>kubectl apply</code> says \"created\". <code>kubectl get networkpolicy</code> lists them. Not one packet is filtered.", "The API server stores NetworkPolicies; it does not check that anyone reads them."],
+          changes: [["!", "5 policies stored, 0 enforced"]],
+          metrics: nums(5, bad(0), bad("open"), "ok"), detail: DETAIL[9],
+          state: { nodes: { np: { badge: "5 policies" }, cni: { tone: "fail", badge: "ignores policies", badgeTone: "fail" }, tools: { tone: "fail", badge: "attacker", badgeTone: "fail" } },
+            wires: { "t-d": { tone: "fail", ...quiet("open") }, "np-cni": { tone: "fail", cut: true } }, flows: [...app, no("t-d", 0.6), dnsOk] } },
+        { name: "Enforced", tag: "fix", title: "Fix: a plugin that enforces, and a test that proves it",
+          body: ["Use a plugin with NetworkPolicy support: Calico, Cilium, a cloud provider's data plane. kind's default kindnet enforces since kind v0.24.0.", "The plugin's agent on each node watches the policies and programs the packet filter for the Pods on that node.", "Never trust the object list. Apply a default-deny and try a connection: a timeout is the proof."],
+          changes: [["+", "an enforcing CNI plugin"], ["~", "isolated Pods 0 → 3"]],
+          metrics: nums(5, 3, "blocked", "ok"), detail: DETAIL[10],
+          state: { nodes: { np: { badge: "5 policies" }, cni: okB("enforcing"), db: okB("from api only") },
+            wires: { "t-d": { cut: true, ...quiet("dropped") }, "np-cni": quiet("watch") },
+            flows: [...app, dnsOk, { wire: "np-cni", packet: "pol", count: 1, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-07");
+
+  /* ── 5. AND or OR: a "👁 See it" explainer (figure kind "html"). Four source Pods, one `from` list written six ways. ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    /* The policy lives in Namespace shop (labeled env=prod) and selects app=db. */
+    const SOURCES = [
+      { id: "shop/api", ns: "shop", env: "prod", app: "api", local: true },
+      { id: "shop/web", ns: "shop", env: "prod", app: "web", local: true },
+      { id: "staging/api", ns: "staging", env: "staging", app: "api", local: false },
+      { id: "monitoring/prom", ns: "monitoring", env: "prod", app: "prom", local: false },
+    ];
+    const FORMS = {
+      and: { yaml: `- from:\n  - namespaceSelector: { matchLabels: { env: prod } }\n    podSelector:       { matchLabels: { app: api } }`, items: 1,
+        reading: "ONE item: Pods with app=api AND in a Namespace labeled env=prod", test: (s) => s.env === "prod" && s.app === "api" },
+      or: { yaml: `- from:\n  - namespaceSelector: { matchLabels: { env: prod } }\n  <b>-</b> podSelector:       { matchLabels: { app: api } }`, items: 2,
+        reading: "TWO items: every Pod in a Namespace labeled env=prod, OR Pods with app=api in the policy's own Namespace", test: (s) => s.env === "prod" || (s.local && s.app === "api") },
+      pod: { yaml: `- from:\n  - podSelector:       { matchLabels: { app: api } }`, items: 1,
+        reading: "ONE item, podSelector only: Pods with app=api in the policy's OWN Namespace (shop)", test: (s) => s.local && s.app === "api" },
+      ns: { yaml: `- from:\n  - namespaceSelector: { matchLabels: { env: prod } }`, items: 1,
+        reading: "ONE item, namespaceSelector only: EVERY Pod in the Namespaces labeled env=prod", test: (s) => s.env === "prod" },
+      allns: { yaml: `- from:\n  - namespaceSelector: {}`, items: 1,
+        reading: "ONE item with an empty namespaceSelector: every Pod in every Namespace", test: () => true },
+      none: { yaml: `ingress: []`, items: 0,
+        reading: "NO rule at all: the Pod is isolated and nothing is allowed in", test: () => false },
+    };
+    const model = (S) => { const form = FORMS[S.form] || FORMS.and; const hits = SOURCES.filter(form.test); return { form, hits, names: hits.map((s) => s.id).join(", ") || "nobody" }; };
+    K8sLab.explain($("peer-rule"), {
+      says: `A <code>from</code> (or <code>to</code>) list holds <b>peers</b>. A connection is allowed if it matches <b>any one</b> peer. Inside one peer, a <code>namespaceSelector</code> and a <code>podSelector</code> must <b>both</b> match. In YAML the only difference is a dash.`,
+      readAloud: ["items of the", { say: "from list", key: "list" }, "are joined by", { say: "or;", key: "or" }, "selectors inside", { say: "one item", key: "item" }, "are joined by", { say: "and;", key: "and" }, "a", { say: "dash", key: "dash" }, "starts a new item"],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "from"), name: "the list of peers", key: "list", means: "Each list item is one peer. Same for <code>to</code> in egress rules.", example: "- from: [ … ]" },
+        { symbol: P("plumbing", "-"), name: "a YAML list item", key: "dash", means: "A dash opens a new item. Keys indented under it, without a dash of their own, belong to that item.", example: "- podSelector: …" },
+        { symbol: P("spec", "podSelector"), name: "Pods by label", key: "item", means: "Alone: Pods of the policy's own Namespace. Next to a namespaceSelector in the same item: Pods of those Namespaces.", example: "app: api" },
+        { symbol: P("spec", "namespaceSelector"), name: "Namespaces by label", key: "item", means: "Alone: every Pod in the matching Namespaces.", example: "env: prod" },
+        { symbol: P("actual", "AND"), name: "inside one item", key: "and", means: "Both selectors must match the same Pod.", example: "1 Pod" },
+        { symbol: P("fail", "OR"), name: "between items", key: "or", means: "Matching one item is enough.", example: "3 Pods" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> count the dashes directly under <code>from:</code>. That is the number of peers. Then check with <code>kubectl describe networkpolicy</code>: one <code>From:</code> block per peer.`,
+      parts: [
+        { key: "list", fig: "yaml", means: "What you wrote.", depends: "your file" },
+        { key: "dash", fig: "yaml reading", means: "Decides how many peers there are.", depends: "one character" },
+        { key: "and", fig: "reading pods", means: "Narrow: both conditions.", depends: "one item" },
+        { key: "or", fig: "reading pods", means: "Wide: either condition.", depends: "two items" },
+      ],
+      figureTitle: "Who gets in?",
+      figure: { kind: "html", label: "A from list in YAML, how Kubernetes reads it, and four source Pods marked as allowed or dropped",
+        data: () => ({ form: "and" }), stages: ["yaml", "reading", "pods"],
+        render: (S, shown, h) => {
+          const M = model(S);
+          const yaml = `<div class="np-yaml" data-fig="yaml" data-at="1">${M.form.yaml}</div>`;
+          const reading = shown >= 2 ? h.row({ fig: "reading", at: 2, n: M.form.items, label: M.form.items === 1 ? "peer" : "peers", value: h.esc(M.form.reading), state: M.form.items === 2 ? "bad" : "win" }) : "";
+          const cards = shown >= 3 ? h.cards(SOURCES.map((s) => h.card({ fig: "pods", at: 3, title: h.esc(s.id), lines: [`Namespace label env=${s.env}`, `Pod label app=${s.app}`], note: M.form.test(s) ? "allowed" : "dropped", state: M.form.test(s) ? "in" : "out", kind: "workload" }))) : "";
+          return h.title("The policy is in Namespace <code>shop</code> (labeled <code>env=prod</code>) and selects <code>app=db</code>") + yaml + reading + cards;
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { hits: M.hits.length, "hits.before": B.hits.length, names: M.names, "names.before": B.names, peers: M.form.items }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "peers", kind: "spec", value: M.form.items, before: B ? B.form.items : undefined }, { label: "sources allowed", kind: M.hits.length > 1 ? "fail" : "actual", value: `${M.hits.length} of 4`, before: B ? `${B.hits.length} of 4` : undefined }]; } },
+      steps: [
+        { stage: "yaml", title: "The YAML", html: `One rule with a <code>from</code> list. Count the dashes under <code>from:</code>.` },
+        { stage: "reading", title: "How Kubernetes reads it", html: `<b>{peers}</b> peer(s). Selectors in the same peer are joined by AND.` },
+        { stage: "pods", title: "Who gets in", html: `Allowed: <b>{names}</b> ({hits} of 4 sources).` },
+      ],
+      whatIf: [
+        { label: "add a dash: two items", set: { form: "or" }, step: 2, html: `Two peers, joined by OR: <b>{names}</b> get in ({hits} of 4; before: {hits.before}). <code>monitoring/prom</code> and <code>shop/web</code> were never meant to reach the database.` },
+        { label: "podSelector only", set: { form: "pod" }, step: 2, html: `Without a namespaceSelector the Pod selector looks only in the policy's own Namespace: <b>{names}</b>. <code>staging/api</code> has the right label and the wrong Namespace.` },
+        { label: "namespaceSelector only", set: { form: "ns" }, step: 2, html: `Every Pod of the matching Namespaces: <b>{names}</b>. The Pod labels no longer matter.` },
+        { label: "namespaceSelector: {}", set: { form: "allns" }, step: 2, html: `An empty selector matches everything: all <b>{hits}</b> sources, from every Namespace. Still not "the internet": addresses outside the cluster need an <code>ipBlock</code> or a rule without <code>from</code>.` },
+        { label: "ingress: [] (no rule)", set: { form: "none" }, step: 2, html: `No rule: <b>{names}</b>. This is what a default-deny looks like for the Pods it selects.` },
+      ],
+      whatIfReset: "Back to one item (AND)",
+      whatIfHint: "Pick a way to write the peer and watch the four Pods.",
+      why: [
+        `<b>Why a list of peers?</b> "The API, or the monitoring system, or the office network" is the normal case: several unrelated sources. A list of alternatives says that directly.`,
+        `<b>Why does a lone podSelector stay in its own Namespace?</b> So that a team cannot open a path from somebody else's Namespace by accident. Crossing a Namespace border always needs the word <code>namespaceSelector</code>.`,
+        `<b>Why no warning?</b> Both forms are valid and both are useful. Only you know which one you meant: read it back with <code>kubectl describe</code>.`,
+      ],
+      again: [
+        { href: "#netpol-8", label: "Scene, step 8", note: "the extra dash lets a whole Namespace in." },
+        { href: "#egress", label: "Section 7", note: "the DNS rule uses the AND form on purpose." },
+        { href: "../02-workloads/02-06-deployment-theory.html", label: "02-06: label selectors", note: "the same matchLabels, used by Deployments." },
+      ],
+    });
+  }
+
+  /* ── 6. the verdict for one connection: a "👁 See it" explainer (figure kind "chain": the first place that decides wins) ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const egressDenied = (d) => d.srcIsolated && !d.egressRule;
+    const ingressDenied = (d) => d.dstIsolated && !d.ingressRule;
+    K8sLab.explain($("verdict-rule"), {
+      says: `For one connection the plugin asks at most three questions, in this order. A side that no policy selects for that direction is <b>not isolated</b> and says yes to everything.`,
+      readAloud: ["a connection is allowed when the", { say: "source is the Pod's own node,", key: "node" }, "or when the", { say: "source's egress", key: "egress" }, "allows it and the", { say: "destination's ingress", key: "ingress" }, "allows it; a side that is", { say: "not isolated", key: "default" }, "allows everything"],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("podnet", "own node"), name: "the node the destination Pod runs on", key: "node", means: "Its kubelet (probes) and host processes always get in.", example: "kube-probe" },
+        { symbol: P("workload", "egress side"), name: "the source Pod", key: "egress", means: "Isolated for egress if a policy with Egress selects it. Then an egress rule must match the destination and port.", example: "api → db:5432" },
+        { symbol: P("workload", "ingress side"), name: "the destination Pod", key: "ingress", means: "Isolated for ingress if a policy with Ingress selects it. Then an ingress rule must match the source and port.", example: "from app=api" },
+        { symbol: P("actual", "not isolated"), name: "the default", key: "default", means: "No policy selects the Pod for this direction: no filtering on this side.", example: "a new Namespace" },
+      ],
+      parts: [
+        { key: "node", fig: "node", means: "Checked first.", depends: "where the packet comes from" },
+        { key: "egress", fig: "egress", means: "The source's own policies.", depends: "policies in the source's Namespace" },
+        { key: "ingress", fig: "ingress", means: "The destination's own policies.", depends: "policies in the destination's Namespace" },
+        { key: "default", fig: "allow", means: "Nobody objected.", depends: "the three above" },
+      ],
+      figureTitle: "Decide one connection",
+      figure: { kind: "chain", label: "Three questions in order: from the Pod's own node, blocked by the source's egress policies, blocked by the destination's ingress policies; otherwise allowed",
+        data: () => ({ fromNode: 0, srcIsolated: 0, egressRule: 0, dstIsolated: 1, ingressRule: 1, who: "api → db:5432" }),
+        command: (d) => `connection: ${d.who}`,
+        rows: [
+          { key: "node", label: "Does it come from the destination Pod's own node?", kind: "podnet", value: (d) => (d.fromNode ? "allowed: node traffic is never filtered" : ""), show: (d) => (d.fromNode ? "yes: allowed" : "no") },
+          { key: "egress", label: "Source isolated for egress, and no egress rule matches?", kind: "workload", value: (d) => (egressDenied(d) ? "dropped at the source" : ""),
+            show: (d) => (!d.srcIsolated ? "not isolated: may send anything" : d.egressRule ? "isolated, a rule matches: may send" : "isolated, no rule matches: DROPPED") },
+          { key: "ingress", label: "Destination isolated for ingress, and no ingress rule matches?", kind: "workload", value: (d) => (ingressDenied(d) ? "dropped at the destination" : ""),
+            show: (d) => (!d.dstIsolated ? "not isolated: accepts anything" : d.ingressRule ? "isolated, a rule matches: accepts" : "isolated, no rule matches: DROPPED") },
+          { key: "allow", label: "Nobody said no", kind: "actual", value: () => "allowed" },
+        ],
+        result: { key: "verdict", label: "Verdict", kind: "actual", why: (d, row) => (row && row.key === "allow" ? "both sides allow it" : row && row.key === "node" ? "node traffic is checked first" : "one side is enough to drop it") },
+        check: (d) => (d.fromNode ? null : egressDenied(d) ? { rows: ["egress"], text: "dropped at the source", why: "the source is isolated for egress and no egress rule matches" }
+          : ingressDenied(d) ? { rows: ["ingress"], text: "dropped at the destination", why: "the destination is isolated for ingress and no ingress rule matches" } : null),
+        note: "Replies to an allowed connection are allowed automatically. The client of a dropped connection sees a timeout." },
+      steps: [
+        { stage: "node", title: "From the node?", html: `Traffic from the destination's own node always passes: {node}.` },
+        { stage: "egress", title: "The source's side", html: `Egress: {egress}.` },
+        { stage: "ingress", title: "The destination's side", html: `Ingress: {ingress}.` },
+        { stage: "allow", title: "The verdict", html: `<b>{verdict}</b> ({verdict.why}).` },
+      ],
+      whatIf: [
+        { label: "no policies at all", set: { dstIsolated: 0, ingressRule: 0, who: "tools → db:5432" }, step: 3, html: `Neither side is isolated: <b>{verdict}</b>. The default of every new cluster.` },
+        { label: "default-deny, no rule for this source", set: { dstIsolated: 1, ingressRule: 0, who: "tools → db:5432" }, step: 3, html: `The destination is isolated and no rule names this source: <b>{verdict}</b>.` },
+        { label: "ingress allows, egress forgotten", set: { srcIsolated: 1, egressRule: 0, dstIsolated: 1, ingressRule: 1 }, step: 3, html: `The database would accept the API. The API's own default-deny egress stops the packet before it leaves: <b>{verdict}</b>. Both ends must agree.` },
+        { label: "the DNS lookup under deny-egress", set: { srcIsolated: 1, egressRule: 0, dstIsolated: 0, ingressRule: 0, who: "api → CoreDNS:53/UDP" }, step: 3, html: `CoreDNS is not isolated and would answer. The question is <b>{verdict}</b>: "bad address".` },
+        { label: "… with the port-53 rule", set: { srcIsolated: 1, egressRule: 1, dstIsolated: 0, ingressRule: 0, who: "api → CoreDNS:53/UDP" }, step: 3, html: `An egress rule matches: <b>{verdict}</b>.` },
+        { label: "a kubelet probe under deny-all", set: { fromNode: 1, dstIsolated: 1, ingressRule: 0, who: "kubelet (same node) → db:5432" }, step: 3, html: `No rule matches, and it does not matter: <b>{verdict}</b>. Probes keep working under any policy.` },
+      ],
+      whatIfReset: "Back to api → db with the allow rule",
+      whatIfHint: "Pick a situation. The first row that decides is highlighted; the rows after it are not looked at.",
+      why: [
+        `<b>Why per direction?</b> "Who may reach my database" and "what may my app call" are owned by different people and change at different times.`,
+        `<b>Why is the node always allowed?</b> The kubelet must probe and manage the Pods it runs. A policy that could lock the kubelet out would let a Pod make itself unmanageable.`,
+        `<b>Why allow-only?</b> Without deny rules there is no ordering problem: the result is the same in whatever order the plugin reads the policies.`,
+      ],
+      again: [
+        { href: "#netpol-6", label: "Scene, step 6", note: "the egress side drops the DNS lookup." },
+        { href: "07-01-probes-lifecycle.html#questions", label: "07-01: who sends the probe", note: "the kubelet, from the node." },
+        { href: "../03-networking/03-07-dns-troubleshooting.html#playbook", label: "03-07: DNS playbook", note: "add \"is there an egress policy?\" to the list." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

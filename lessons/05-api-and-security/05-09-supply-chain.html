@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05-09 · Securing the software supply chain</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Images are workload (blue). Red only where bad code gets through. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 190px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="05-01-api-request-authn.html">05-01 Request + authN</a>
+  <a href="05-02-rbac.html">05-02 RBAC</a>
+  <a href="05-03-admission-control.html">05-03 Admission</a>
+  <a href="05-04-api-server-rest.html">05-04 REST API</a>
+  <a href="05-05-api-groups-crds.html">05-05 Groups + CRDs</a>
+  <a href="05-06-stride-spoofing-tampering.html">05-06 STRIDE 1</a>
+  <a href="05-07-stride-disclosure-dos.html">05-07 STRIDE 2</a>
+  <a href="05-08-pod-security.html">05-08 Pod security</a>
+  <a href="05-09-supply-chain.html">05-09 Supply chain</a>
+  <a href="05-10-isolation-iam-audit.html">05-10 IAM + audit</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 05 · Lesson 09 · ~50 min</span>
+  <h1>Securing the software supply chain</h1>
+  <p class="lede">Every control so far guards the cluster. But the cluster runs whatever image it is told to run, with all the rights you gave that workload. If the <b>image</b> is bad, your own pipeline delivers the attack for the attacker.
+    This lesson follows an image from a developer's machine to a node, and shows the three places bad code gets in: the base image, a known vulnerability, and a swapped tag. Each one gets its gate: approved bases, scanning, signing and verification.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the image</span>
+    <span class="chip c-spec">desired state: a policy, a signature you require</span>
+    <span class="chip c-actual">actual state: checked, verified</span>
+    <span class="chip c-fail">failure: bad code that gets through</span>
+    <span class="chip c-plumbing">plumbing: developer, CI, registries, API server, node</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 17, "Real-world Kubernetes security", section "Security in the software delivery pipeline", and chapter 16's "Towards a more secure Kubernetes". Images, layers, tags and digests themselves are <a href="../00-containers/00-02-images-registries.html">lesson 00-02</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="pipeline">1. See it: an image's way to production, and three ways in for bad code</h2>
+  <div class="card">
+    <div id="chain-scene"></div>
+    <p class="muted small">The stages are the book's "image promotion workflow" drawn as one path; the three attacks are this course's illustrations of what each stage prevents. Tool names in the details (Trivy, cosign) are examples; the book names no tools.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>"Easier than ever to run dangerous code"</h4><p>The book: "Containers revolutionized the way we build, ship, and run applications. Unfortunately, this has also made it easier than ever to run dangerous code." One <code>FROM</code> line pulls in thousands of files written by strangers.</p></div>
+    <div class="card"><h4>A chain, link by link</h4><p>The supply chain is everything "that gets application code from a developer's laptop onto production servers": source, base image, build, registry, deployment. An attacker needs one weak link; you need every link checked.</p></div>
+    <div class="card"><h4>Trust what you can verify</h4><p>A tag is a name anyone with push rights can move. A <b>digest</b> is the image's fingerprint, and a <b>signature</b> says who vouches for that fingerprint. Verification replaces "I think this is our image" with proof.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Developers pulled whatever image a search found. Builds ran on laptops. Images went to production by tag, unscanned, and nobody could say which base image or library version ran where when a new vulnerability was announced.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Because attackers moved up the chain: it is easier to poison a popular image or library once than to break into a thousand clusters. The book's chapter takes "the kind of high-level view a security architect has. It does not give cookbook style solutions": four areas, of which this is the first.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>A CI job that fails with "1 CRITICAL vulnerability"; a private registry your nodes are allowed to reach while the internet is blocked; an admission error "image is not signed"; a compliance request for an SBOM.</p></div>
+  </div>
+  <p class="muted small">The book's four areas of real-world security: "Security in the software delivery pipeline" (this lesson) · "Workload isolation" · "Identity and access management" · "Security monitoring and auditing" (all three in <a href="05-10-isolation-iam-audit.html">lesson 05-10</a>).</p>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="registries">3. Registries and base images</h2>
+  <p>"We store images in public and private registries that we divide into repositories." (A registry is the server, a repository is one image's collection of versions: lesson <a href="../00-containers/00-02-images-registries.html#registry">00-02</a>.) Public registries "are on the internet and are the easiest way to push and pull images". The book's two rules for them:</p>
+  <ol>
+    <li>"You need to adequately protect the images you store on public registries."</li>
+    <li>"You should not trust the images you pull from public registries."</li>
+  </ol>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Kind of image</th><th>The book</th><th>How to treat it</th></tr>
+      <tr><td><b>Official images</b></td><td>"usually provided by product vendors and undergo vigorous vetting processes to ensure quality. You should expect them to implement good practices, be regularly scanned for vulnerabilities, and contain up-to-date patches and fixes." Some are "supported by the product vendor or the company hosting the registry".</td><td>"Safer than community images, but you should always do your due diligence": scan them too, and pin what you tested.</td></tr>
+      <tr><td><b>Community images</b></td><td>"do not undergo rigorous vetting, and you should practice extreme caution when using them."</td><td>Anyone can publish one, under any name. A name one letter away from a famous image is a classic trap.</td></tr>
+    </table>
+  </div>
+  <div class="callout">
+    <strong>Make the safe way the easy way</strong>
+    The book: "you should implement a standardized way for developers to obtain and consume images. You should also make the process as frictionless as possible so that developers don't feel the need to bypass the process." A rule that slows people down gets worked around; a registry with good, ready images gets used.
+  </div>
+
+  <h3 id="base-images">Approved base images</h3>
+  <p>"Most images start with a base layer and then add other layers to form a useful image." The book's Figure 17.1 shows three layers: base OS, then libraries and dependencies, then the app (drawn in lesson <a href="../00-containers/00-02-images-registries.html#anatomy">00-02</a>). Its advice: keep "a small number of approved base images. These are usually derived from official images and hardened according to your corporate policies and requirements."
+    Its example (Figure 17.2): three apps on two approved bases; one base is the official Alpine Linux image, the other is that Alpine base with NGINX added.</p>
+  <div class="grid">
+    <div class="card"><h4>The book's benefits</h4><ul>
+      <li>Standard set of drivers</li><li>Known patches</li><li>Standardized audit settings</li>
+      <li>Reduced software sprawl (fewer unofficial bases)</li><li>Simplified testing (a small set of known bases)</li>
+      <li>Simplified updates (fewer bases to patch)</li><li>Simplified troubleshooting</li></ul>
+      <p class="small">Also: developers "focus on applications without caring about OS-related stuff", and fewer "support contracts and suppliers".</p></div>
+    <div class="card"><h4>When someone needs another base</h4><p>The book's process: 1. "Identify why an existing approved base image cannot be used." 2. "Determine whether an existing approved base image can be updated to meet requirements (including if it's worth the effort)." 3. "Determine the support implications of bringing an entirely new image into the environment."
+      Usually you "update an existing base image, such as adding a device driver for GPU computing, rather than introducing an entirely new image."</p></div>
+    <div class="card"><h4>Why it works</h4><p>When a vulnerability is found in a base, you rebuild two bases and every app on top inherits the fix at its next build. With fifty different bases you would not even know who is affected. Smaller bases (Alpine, distroless) also carry less to attack.</p></div>
+  </div>
+
+  <h3 id="access">Control access to images</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>The book's measure</th><th>What it means in practice</th></tr>
+      <tr><td>"Host your own private registries inside your own firewalls": you control "how registries are deployed, how they're replicated, and how they're patched", with repositories and policies of your own, integrated with "existing identity management providers such as Active Directory"</td><td>A registry such as Harbor or a cloud provider's registry in your own account, with logins from your company directory.</td></tr>
+      <tr><td>Or: "private repositories on public registries". "Not all public registries are equal": choose and configure with "great care"</td><td>A private repository still lives on someone else's servers; its access tokens are then your perimeter.</td></tr>
+      <tr><td>"Only host images that are approved for use within your organization", from "a trusted source and vetted by your information security team"</td><td>Mirror the public images you approved into your registry, and point builds there.</td></tr>
+      <tr><td>"Place access controls on repositories so that only approved users can push and pull them": "strict RBAC rules on the registry"</td><td>The book's example: developers "push and pull against dev and test repositories"; operations teams "push and pull against production repos".</td></tr>
+      <tr><td>"Restrict which cluster nodes have internet access"; if the registry is public, "limit internet access to the addresses and ports your registries use"</td><td>A node that can reach only the registry cannot pull a stranger's image, and malware on it cannot phone home.</td></tr>
+      <tr><td>Only "build nodes" may push; better: "only your automated build systems can push to specific repositories"</td><td>No human pushes to production. The pipeline's identity is the only one with that right.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="promotion">4. From non-production to production</h2>
+  <p>"Many organizations have separate environments for development, testing, and production." Development has "fewer rules" and is where "developers can experiment", sometimes with "non-standard images your developers eventually want to use in production". The book's measures "ensure that only safe images get approved for production".</p>
+
+  <h3 id="scanning">Vulnerability scanning</h3>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>Image scanner <code>a CI step</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A tool that lists every package and library inside an image and compares the versions with databases of known vulnerabilities (CVEs: Common Vulnerabilities and Exposures, each with an ID such as CVE-2019-5736).</dd>
+        <dt>Why built</dt><dd>Nobody can read every file of every layer. "Top of the list for vetting images before allowing them into production should be vulnerability scanning."</dd>
+        <dt>Where</dt><dd>"Integrate vulnerability scanning into your CI/CD pipelines"; also in the registry (re-scan stored images when new CVEs appear) and at admission.</dd>
+        <dt>How</dt><dd>"Scan your images at a binary level"; then a policy decides: "automatically fail builds and quarantine images if they contain particular categories of vulnerabilities", for example "known critical vulnerabilities".</dd>
+        <dt>Not for</dt><dd>Unknown vulnerabilities, bugs in your own code, or deliberately hidden malware. A clean scan means "nothing known today".</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>False positives</h4>
+      <p>"Some scanning solutions are better than others and will allow you to create highly customizable policies." The book's example: "a Python method that performs TLS verification might be vulnerable to Denial of Service attacks when the Common Name contains a lot of wildcards. However, if you never use Python in this way, you might not consider the vulnerability relevant and want to mark it as a false positive. Not all scanning solutions allow you to do this."</p>
+      <p>Mark exceptions in a file under review, with a reason and an expiry date: a silenced finding nobody remembers is a real risk.</p>
+    </div>
+  </div>
+  <div class="formula wrap rule" id="gate-rule">
+    <span class="eq">the build fails if <span class="s-fail" data-sym="found">critical findings</span> − <span class="s-plumbing" data-sym="fp">accepted false positives</span> &gt; <span class="s-spec" data-sym="allow">the number your policy allows</span> (usually 0)</span>
+  </div>
+  <pre class="code"><span class="cm"># one open-source scanner, as a CI step (not run during the course build: it downloads a vulnerability database)</span>
+<span class="pr">$ </span>trivy image --severity CRITICAL --exit-code 1 --ignore-unfixed registry.example.com/shop/web:1.4
+<span class="out">registry.example.com/shop/web:1.4 (alpine 3.20.1)
+Total: 1 (CRITICAL: 1)
+┌─────────┬────────────────┬──────────┬───────────────────┬───────────────┐
+│ Library │ Vulnerability  │ Severity │ Installed Version │ Fixed Version │
+├─────────┼────────────────┼──────────┼───────────────────┼───────────────┤
+│ libssl3 │ CVE-2024-XXXXX │ CRITICAL │ 3.3.1-r0          │ 3.3.1-r1      │
+└─────────┴────────────────┴──────────┴───────────────────┴───────────────┘</span>
+<span class="pr">$ </span>echo $?
+<span class="out">1</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>trivy image IMAGE</td><td>pulls the image's layers and scans the packages in them</td><td>Other scanners: Grype, Clair, and the ones built into registries. The book names none.</td></tr>
+      <tr><td>--severity CRITICAL</td><td>report only this severity (a list: <code>HIGH,CRITICAL</code>)</td><td>Default: all severities.</td></tr>
+      <tr><td>--exit-code 1</td><td>exit with 1 when something is found</td><td>Default 0: the scan would never fail the build. This flag is the gate.</td></tr>
+      <tr><td>--ignore-unfixed</td><td>skip findings that have no fixed version yet</td><td>You cannot patch what has no patch; decide on purpose whether to ship.</td></tr>
+      <tr><td>.trivyignore (a file)</td><td>CVE IDs to skip: the book's "mark it as a false positive"</td><td>One ID per line. Keep it in Git, reviewed.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output with an invented finding: the CVE ID is a placeholder. Not in the book: the book describes scanning without commands.</p>
+
+  <h3 id="config-as-code">Configuration as code</h3>
+  <p>"Scanning app code for vulnerabilities is widely accepted as good production hygiene. However, scanning your Dockerfiles, Kubernetes YAML files, Helm charts, and other configuration files is less widely adopted." The book's case: an IBM data science experiment "embedded private TLS keys in its container images. This meant attackers could pull the image and gain root access to the nodes hosting the containers. The whole thing would've been easily avoided if they'd performed a security review against their Dockerfiles."
+    Today such checks are automated "with tools that implement policy as code rules": a scanner reads the Containerfile and the manifests and flags <code>USER root</code>, a copied key file, <code>privileged: true</code>, a missing <code>resources.limits</code>, an image without a digest (<code>trivy config .</code>, Checkov, kube-linter, or the admission policies of lesson <a href="05-03-admission-control.html#policies">05-03</a>).</p>
+
+  <h3 id="signing">Sign container images</h3>
+  <p>"Trust is a big deal in today's world, and cryptographically signing content at every stage in the software delivery pipeline is becoming the norm." The model (the book's Figure 17.3): "developers cryptographically sign their images, and consumers cryptographically verify them when they pull them and run them. This gives the consumer confidence they're working with the correct image and that it hasn't been tampered with."</p>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>Image signature <code>cosign · Sigstore</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A cryptographic signature over an image's <b>digest</b>, stored in the registry next to the image. It says: "this identity vouches for exactly these bytes."</dd>
+        <dt>Why built</dt><dd>A registry login protects who may push. It does not prove where an image came from, and a tag can be moved. A signature travels with the image and can be checked by anyone.</dd>
+        <dt>Where</dt><dd>Signed at the end of the CI build. Verified before the image runs: at admission in the cluster, or by the runtime.</dd>
+        <dt>How</dt><dd><b>With a key pair</b>: CI holds the private key, the cluster the public key. Or <b>keyless</b> (Sigstore): CI proves its identity with a short-lived token, gets a certificate valid for minutes, signs, and the event is written to a public transparency log. No long-lived key to steal.</dd>
+        <dt>Not for</dt><dd>Saying the image is <b>good</b>. A signature proves origin and integrity. A signed image can still be full of vulnerabilities: that is the scanner's job.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>SBOM: the list of ingredients</h4>
+      <p>A <b>Software Bill of Materials</b> is a machine-readable list of every package in an image, with versions and licenses (formats: SPDX, CycloneDX). The build produces it; it is signed and stored with the image as an <b>attestation</b>.</p>
+      <p>Why: when the next big vulnerability is announced, you search your SBOMs for the package instead of scanning every image again, and you can answer "are we affected?" in minutes. Kubernetes publishes an SBOM for each of its own releases.</p>
+      <p class="muted small">Not in the book. The book: signing "is usually implemented by the container runtime. You should look at tools that allow you to define and enforce enterprise-wide signing policies so it's not left up to individual users."</p>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says verification "is usually implemented by the container runtime". On Kubernetes today it is usually done one step earlier, at <b>admission</b>: a policy controller (Sigstore's policy-controller, Kyverno's <code>verifyImages</code>, Ratify with Gatekeeper) checks the signature when the Pod is created, rejects it if the check fails, and rewrites the tag to the verified digest. Kubernetes has no built-in signature check.
+    Kubernetes signs its own artifacts: the book's "Starting with Kubernetes v1.26, all binary artifacts and container images used to build Kubernetes clusters are cryptographically signed", with cosign, keyless.</div>
+  <pre class="code"><span class="cm"># verify an image of Kubernetes itself (from the Kubernetes documentation; not run during the course build)</span>
+<span class="pr">$ </span>cosign verify registry.k8s.io/kube-apiserver-amd64:v1.37.0 \
+    --certificate-identity krel-trust@k8s-releng-prod.iam.gserviceaccount.com \
+    --certificate-oidc-issuer https://accounts.google.com | jq .
+
+<span class="cm"># your own pipeline: sign the digest, attach an SBOM, verify</span>
+<span class="pr">$ </span>IMAGE=registry.example.com/shop/web@sha256:9b2c…e41a
+<span class="pr">$ </span>cosign sign $IMAGE                                          <span class="cm"># keyless: in CI the identity comes from the CI system's token</span>
+<span class="pr">$ </span>trivy image --format spdx-json -o sbom.spdx.json $IMAGE
+<span class="pr">$ </span>cosign attest --type spdxjson --predicate sbom.spdx.json $IMAGE
+<span class="pr">$ </span>cosign verify $IMAGE \
+    --certificate-identity https://github.com/example/shop/.github/workflows/release.yml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>cosign verify IMAGE</td><td>fetches the signature from the registry and checks it against the image's digest</td><td>Exit code 0 and the signature's content as JSON, or an error: <code>no matching signatures</code>.</td></tr>
+      <tr><td>--certificate-identity</td><td><b>who</b> must have signed: the identity in the signing certificate</td><td>For Kubernetes: its release service account. For you: your CI workflow's identity. "Signed by anyone" is worthless; this flag is the point. Required since cosign 2.0.</td></tr>
+      <tr><td>--certificate-oidc-issuer</td><td>which identity provider confirmed that identity</td><td>The same name from another issuer is somebody else.</td></tr>
+      <tr><td>cosign sign IMAGE@sha256:…</td><td>signs that digest and pushes the signature to the same repository</td><td>Always sign a digest, never a tag: the tag may point elsewhere a second later. With keys instead: <code>cosign generate-key-pair</code>, <code>cosign sign --key cosign.key</code>, <code>cosign verify --key cosign.pub</code>.</td></tr>
+      <tr><td>cosign attest --type spdxjson --predicate FILE</td><td>signs a statement about the image (here: its SBOM) and stores it with the image</td><td><code>cosign verify-attestation</code> checks it.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="digests">Pin what you verified: digests</h3>
+  <p>A signature is over a digest, so the cluster must run <b>that digest</b>. <code>image: web:1.4</code> is looked up again at every pull and can change; <code>image: registry.example.com/shop/web@sha256:9b2c…</code> cannot: the runtime computes the digest of what it downloaded and refuses a mismatch (lesson <a href="../00-containers/00-02-images-registries.html#tag-digest">00-02</a>).</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get pod web -o jsonpath='{.status.containerStatuses[0].imageID}'       <span class="cm"># what really runs</span>
+<span class="out">docker.io/library/nginx@sha256:6af79ae5de407283dcea8b00d5c37ace95441fd58a8b1d2aa1ed93f5511bb18c</span></pre>
+  <p class="muted small">Example output: your digest differs. This is the value to put after <code>@</code> in the manifest.</p>
+
+  <h3 id="admission">Enforce it at the door: admission policies</h3>
+  <div class="formula wrap rule" id="admit-rule">
+    <span class="eq">a Pod is admitted ⇔ its image is from <span class="s-spec" data-sym="reg">an allowed registry</span> AND pinned by <span class="s-spec" data-sym="dig">a digest</span> AND carries <span class="s-spec" data-sym="sig">a valid signature</span> by <span class="s-spec" data-sym="who">the expected identity</span></span>
+  </div>
+  <p class="code-label">built into Kubernetes, no install: a ValidatingAdmissionPolicy that demands a digest (the lab uses this one)</p>
+  <pre class="code"><span class="k">apiVersion</span>: admissionregistration.k8s.io/v1
+<span class="k">kind</span>: ValidatingAdmissionPolicy
+<span class="k">metadata</span>:
+  <span class="k">name</span>: require-image-digest
+<span class="k">spec</span>:
+  <span class="k">failurePolicy</span>: Fail
+  <span class="k">matchConstraints</span>:
+    <span class="k">resourceRules</span>:
+    - <span class="k">apiGroups</span>: [""]
+      <span class="k">apiVersions</span>: ["v1"]
+      <span class="k">operations</span>: ["CREATE", "UPDATE"]
+      <span class="k">resources</span>: ["pods"]
+  <span class="k">validations</span>:
+  - <span class="k">expression</span>: "object.spec.containers.all(c, c.image.contains('@sha256:'))"
+    <span class="k">message</span>: "every container image must be pinned by digest (@sha256:...)"
+---
+<span class="k">apiVersion</span>: admissionregistration.k8s.io/v1
+<span class="k">kind</span>: ValidatingAdmissionPolicyBinding
+<span class="k">metadata</span>:
+  <span class="k">name</span>: require-image-digest-supply
+<span class="k">spec</span>:
+  <span class="k">policyName</span>: require-image-digest
+  <span class="k">validationActions</span>: [Deny]
+  <span class="k">matchResources</span>:
+    <span class="k">namespaceSelector</span>:
+      <span class="k">matchLabels</span>:
+        <span class="k">kubernetes.io/metadata.name</span>: supply</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>matchConstraints.resourceRules</td><td>which requests the policy looks at: creating or updating Pods</td><td>required</td><td>Matching Pods (not Deployments) catches every way a Pod is made. The price: a Deployment is accepted and its Pods are refused (as with PSA, lesson <a href="05-08-pod-security.html">05-08</a>).</td></tr>
+      <tr><td>validations[].expression</td><td>a CEL expression that must be true. Here: <b>all</b> containers have <code>@sha256:</code> in their image</td><td>required</td><td>Add the same for <code>initContainers</code> in a real policy (<code>!has(object.spec.initContainers) || …</code>). A registry rule is one more line: <code>c.image.startsWith('registry.example.com/')</code>.</td></tr>
+      <tr><td>validations[].message</td><td>the text the user sees on rejection</td><td>a generic text</td><td>Write what to do, not only what is wrong.</td></tr>
+      <tr><td>failurePolicy: Fail</td><td>if the expression cannot be evaluated, reject</td><td>Fail</td><td><code>Ignore</code> would let Pods through on errors.</td></tr>
+      <tr><td>Binding: policyName</td><td>which policy this binding switches on</td><td>required</td><td>A policy without a binding does nothing.</td></tr>
+      <tr><td>Binding: validationActions: [Deny]</td><td>what a failed check does. <code>Deny</code> = reject; <code>Warn</code> = a warning; <code>Audit</code> = an audit annotation</td><td>required</td><td>Roll out with <code>[Warn, Audit]</code> first, exactly like PSA's modes.</td></tr>
+      <tr><td>Binding: matchResources.namespaceSelector</td><td>only Namespaces with these labels</td><td>all Namespaces</td><td>Without it you would block <code>kube-system</code> too. <code>kubernetes.io/metadata.name</code> is set on every Namespace.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl -n supply run web --image=nginx
+<span class="out">The pods "web" is invalid: : ValidatingAdmissionPolicy 'require-image-digest' with binding 'require-image-digest-supply' denied request: every container image must be pinned by digest (@sha256:...)</span></pre>
+  <p class="code-label">checking the signature itself needs a controller: Sigstore's policy-controller (not installed during the course)</p>
+  <pre class="code"><span class="k">apiVersion</span>: policy.sigstore.dev/v1beta1
+<span class="k">kind</span>: ClusterImagePolicy
+<span class="k">metadata</span>:
+  <span class="k">name</span>: signed-by-our-ci
+<span class="k">spec</span>:
+  <span class="k">images</span>:
+  - <span class="k">glob</span>: "registry.example.com/shop/**"       <span class="cm"># which images this rule is about</span>
+  <span class="k">authorities</span>:
+  - <span class="k">keyless</span>:
+      <span class="k">identities</span>:                              <span class="cm"># who must have signed</span>
+      - <span class="k">issuer</span>: https://token.actions.githubusercontent.com
+        <span class="k">subject</span>: https://github.com/example/shop/.github/workflows/release.yml@refs/heads/main</pre>
+  <p class="muted small">Not in the book. Example output and example policy; the denial text is the format of ValidatingAdmissionPolicy and has not been run on the course cluster yet. The policy-controller is an admission webhook (lesson <a href="05-03-admission-control.html">05-03</a>); it acts in Namespaces that carry its opt-in label. Kyverno's <code>verifyImages</code> rule does the same job.</p>
+
+  <h3 id="workflow">The book's image promotion workflow</h3>
+  <p>"Your build pipelines should include as many of the following as possible":</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>#</th><th>The book's item</th><th>In this lesson</th></tr>
+      <tr><td>1</td><td>"Policies forcing the use of signed images"</td><td><a href="#admission">admission policies</a> · scene step 9</td></tr>
+      <tr><td>2</td><td>"Network rules restricting which nodes can push and pull images"</td><td><a href="#access">control access</a> · scene step 3</td></tr>
+      <tr><td>3</td><td>"RBAC rules protecting image repositories"</td><td><a href="#access">control access</a> · scene step 7</td></tr>
+      <tr><td>4</td><td>"Use of approved base images"</td><td><a href="#base-images">approved base images</a> · scene step 3</td></tr>
+      <tr><td>5</td><td>"Image scanning for known vulnerabilities"</td><td><a href="#scanning">scanning</a> · scene step 5</td></tr>
+      <tr><td>6</td><td>"Promotion and quarantining of images based on scan results"</td><td><a href="#scanning">scanning</a> · scene steps 5 and 7</td></tr>
+      <tr><td>7</td><td>"Review and scan infrastructure-as-code configuration files"</td><td><a href="#config-as-code">configuration as code</a></td></tr>
+    </table>
+  </div>
+  <p class="muted small">"There are more things you can do, and the list isn't supposed to represent an exact workflow."</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="project">5. Kubernetes secures its own supply chain</h2>
+  <p>The book's "Towards a more secure Kubernetes" lists what the project itself does. You are a consumer of this chain every time you install a cluster.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>The book</th><th>What it is</th><th>How you use it</th></tr>
+      <tr><td>"Starting with Kubernetes v1.26, all binary artifacts and container images used to build Kubernetes clusters are cryptographically signed."</td><td>Release binaries, tarballs and images signed with cosign (keyless); an SBOM per release</td><td><code>cosign verify-blob</code> for a downloaded <code>kubectl</code>, <code>cosign verify</code> for images (command above). At least compare the SHA-256 checksum of every download (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>).</td></tr>
+      <tr><td>"An official feed for all publicly announced Kubernetes vulnerabilities (CVEs). Since v1.27, a JSON and RSS feed that auto-refreshes when any new CVE is announced."</td><td>One machine-readable list of every CVE in Kubernetes itself</td><td>Subscribe your alerting to it; it tells you when to upgrade.</td></tr>
+      <tr><td>"Many cloud providers implement confidential computing services such as confidential virtual machines and confidential containers … to secure data in use by enabling memory encryption"</td><td>Hardware that encrypts a VM's memory, so that even the cloud's own host system cannot read it. Data is then protected at rest, in transit <b>and in use</b></td><td>"Some cloud providers even offer it as part of their hosted Kubernetes services": a node pool type you choose.</td></tr>
+      <tr><td>"An up-to-date third-party security audit of Kubernetes was published in April 2023 based on Kubernetes 1.24. It's the second report of its kind and follows on from the original in 2019."</td><td>Outside security firms reviewing Kubernetes' design and code (the 2023 audit was done by NCC Group)</td><td>"Great tools for identifying potential threats to your Kubernetes environments, as well as potential ways to mitigate them": ready-made threat models.</td></tr>
+      <tr><td>"The Cloud Native Security Whitepaper is worth reading … to level up and gain a more holistic perspective"</td><td>A CNCF document on security across the whole lifecycle: develop, distribute, deploy, run</td><td>Reading, after this module.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's sixth item, the kubelet's default seccomp profile (1.27), is in lesson <a href="05-08-pod-security.html#seccomp">05-08</a>.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>Why sign if the registry has access control?</h4><p>Access control fails silently: a leaked CI token, a compromised registry, a mirror in between. A signature is checked at the other end of the chain and does not care how the image got there.</p></div>
+    <div class="card"><h4>How do scanning and signing fit together?</h4><p>Scan first, sign last: the signature then also means "this passed our pipeline". Some teams sign the scan result as a second attestation and require both at admission.</p></div>
+    <div class="card"><h4>Where should verification happen?</h4><p>As late as possible: at admission, on every Pod creation. A check only in CI says nothing about an image someone pushed around CI.</p></div>
+    <div class="card"><h4>What about images that were fine yesterday?</h4><p>New CVEs appear for old images every day. Re-scan what is stored and running on a schedule, and rebuild on fresh bases regularly, even without code changes.</p></div>
+    <div class="card"><h4>Does <code>imagePullPolicy: Always</code> make tags safe?</h4><p>No: it makes a moved tag take effect sooner. It asks the registry at every start which digest the tag means now. Only a digest in the manifest fixes the content.</p></div>
+    <div class="card"><h4>What is signing NOT for?</h4><p>Quality, safety or freedom from vulnerabilities. And it is no help if the signing identity is too broad ("any workflow in our organization") or if nothing verifies.</p></div>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The Deployment with a tag that never gets a Pod</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n supply get deploy tagged
+<span class="out">NAME     READY   UP-TO-DATE   AVAILABLE   AGE
+tagged   0/1     0            0           25s</span>
+<span class="pr">$ </span>kubectl -n supply describe rs -l app=tagged | tail -2
+<span class="out">  Warning  FailedCreate  6s (x5 over 24s)  replicaset-controller  Error creating: pods "tagged-7b4f9c6d58-" is forbidden:
+  ValidatingAdmissionPolicy 'require-image-digest' with binding 'require-image-digest-supply' denied request: every container image must be pinned by digest (@sha256:...)</span></pre>
+    The policy matches Pods; the Deployment was accepted. <b>Fix:</b> put the digest into the Pod template (<code>image: nginx@sha256:…</code>). In CI, resolve the tag to a digest once, right after the build, and write only the digest into the manifests. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. The base image with one letter too many</strong>
+    <code>FROM ngnix:1.27</code> builds fine if someone registered that name. <b>Fix:</b> builders can reach only your registry, which mirrors the approved bases; a configuration scan flags any <code>FROM</code> outside it; base images are referenced by digest in the Containerfile too.
+  </div>
+  <div class="tryit">
+    <strong>C. Verified against "anyone"</strong>
+    A verification without <code>--certificate-identity</code> (or an admission policy whose identity is <code>.*</code>) accepts an image the attacker signed themselves: keyless signing is free for everyone. <b>Fix:</b> pin the exact workflow identity and issuer, as in the commands above.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page. Each number is a step of <a href="#pipeline">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>The <b>supply chain</b> is the path from a developer's machine to production. Containers made it "easier than ever to run dangerous code".</li>
+      <li>Public registries: protect what you push, do not trust what you pull. Official images are vetted, community images are not. Give developers a standard, frictionless way to get images.</li>
+      <li>A small set of <b>approved, hardened base images</b>; a process for exceptions; private registries (or private repositories) with role-based push and pull; nodes that reach only the registry; only the build system pushes.</li>
+      <li><b>Scan</b> in CI against CVE databases; fail the build and quarantine on critical findings; allow reviewed false positives. Scan configuration files too.</li>
+      <li><b>Sign</b> images (cosign / Sigstore) and <b>verify</b> before they run, with a policy for the whole company: at admission, for an exact identity. An SBOM lists what is inside.</li>
+      <li>Pin by <b>digest</b>: a tag can move, a digest cannot. A built-in ValidatingAdmissionPolicy can demand it.</li>
+      <li>Kubernetes itself: signed releases since 1.26, an official CVE feed, third-party audits, the CNCF security whitepaper; clouds add confidential computing.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/05-09_supply_chain/</code></strong>
+    You read the digest of a running image, write a ValidatingAdmissionPolicy and its binding that demand <code>@sha256:</code> in the Namespace <code>supply</code>, watch a Deployment with a tag get no Pods, and run one pinned by digest. Nothing is installed: the policy engine is part of the API server.
+    The README lists the scanner and cosign commands for the day you install those tools. <code>check.py</code> reads the policy, the binding, both Deployments and the Pods' image IDs.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 17: "Real-world Kubernetes security", "Security in the software delivery pipeline" (pages 274–279), and chapter 16: "Towards a more secure Kubernetes" (page 273)</strong>
+    This lesson covers the delivery pipeline section point by point and five of the six "towards a more secure Kubernetes" items. Added here, beyond the book: the pipeline as one scene with three attacks, scanner and cosign commands flag by flag, keyless signing, SBOMs and attestations, verification at admission with a built-in policy and with Sigstore's policy-controller, and the three break-its.
+    Changed since the book and labeled in place: where signatures are verified today. The book's Figures 17.1 to 17.3 are not copied; Figure 17.1 is drawn in lesson <a href="../00-containers/00-02-images-registries.html">00-02</a>.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 16–17 ·
+      <a href="https://kubernetes.io/docs/tasks/administer-cluster/verify-signed-artifacts/">kubernetes.io: Verify Signed Kubernetes Artifacts</a> (the <code>cosign verify</code> command with <code>--certificate-identity</code> and <code>--certificate-oidc-issuer</code>; "Cosign 2.0 requires" both; keyless signing of "tarballs, SPDX files, standalone binaries"; "signatures can also be verified at deploy time using sigstore policy-controller admission controller") ·
+      <a href="https://kubernetes.io/docs/reference/issues-security/official-cve-feed/">kubernetes.io: Official CVE Feed</a> ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/">kubernetes.io: Validating Admission Policy</a> (policy, binding, <code>validationActions</code>, CEL) ·
+      <a href="https://kubernetes.io/docs/concepts/containers/images/">kubernetes.io: Images</a> (tags, digests, pull policy) ·
+      <a href="https://docs.sigstore.dev/">Sigstore documentation</a> (cosign, keyless signing, the transparency log, policy-controller's <code>ClusterImagePolicy</code>) ·
+      <a href="https://trivy.dev/">Trivy documentation</a> (<code>--severity</code>, <code>--exit-code</code>, <code>--ignore-unfixed</code>, <code>.trivyignore</code>, <code>trivy config</code>, SPDX output) ·
+      <a href="https://github.com/cncf/tag-security/tree/main/security-whitepaper/v2">CNCF Cloud Native Security Whitepaper v2</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="05-08-pod-security.html"><small>◀ Back</small>05-08 · Elevation of privilege: securityContext, PSS and PSA</a>
+    <a class="next" href="05-10-isolation-iam-audit.html"><small>Next ▶</small>05-10 · Isolation, IAM and security auditing</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="05-09-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: source → build → scan → sign → registry (dev → prod) → admission → node, with three ways in for bad code ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (base, cve, sig) => ({ base, cve, sig });
+    const bad = (value) => ({ value, tone: "fail" });
+    const DETAIL = [
+      `${S("sys", "# Containerfile")}
+FROM ${S("wl", "registry.example.com/base/alpine-nginx:3.20")}
+COPY site/ /usr/share/nginx/html/
+${S("sys", "$ git push            # the CI system builds; nobody builds production images on a laptop")}
+${S("sys", "an image = the base image's layers + yours (lesson 00-02)")}`,
+      `${S("sys", "# Containerfile, after a web search for \"nginx with brotli\"")}
+FROM ${S("bad", "ngnix-brotli/ngnix:latest")}            ${S("sys", "# a community image; look at the spelling")}
+COPY site/ /usr/share/nginx/html/
+${S("sys", "the build succeeds. Inside the base, unseen:")}
+${S("bad", "/usr/local/bin/.update   →  opens a connection to a stranger's server")}
+${S("sys", "every image built on it carries it into production")}`,
+      `${S("sys", "approved bases, mirrored into your own registry:")}
+registry.example.com/base/alpine:3.20
+registry.example.com/base/alpine-nginx:3.20
+${S("sys", "builders and nodes: the firewall allows the registry, nothing else")}
+$ podman build .
+${S("ok", "Error: … ngnix-brotli/ngnix: … connection refused")}
+${S("sys", "a configuration scan flags any FROM outside registry.example.com/base/")}`,
+      `${S("sys", "the image builds on an approved base and works. Inside it:")}
+libssl3 3.3.1-r0        ${S("bad", "CVE-2024-XXXXX  CRITICAL  (fixed in 3.3.1-r1)")}
+${S("sys", "no scan step: the pipeline pushes it, and it is promoted to production")}
+${S("sys", "weeks later the CVE is exploited through the web server's TLS port")}
+${S("sys", "\"which of our 300 images have that libssl?\"  — nobody knows")}`,
+      `$ trivy image --severity CRITICAL --exit-code 1 registry.example.com/shop/web:1.4
+Total: 1 (${S("bad", "CRITICAL: 1")})   libssl3  CVE-2024-XXXXX  fixed in 3.3.1-r1
+${S("ok", "exit code 1 → the build fails; the image is quarantined, not promoted")}
+${S("sys", "rebuild on the patched base:")}
+Total: 0 (CRITICAL: 0)
+${S("sys", "a finding that does not apply to you: listed in .trivyignore, with a reason, reviewed")}
+${S("sys", "also scanned: the Containerfile and the Kubernetes YAML (trivy config .)")}`,
+      `$ IMAGE=registry.example.com/shop/web@${S("wl", "sha256:9b2c…e41a")}
+$ cosign sign $IMAGE                                   ${S("sys", "# identity: the CI workflow, valid for minutes")}
+$ cosign attest --type spdxjson --predicate sbom.spdx.json $IMAGE
+${S("sys", "in the registry, next to the image:")}
+  sha256-9b2c…e41a${S("ok", ".sig")}     the signature over the digest
+  sha256-9b2c…e41a${S("ok", ".att")}     the signed SBOM: every package and version`,
+      `${S("sys", "registry roles:")}
+  shop-dev/*    developers: push + pull      CI: push
+  shop-prod/*   ${S("ok", "CI only: push")}                 nodes: pull     developers: pull
+${S("sys", "promotion = CI copies the scanned, signed digest from dev to prod:")}
+$ skopeo copy --all docker://registry.example.com/shop-dev/web@sha256:9b2c…e41a \\
+                    docker://registry.example.com/shop-prod/web@sha256:9b2c…e41a
+${S("sys", "same bytes, same digest, the signature stays valid")}`,
+      `${S("sys", "a leaked registry token with push rights:")}
+$ podman push evil registry.example.com/shop-prod/web:1.4
+${S("bad", "the tag web:1.4 now points to sha256:66d0…13f7")}
+${S("sys", "the Deployment says  image: …/shop-prod/web:1.4  (a tag)")}
+${S("sys", "the next Pod start, on any node:")}
+kubelet  Pulling image "…/shop-prod/web:1.4"
+kubelet  ${S("bad", "Successfully pulled … sha256:66d0…13f7")}
+${S("sys", "nothing asked who built it")}`,
+      `${S("sys", "admission, on every Pod:")}
+  1. image from registry.example.com/shop-prod/ ?          ${S("ok", "yes")}
+  2. pinned by digest?   image: …/web@sha256:9b2c…e41a     ${S("ok", "yes")}
+  3. signature valid for the identity of OUR release workflow?  ${S("ok", "yes")}
+${S("sys", "the attacker's image, however it is named:")}
+${S("ok", "Error from server (BadRequest): admission webhook \"policy.sigstore.dev\" denied the request:")}
+${S("ok", "validation failed: no matching signatures")}`,
+      `$ kubectl get pod web-… -o jsonpath='{.status.containerStatuses[0].imageID}'
+registry.example.com/shop-prod/web@${S("ok", "sha256:9b2c…e41a")}
+${S("sys", "the runtime computed the digest of what it downloaded: it matches")}
+${S("sys", "the same digest that was built · scanned · signed · promoted · verified")}
+${S("sys", "new CVE next month? Search the SBOMs, rebuild on the patched base, new digest, same path")}`,
+    ];
+    K8sLab.scene($("chain-scene"), {
+      id: "chain", label: "A developer and a public registry outside; a CI pipeline that builds, scans and signs; a private registry with a dev and a prod repository; a cluster with admission and a node",
+      size: { w: 624, h: 500 }, narrow: { layout: "column", gap: 92 }, labelFit: "wrap",
+      groups: [
+        { id: "ci", label: "CI pipeline", members: ["build", "scan", "sign"] },
+        { id: "cluster", label: "Cluster", members: ["admit", "node"] },
+        { id: "reg", label: "Private registry", members: ["prod", "devrepo"] },
+      ],
+      nodes: [
+        { id: "dev", x: 60, y: 200, kind: "plumbing", icon: "user", label: "Developer", sub: "source code" },
+        { id: "pub", x: 560, y: 40, kind: "plumbing", icon: "cloud", label: "Public registry", sub: "anyone can publish", labelAt: "left" },
+        { id: "build", x: 205, y: 200, kind: "plumbing", icon: "tool", label: "Build", sub: "FROM a base image" },
+        { id: "scan", x: 345, y: 200, kind: "plumbing", icon: "search", label: "Scan", sub: "known CVEs" },
+        { id: "sign", x: 485, y: 200, kind: "plumbing", icon: "secret", label: "Sign", sub: "the digest" },
+        { id: "admit", x: 70, y: 390, kind: "plumbing", icon: "shield", label: "Admission", sub: "in the API server" },
+        { id: "node", x: 215, y: 390, kind: "plumbing", icon: "node", label: "Node", sub: "kubelet + containerd" },
+        { id: "prod", x: 365, y: 390, kind: "workload", icon: "registry", label: "prod repository", sub: "only CI pushes" },
+        { id: "devrepo", x: 505, y: 390, kind: "workload", icon: "registry", label: "dev repository", sub: "developers push" },
+      ],
+      wires: [
+        { id: "dev-build", from: "dev", to: "build", labelOffset: [0, -12] },
+        { id: "pub-build", from: "pub", to: "build", dashed: true, labelAt: 0.55, labelOffset: [0, -12] },
+        { id: "build-scan", from: "build", to: "scan", labelOffset: [0, -12] },
+        { id: "scan-sign", from: "scan", to: "sign", labelOffset: [0, -12] },
+        { id: "sign-dev", from: "sign", to: "devrepo", labelAt: 0.5, labelOffset: [34, 0] },
+        { id: "dev-prod", from: "devrepo", to: "prod", labelOffset: [0, -12] },
+        { id: "admit-node", from: "admit", to: "node", labelOffset: [0, -12] },
+        { id: "prod-node", from: "prod", to: "node", labelOffset: [0, -12] },
+        { id: "pub-prod", from: "pub", to: "prod", dashed: true, via: [[596, 120], [596, 322], [440, 322]], labelAt: 0.3, labelOffset: [-30, 0] },
+      ],
+      packets: {
+        img: { kind: "workload", label: "the image" },
+        bad: { kind: "fail", label: "bad code" },
+        ok: { kind: "actual", label: "checked / verified" },
+        src: { kind: "plumbing", label: "source, requests" },
+      },
+      metrics: [
+        { id: "base", label: "Base image" },
+        { id: "cve", label: "Critical CVEs" },
+        { id: "sig", label: "Signature" },
+      ],
+      detailTitle: "What it looks like", detailClass: "wire",
+      state: { wires: { "pub-build": { hidden: true }, "pub-prod": { hidden: true } }, nodes: { pub: { hidden: true } } },
+      steps: [
+        { name: "Build", title: "From source to an image",
+          body: ["The developer pushes source code and a Containerfile. A CI system, not a person, builds the image.", "The first line, <code>FROM</code>, picks the <b>base image</b>: an operating system and libraries that somebody else assembled.", "Everything after this step trusts what happened in it. So ask of every link: who could put bad code in here?"],
+          metrics: nums("?", "?", "none"), detail: DETAIL[0],
+          state: { focus: ["dev", "build"], wires: { "dev-build": { label: "git push", narrow: { label: "" } } },
+            flows: [{ wire: "dev-build", packet: "src", count: 1, period: 2.4 }] } },
+        { name: "Bad base", tag: "problem", title: "Break it: a base image from a stranger",
+          body: ["A developer needs a variant of nginx, searches a public registry and takes a community image. Its name is one letter away from the real one.", "The build works. Inside the base sits a small program that calls home.", "The book: \"You should not trust the images you pull from public registries.\" Community images \"do not undergo rigorous vetting\"."],
+          changes: [["!", "a backdoor in the base layer of every image built on it"]],
+          metrics: nums(bad("unknown"), "?", "none"), detail: DETAIL[1],
+          state: { focus: ["pub", "build", "dev"], nodes: { pub: { hidden: false, tone: "fail", badge: "ngnix: a look-alike", badgeTone: "fail" }, build: { badge: "builds fine", badgeTone: "fail" } },
+            wires: { "pub-build": { hidden: false, tone: "fail", label: "FROM", narrow: { label: "" } } },
+            flows: [{ wire: "pub-build", packet: "bad", count: 2, period: 2.4 }, { wire: "dev-build", packet: "src", count: 1, period: 2.4 }] } },
+        { name: "Approved", tag: "fix", title: "Fix: approved base images, from your own registry",
+          body: ["A small set of hardened base images, built from official ones, lives in your private registry.", "Builders and nodes can reach that registry and nothing else on the internet. The look-alike cannot even be downloaded.", "And it must be the easy way: if getting an approved image is slow, people \"feel the need to bypass the process\"."],
+          changes: [["+", "approved bases in the private registry"], ["~", "builders: no internet except the registry"]],
+          metrics: nums("approved", "?", "none"), detail: DETAIL[2],
+          state: { focus: ["build", "prod", "dev"], nodes: { pub: { hidden: false, badge: "blocked", badgeTone: "plumbing" }, build: { badge: "approved base", badgeTone: "actual" } },
+            wires: { "dev-build": { label: "git push", narrow: { label: "" } } },
+            flows: [{ wire: "dev-build", packet: "src", count: 1, period: 2.4 }] } },
+        { name: "CVE", tag: "problem", title: "Break it: a known vulnerability ships",
+          body: ["The base is approved, the build is clean, and one library in the image has a critical vulnerability that was published last week.", "Nothing looks at the image's contents. It is pushed and promoted.", "It is \"known\": listed in public CVE databases, with exploit code a search away."],
+          changes: [["!", "a critical CVE in production"]],
+          metrics: nums("approved", bad(1), "none"), detail: DETAIL[3],
+          state: { focus: ["build", "scan", "sign", "devrepo", "prod"], nodes: { scan: { badge: "skipped", badgeTone: "fail" }, prod: { tone: "fail", badge: "CVE inside", badgeTone: "fail" } },
+            wires: { "build-scan": { tone: "fail" }, "scan-sign": { tone: "fail" }, "sign-dev": { tone: "fail" }, "dev-prod": { tone: "fail" } },
+            flows: [{ path: ["build-scan", "scan-sign", "sign-dev", "dev-prod"], packet: "bad", count: 2, period: 4 }] } },
+        { name: "Gate", tag: "fix", title: "Fix: scan in the pipeline, and fail the build",
+          body: ["A scan step lists every package in the image and checks it against CVE databases.", "A policy decides: critical finding → the build fails and the image is quarantined. Nothing goes further.", "Findings that do not apply are marked as false positives, in a reviewed file. Containerfiles and YAML are scanned too."],
+          changes: [["+", "a scan gate: critical → build fails"], ["~", "critical CVEs 1 → 0 after a rebuild"]],
+          metrics: nums("approved", 0, "none"), detail: DETAIL[4],
+          state: { focus: ["build", "scan", "sign"], nodes: { scan: { badge: "0 critical: pass", badgeTone: "actual" } },
+            wires: { "build-scan": { label: "image", narrow: { label: "" } } },
+            flows: [{ wire: "build-scan", packet: "img", once: true, period: 1.2 }, { wire: "scan-sign", packet: "ok", once: true, delay: 1.3, period: 1.2 }], cycle: 6 } },
+        { name: "Sign", title: "Sign the digest, attach the SBOM",
+          body: ["The image's <b>digest</b> is the SHA-256 fingerprint of its content. The pipeline signs that digest with its own identity.", "The signature is stored in the registry next to the image, together with a signed SBOM: the list of everything inside.", "From now on anyone can check: these exact bytes came out of our pipeline."],
+          changes: [["+", "a signature over <code>sha256:9b2c…</code>"], ["+", "a signed SBOM"]],
+          metrics: nums("approved", 0, "signed"), detail: DETAIL[5],
+          state: { focus: ["sign", "devrepo"], nodes: { sign: { badge: "by the CI identity", badgeTone: "actual" }, devrepo: { badge: "image + .sig + SBOM", badgeTone: "actual" } },
+            wires: { "sign-dev": { label: "push", narrow: { label: "" } } },
+            flows: [{ wire: "sign-dev", packet: "ok", count: 1, period: 2.4 }] } },
+        { name: "Promote", title: "Promote: from the dev repository to prod",
+          body: ["Developers may push to dev and test repositories. Only the build system may push to production repositories.", "Promotion copies the scanned, signed digest from one to the other: same bytes, same digest, the signature stays valid.", "The book: \"promotion and quarantining of images based on scan results\"."],
+          changes: [["+", "<code>shop-prod/web@sha256:9b2c…</code>"]],
+          metrics: nums("approved", 0, "signed"), detail: DETAIL[6],
+          state: { focus: ["devrepo", "prod"], nodes: { prod: { badge: "sha256:9b2c…", badgeTone: "actual" }, devrepo: { badge: "sha256:9b2c…", badgeTone: "plumbing" } },
+            wires: { "dev-prod": { label: "copy", narrow: { label: "" } } },
+            flows: [{ wire: "dev-prod", packet: "ok", count: 1, period: 2.4 }] } },
+        { name: "Swap", tag: "problem", title: "Break it: the tag is moved",
+          body: ["An attacker gets a registry token with push rights and pushes their own image over the tag <code>web:1.4</code>.", "The Deployment names the image by <b>tag</b>. The next Pod that starts pulls whatever the tag points to now.", "Every step before this was done right, and it did not matter: nothing checked the image at the last link."],
+          changes: [["!", "<code>web:1.4</code> → the attacker's image, running in production"]],
+          metrics: nums("approved", 0, bad("not checked")), detail: DETAIL[7],
+          state: { focus: ["pub", "prod", "admit", "node"], nodes: { pub: { hidden: false, tone: "fail", label: "Attacker", sub: "a leaked push token", badge: "pushes web:1.4", badgeTone: "fail" }, prod: { tone: "fail", badge: "tag moved", badgeTone: "fail" }, admit: { badge: "no policy", badgeTone: "fail" }, node: { badge: "runs it", badgeTone: "fail" } },
+            groups: { reg: { tone: "fail" } },
+            wires: { "pub-prod": { hidden: false, tone: "fail", label: "push", narrow: { label: "" } }, "prod-node": { tone: "fail", label: "by tag", narrow: { label: "" } }, "admit-node": { tone: "fail" } },
+            flows: [{ wire: "pub-prod", packet: "bad", once: true, period: 1.4 }, { wire: "prod-node", packet: "bad", count: 2, period: 2.6, delay: 1.5 }] } },
+        { name: "Verify", tag: "fix", title: "Fix: verify at admission, pin the digest",
+          body: ["An admission policy checks every new Pod: is the image from our registry, pinned by <b>digest</b>, and signed by <b>our pipeline's identity</b>?", "The attacker's image has no such signature. The Pod is rejected before any node hears of it.", "And a manifest with a digest cannot be redirected at all: the bytes either match or the pull fails."],
+          changes: [["+", "admission: registry + digest + signature"], ["~", "the swapped image: denied"]],
+          metrics: nums("approved", 0, "verified"), detail: DETAIL[8],
+          state: { focus: ["prod", "admit", "node"], nodes: { pub: { hidden: false, label: "Attacker", sub: "a leaked push token", badge: "image refused", badgeTone: "plumbing" }, admit: { badge: "checks signature", badgeTone: "actual" }, prod: { badge: "signed digest", badgeTone: "actual" }, node: { badge: "gets no bad Pod", badgeTone: "actual" } },
+            wires: { "admit-node": { label: "verified only", narrow: { label: "" } } },
+            flows: [{ wire: "admit-node", packet: "ok", count: 1, period: 2.6 }] } },
+        { name: "Run", title: "The node runs exactly what was verified",
+          body: ["The kubelet asks containerd for the image by digest. The runtime downloads it, computes the digest itself and compares.", "The digest that runs is the one that was built, scanned, signed, promoted and verified.", "Next month a new CVE appears: search the SBOMs, rebuild on the patched base, and the new digest takes the same path."],
+          changes: [["+", "a Pod running <code>sha256:9b2c…</code>"]],
+          metrics: nums("approved", 0, "verified"), detail: DETAIL[9],
+          state: { focus: ["prod", "node", "admit"], nodes: { node: { badge: "digest matches", badgeTone: "actual" }, admit: { badge: "admitted", badgeTone: "actual" } },
+            wires: { "prod-node": { label: "by digest", narrow: { label: "" } } },
+            flows: [{ wire: "admit-node", packet: "ok", once: true, period: 1.1 }, { wire: "prod-node", packet: "img", once: true, delay: 1.2, period: 1.3 }], cycle: 6 } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "05-09");
+
+  /* ── 4. the scan gate: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("gate-rule"), {
+      says: `A scan only protects you if it can <b>stop</b> the pipeline. The gate counts the critical findings that are left after your reviewed exceptions, and fails the build when there are more than the policy allows.`,
+      readAloud: ["the build fails if", { say: "the critical findings", key: "found" }, "minus", { say: "the accepted false positives", key: "fp" }, "are more than", { say: "what the policy allows", key: "allow" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("fail", "findings"), name: "critical CVEs found in the image", key: "found", means: "Packages whose version is listed as vulnerable in a CVE database.", example: "libssl3 3.3.1-r0" },
+        { symbol: P("plumbing", "false positives"), name: "findings you reviewed and excluded", key: "fp", means: "The vulnerable code is there but cannot be reached in your use. Listed in a file, with a reason.", example: "the book's Python TLS wildcard case" },
+        { symbol: P("spec", "allowed"), name: "the policy's threshold", key: "allow", means: "How many counted critical findings may ship.", example: "0" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the exit code is the gate. A scanner that prints findings and exits 0 is a report, not a control.`,
+      parts: [
+        { key: "found", fig: "found", means: "What the scanner reports.", depends: "the image's packages and today's CVE database" },
+        { key: "fp", fig: "fp", means: "What you decided to ignore.", depends: "your review" },
+        { key: "allow", fig: "allow over", means: "The line, and what is over it.", depends: "your policy" },
+      ],
+      figureTitle: "Watch the gate decide",
+      figure: { kind: "ladder", data: () => ({ found: 1, fp: 0, allow: 0 }),
+        rows: [
+          { key: "found", label: "critical found", kind: "fail", unit: "cve", digits: 0, calc: (d) => d.found, how: () => "the scanner's count" },
+          { key: "fp", label: "false positives", kind: "plumbing", unit: "cve", digits: 0, calc: (d) => Math.min(d.fp, d.found), how: () => "your reviewed exceptions" },
+          { key: "left", label: "counted", kind: "fail", unit: "cve", digits: 0, total: true, calc: (d, v) => d.found - v.fp, how: (d, v, t) => `${t(d.found)} − ${t(v.fp)}` },
+          { key: "allow", label: "allowed", kind: "spec", unit: "cve", digits: 0, calc: (d) => d.allow, how: () => "the policy" },
+          { key: "over", label: "over the line", kind: "fail", unit: "cve", digits: 0, calc: (d, v) => Math.max(0, v.left - d.allow), how: (d, v, t) => `max(0, ${t(v.left)} − ${t(d.allow)})`,
+            format: (value) => (value > 0 ? "FAILS" : "passes") },
+        ],
+        results: [{ token: "over", label: "the build", kind: "spec" }], digits: 0 },
+      steps: [
+        { stage: "found", title: "Found", html: `The scanner reports <b>{found}</b> critical finding(s).` },
+        { stage: "fp", title: "Exceptions", html: `<b>{fp}</b> of them are reviewed false positives.` },
+        { stage: "left", title: "Counted", html: `{found} − {fp} = <b>{left}</b> count.` },
+        { stage: "allow", title: "Allowed", html: `The policy allows <b>{allow}</b>.` },
+        { stage: "over", title: "Verdict", html: `{left} counted, {allow} allowed: the build <b>{over.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "rebuild on the patched base", set: { found: 0 }, step: 4, html: `Found {found} (before: {found.before}): the build <b>{over.text}</b>. The real fix.` },
+        { label: "mark it as a false positive", set: { fp: 1 }, step: 4, html: `Counted {left}: the build <b>{over.text}</b>. The vulnerable library is still in the image; you decided it cannot be reached. The book's Python example.` },
+        { label: "three new CVEs appear", set: { found: 4 }, step: 4, html: `Found {found}, counted {left}: the build <b>{over.text}</b>. The same image that passed yesterday.` },
+        { label: "a policy that allows 5", set: { found: 4, allow: 5 }, step: 4, html: `Counted {left}, allowed {allow}: the build <b>{over.text}</b>. A gate that never closes.` },
+      ],
+      whatIfReset: "Back to: 1 critical, 0 allowed",
+      why: [
+        `<b>Why fail the build and not just warn?</b> Warnings scroll by. A failed build is fixed before lunch.`,
+        `<b>Why allow false positives at all?</b> Without a way to record a reviewed exception, teams switch the whole gate off the first time it blocks a release for nothing.`,
+      ],
+      again: [
+        { href: "#chain-5", label: "Scene, step 5", note: "the gate in the pipeline." },
+        { href: "#scanning", label: "The scanner's flags", note: "<code>--exit-code 1</code> is the gate." },
+      ],
+    });
+  }
+
+  /* ── 4b. admission verification: a "👁 See it" explainer (figure kind "html") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const OURS = "registry.example.com/shop-prod/", DIG = "@sha256:9b2c…e41a";
+    const CHECKS = [
+      { key: "reg", name: "allowed registry", pass: (S) => S.image.startsWith(OURS), why: (S) => `image must start with ${OURS}`, okText: "from our registry" },
+      { key: "dig", name: "pinned by digest", pass: (S) => S.image.includes("@sha256:"), why: () => "every container image must be pinned by digest (@sha256:...)", okText: "the content is fixed" },
+      { key: "sig", name: "has a signature", pass: (S) => S.signer !== "", why: () => "no matching signatures", okText: "a signature is stored with the image" },
+      { key: "who", name: "signed by our release workflow", pass: (S) => S.signer === "ci", why: () => "none of the expected identities matched what was in the certificate", okText: "the identity is the one the policy names" },
+    ];
+    const run = (S) => { const k = CHECKS.findIndex((c) => !c.pass(S)); return { failAt: k, ok: k < 0 }; };
+    K8sLab.explain($("admit-rule"), {
+      says: `Four questions, asked of every new Pod's image. All four must be answered with yes. The first no ends the request with an error that says which question failed.`,
+      readAloud: ["a Pod is admitted if and only if its image is from", { say: "an allowed registry,", key: "reg" }, "and pinned by", { say: "a digest,", key: "dig" }, "and carries", { say: "a valid signature", key: "sig" }, "by", { say: "the expected identity", key: "who" }],
+      symbolsTitle: "The four checks",
+      symbols: [
+        { symbol: P("spec", "registry"), name: "where it comes from", key: "reg", means: "A prefix match on the image name. Built-in admission policies can do this.", example: "registry.example.com/shop-prod/" },
+        { symbol: P("spec", "digest"), name: "which bytes", key: "dig", means: "<code>@sha256:…</code> in the image reference. Built-in admission policies can do this.", example: "web@sha256:9b2c…" },
+        { symbol: P("spec", "signature"), name: "is it signed", key: "sig", means: "A signature object in the registry for that digest. Needs a policy controller.", example: "sha256-9b2c….sig" },
+        { symbol: P("spec", "identity"), name: "signed by whom", key: "who", means: "The certificate's identity and issuer must be the ones in the policy.", example: "…/release.yml@refs/heads/main" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> checks 1 and 2 look at the <b>name</b>; checks 3 and 4 look at <b>proof</b>. Names alone can be imitated inside a compromised registry; proof cannot.`,
+      parts: CHECKS.map((c) => ({ key: c.key, fig: c.key, means: c.okText + ".", depends: c.key === "reg" || c.key === "dig" ? "the manifest" : "the registry and the signer" })),
+      figureTitle: "Admit or deny",
+      figure: { kind: "html", label: "An image reference checked by four admission rules in order: registry, digest, signature, signer identity; the first failing rule denies the Pod",
+        data: () => ({ image: OURS + "web" + DIG, signer: "ci" }), stages: ["reg", "dig", "sig", "who", "verdict"],
+        render: (S, shown, h) => {
+          const R = run(S);
+          const rows = CHECKS.map((c, k) => h.row({ fig: c.key, at: k + 1, n: k + 1, label: "", kind: "spec",
+            state: shown <= k ? "off" : (R.failAt === k ? "bad" : (R.failAt >= 0 && k > R.failAt ? "skip" : "win")),
+            value: `<b>${c.name}</b> · ${R.failAt === k ? "no" : (R.failAt >= 0 && k > R.failAt ? "not asked" : "yes: " + c.okText)}` })).join("");
+          const out = shown >= 5 ? h.out({ fig: "out", at: 5, tone: R.ok ? undefined : "bad",
+            html: R.ok ? `<code>pod/web created</code>` : `<b>denied</b>: ${h.esc(CHECKS[R.failAt].why(S))}`,
+            note: R.ok ? "The node will pull exactly this digest." : `Check ${R.failAt + 1} of 4 failed. Nothing was stored; no node pulled anything.` }) : "";
+          return h.cmd(`image: ${S.image}`) + rows + out;
+        },
+        values: (S) => { const R = run(S); return { verdict: R.ok ? "admitted" : "denied", at: R.ok ? "–" : `check ${R.failAt + 1}: ${CHECKS[R.failAt].name}` }; },
+        results: (S) => { const R = run(S); return [{ label: "Pod", kind: R.ok ? "actual" : "fail", value: R.ok ? "admitted" : "denied" }]; } },
+      steps: [
+        { stage: "reg", title: "Registry", html: `Is the image from our registry?` },
+        { stage: "dig", title: "Digest", html: `Is it pinned by digest?` },
+        { stage: "sig", title: "Signature", html: `Is there a signature for that digest?` },
+        { stage: "who", title: "Identity", html: `Was it signed by our release workflow?` },
+        { stage: "verdict", title: "Verdict", html: `The Pod is <b>{verdict}</b>. Stopped at: {at}.` },
+      ],
+      whatIf: [
+        { label: "image: nginx", set: { image: "nginx", signer: "" }, step: 4, html: `<b>{verdict}</b> at {at}. A public image by tag fails the very first question.` },
+        { label: "our registry, by tag", set: { image: OURS + "web:1.4" }, step: 4, html: `<b>{verdict}</b> at {at}. This is the manifest of scene step 8: the tag could be moved.` },
+        { label: "our registry, digest, unsigned", set: { image: OURS + "web@sha256:66d0…13f7", signer: "" }, step: 4, html: `<b>{verdict}</b> at {at}. The attacker's push: right name, no proof.` },
+        { label: "signed by the attacker", set: { image: OURS + "web@sha256:66d0…13f7", signer: "other" }, step: 4, html: `<b>{verdict}</b> at {at}. Anyone can sign; only one identity is accepted. Break-it C.` },
+      ],
+      whatIfReset: "Back to our signed image",
+      why: [
+        `<b>Why at admission?</b> It is the last gate every Pod passes, however the manifest reached the cluster.`,
+        `<b>Why all four?</b> Each closes what the one before leaves open: a right name with wrong bytes, right bytes nobody vouched for, a voucher who is not you.`,
+      ],
+      again: [
+        { href: "#chain-9", label: "Scene, step 9", note: "the swapped image, denied." },
+        { href: "#admission", label: "The two policies", note: "the built-in one for digests, policy-controller for signatures." },
+        { href: "05-03-admission-control.html#policies", label: "05-03 · admission policies", note: "CEL, bindings, validation actions." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

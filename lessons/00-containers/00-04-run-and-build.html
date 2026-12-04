@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>00-04 · Run and build containers with podman</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: the Containerfile and the flags you type are orange (what you ask for); image layers, the container
+       and its volume are blue; podman, the registry and settings are gray; traffic from outside is pink; the container's own port is teal. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .cli td:first-child { font-family: var(--mono); white-space: nowrap; font-weight: 700; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="00-01-why-containers.html">00-01 Why containers</a>
+  <a href="00-02-images-registries.html">00-02 Images</a>
+  <a href="00-03-namespaces-cgroups.html">00-03 Namespaces + cgroups</a>
+  <a href="00-04-run-and-build.html">00-04 Run + build</a>
+  <a href="00-05-why-orchestration.html">00-05 Why orchestration</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 00 · Lesson 04 · ~60 min</span>
+  <h1>Run and build containers with podman</h1>
+  <p class="lede">Now the daily work. You write a <b>Containerfile</b>, build an image from it, run it with a published port, an environment variable and a volume, look inside, and push it to a registry.
+    Every flag here comes back in Kubernetes as a YAML field, so learn what each one does to the container, not just how to type it.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">what you ask for: the Containerfile, your flags</span>
+    <span class="chip c-workload">your workload: image layers, the container, its data</span>
+    <span class="chip c-plumbing">plumbing: podman, registry, settings</span>
+    <span class="chip c-extnet">traffic from outside the container</span>
+    <span class="chip c-podnet">the container's own port</span>
+    <span class="chip c-actual">running, answered</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Not in the book: <i>The Kubernetes Book</i> uses ready-made images and never builds or runs one outside a cluster. But it expects you to read <code>image:</code>, <code>ports:</code>, <code>env:</code>, <code>command:</code>, <code>args:</code> and <code>volumeMounts:</code>
+    in its Pod manifests from chapter 4 on. Each of those is one flag of this lesson.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="build-flow">1. See it: from a Containerfile to a request that gets an answer</h2>
+  <p>Six lines of text become an image; the image becomes a running container you can reach on a port. Then two things everyone breaks in the first week, and the last step: push. Twelve steps.</p>
+  <div class="card">
+    <div id="build-scene"></div>
+    <p class="muted small">Build times and layer counts are round example numbers. The app is the lab's <code>app.py</code>: a 30-line web server from Python's standard library that listens on port 8000.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Build once</h4><p>The image is made on one machine, by a recipe that is in version control. Nobody "sets up a server" any more.</p></div>
+    <div class="card"><h4>Configure at run time</h4><p>The same image runs in test and in production. What differs comes from outside: a port mapping, environment variables, a mounted volume.</p></div>
+    <div class="card"><h4>Containers are cattle</h4><p>You never repair a running container. You fix the Containerfile, build a new image, and replace the container. Anything that must survive lives in a volume.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>"How do I run this service?" was a wiki page: install these packages, copy these files, edit this config, open this port. Every server was set up slightly differently, and nobody could rebuild one from memory.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>A <b>build file</b> turns the wiki page into a program: reviewed, repeatable, cached step by step. A <b>run command</b> with explicit flags makes every connection to the outside world (ports, files, settings) visible on one line.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>On your machine while developing; in CI, where every commit builds and pushes an image; and, translated field by field, in every Pod spec.</p></div>
+  </div>
+  <div class="callout why">
+    <strong>Why podman, when the world says "docker"?</strong>
+    podman ships with Fedora, needs <b>no daemon</b> (each container is a child of your own shell or systemd, not of a root service) and runs <b>rootless</b> by default (<a href="00-03-namespaces-cgroups.html#user-ns">lesson 00-03</a>).
+    Its command line is Docker's on purpose: the same verbs, the same flags, the same image format. Everything on this page works with <code>docker</code> in place of <code>podman</code>; differences are listed in <a href="#docker">section 7</a>.
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="containerfile">3. The Containerfile, line by line</h2>
+  <p>A build file is named <code>Containerfile</code> (podman's name) or <code>Dockerfile</code> (the original); both tools read both, and the syntax is the same. Each line is one <b>instruction</b>.</p>
+  <pre class="code"><span class="cm"># Containerfile</span>
+<span class="k">FROM</span> docker.io/library/python:3.13-alpine
+<span class="k">RUN</span> apk add --no-cache curl \
+ &amp;&amp; adduser -D -u 10001 app \
+ &amp;&amp; mkdir /data &amp;&amp; chown app /data
+<span class="k">WORKDIR</span> /app
+<span class="k">COPY</span> app.py .
+<span class="k">ENV</span> GREETING="hello"
+<span class="k">EXPOSE</span> 8000
+<span class="k">USER</span> 10001
+<span class="k">ENTRYPOINT</span> ["python3", "app.py"]
+<span class="k">CMD</span> ["--port", "8000"]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Instruction</th><th>What it does</th><th>Adds a layer?</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>FROM image</td><td>the base image: every layer of it becomes the bottom of yours</td><td>reuses the base's</td><td>Required, first. <code>FROM scratch</code> = start empty. Write the full name and a real version tag (or a digest): <code>FROM python</code> means <code>latest</code>, and your build changes under you (<a href="00-02-images-registries.html#tag-digest">lesson 00-02</a>).</td></tr>
+      <tr><td>RUN command</td><td>runs a command in a temporary container on top of the layers so far, and saves the files it changed as a new layer</td><td>yes</td><td>This is where packages are installed. Chain related commands with <code>&amp;&amp;</code> and clean up in the <b>same</b> RUN: a later layer cannot shrink an earlier one. Needs whatever the command needs (here: network for <code>apk</code>).</td></tr>
+      <tr><td>WORKDIR /app</td><td>sets the working directory for the following instructions and for the container; creates it if missing</td><td>yes, if it creates the directory</td><td>Without it everything happens in <code>/</code>.</td></tr>
+      <tr><td>COPY src dest</td><td>copies files from the <b>build context</b> (the directory you build from) into the image</td><td>yes</td><td>Only files in the context can be copied. <code>COPY . .</code> copies everything, secrets and <code>.git</code> included, unless a <code>.containerignore</code> / <code>.dockerignore</code> file excludes them. (<code>ADD</code> is COPY plus URL download and archive unpacking: prefer COPY.)</td></tr>
+      <tr><td>ENV KEY=value</td><td>a default environment variable for build steps after it and for the container</td><td>no: config only</td><td>Override at run time with <code>-e</code>. Never put secrets here: they are readable in the image's config.</td></tr>
+      <tr><td>EXPOSE 8000</td><td><b>documents</b> which port the app listens on</td><td>no: config only</td><td>It publishes nothing. Without <code>-p</code> the port is not reachable from the host. Tools and people read it.</td></tr>
+      <tr><td>USER 10001</td><td>the user the following instructions and the container's process run as</td><td>no: config only</td><td>Without it the process is root (uid 0) inside the container. A numeric id works even where the name is unknown, and lets Kubernetes check "runs as non-root".</td></tr>
+      <tr><td>ENTRYPOINT ["python3", "app.py"]</td><td>the program the container always starts</td><td>no: config only</td><td>Use the JSON (<b>exec</b>) form: the program itself becomes PID 1 and gets the stop signal. The plain-text (<b>shell</b>) form wraps it in <code>/bin/sh -c</code>; the shell is PID 1 and does not pass SIGTERM on.</td></tr>
+      <tr><td>CMD ["--port", "8000"]</td><td>default arguments, appended to ENTRYPOINT. With no ENTRYPOINT, CMD is the whole default command</td><td>no: config only</td><td>Whatever you write after the image name in <code>podman run</code> replaces CMD.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Other instructions you will meet: <code>ARG</code> (a build-time variable), <code>LABEL</code> (metadata), <code>VOLUME</code> (declares a mount point), <code>HEALTHCHECK</code> (ignored by Kubernetes, which has probes),
+    and a second <code>FROM</code> for <b>multi-stage builds</b> (compile in a big image, copy the result into a small one).</p>
+
+  <h3 id="cmd-entrypoint">ENTRYPOINT and CMD: what actually starts</h3>
+  <div class="formula wrap rule" id="cmd-formula">
+    <span class="eq">PID 1 = <span class="s-workload" data-sym="ep">program</span> + <span class="s-spec" data-sym="args">arguments</span></span>
+    <span class="eq"><span class="s-workload" data-sym="ep">program</span>: <code>--entrypoint</code> flag, else the image's ENTRYPOINT &nbsp;·&nbsp; <span class="s-spec" data-sym="args">arguments</span>: words after the image name, else the image's CMD</span>
+  </div>
+  <div class="callout">
+    <strong>The same two knobs in Kubernetes, under other names</strong>
+    A container's <code>command:</code> replaces the image's <b>ENTRYPOINT</b>; <code>args:</code> replaces its <b>CMD</b>. (Not the other way round: Kubernetes' <code>command</code> is not Docker's CMD.) Leave both out and the image's own values are used.
+    You set them in <a href="../02-workloads/02-03-pod-manifests.html#pod-yml">lesson 02-03</a>.
+  </div>
+
+  <h3 id="cache">The build cache: why instruction order matters</h3>
+  <div class="formula wrap rule" id="cache-formula">
+    <span class="eq">a step is <span class="s-actual" data-sym="hit">reused from the cache</span> when: <span class="s-plumbing" data-sym="prev">every step before it was reused</span> and <span class="s-spec" data-sym="same">its own input is unchanged</span></span>
+  </div>
+  <p>"Input" is the instruction's text, and for <code>COPY</code> the content of the copied files. One changed step invalidates <b>every step after it</b>. So: put what changes rarely (the base, system packages, dependencies) at the top, and what changes on every commit (your code) at the bottom.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="run">4. <code>podman run</code>: connecting a container to the outside</h2>
+  <p>A container starts sealed: own network, own filesystem, own environment (<a href="00-03-namespaces-cgroups.html">lesson 00-03</a>). Three flags open it up on purpose.</p>
+  <div class="pair">
+    <div class="card comp c-extnet" id="ports">
+      <h4>Ports <code>-p 8080:8000</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>Publishes a container port on the host: connections to <b>host</b> port 8080 are forwarded to port 8000 <b>inside</b> the container's network namespace.</dd>
+        <dt>Why built</dt><dd>The container's network is private. Without a mapping nothing outside can connect to it, and two containers could never both use port 8000 on one host.</dd>
+        <dt>Where</dt><dd>Local development and single-host setups. In Kubernetes a <b>Service</b> does this job; a Pod's <code>containerPort</code> is, like EXPOSE, only information.</dd>
+        <dt>How</dt><dd>Format <code>[hostIP:][hostPort:]containerPort[/protocol]</code>. podman (rootless: a helper named <code>pasta</code>) listens on the host port and passes the traffic in. No host port given = a random free one (<code>podman port</code> shows it).</dd>
+        <dt>Not for</dt><dd>Container-to-container traffic on one user-defined network: those reach each other by name and container port directly.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-workload" id="volumes">
+      <h4>Volumes <code>-v lab-data:/data</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A directory that lives <b>outside</b> the container's writable layer and is mounted into it. A <b>named volume</b> (<code>lab-data</code>) is managed by podman; a <b>bind mount</b> (<code>/host/path:/data</code>) is a host directory you choose.</dd>
+        <dt>Why built</dt><dd>The writable layer dies with the container (<a href="00-01-why-containers.html#break-it">lesson 00-01, break-it B</a>). Databases, uploads and anything else worth keeping need a place that outlives it.</dd>
+        <dt>Where</dt><dd>Named volumes for data; bind mounts for source code while developing and for config files. Kubernetes: <code>volumes</code> + <code>volumeMounts</code> (Module 04).</dd>
+        <dt>How</dt><dd>One more mount in the container's mount namespace. Format <code>source:destination[:options]</code>; options: <code>ro</code> (read-only), <code>Z</code> (relabel for SELinux, private), <code>U</code> (chown to the container's user).</dd>
+        <dt>Not for</dt><dd>Sharing live data between hosts, or shipping files that belong in the image. A volume is empty on a new machine.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-spec" id="env">
+      <h4>Environment <code>-e GREETING=hi</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>Sets an environment variable for the container's process, on top of (or instead of) the image's <code>ENV</code> defaults.</dd>
+        <dt>Why built</dt><dd>So one image runs everywhere: the database address, the log level, a feature switch come from the environment, not from the build.</dd>
+        <dt>Where</dt><dd>Everywhere. Kubernetes: <code>env:</code>, and ConfigMaps and Secrets that fill it (Module 04).</dd>
+        <dt>How</dt><dd><code>-e KEY=value</code>; <code>-e KEY</code> alone copies the host's value; <code>--env-file file</code> reads many.</dd>
+        <dt>Not for</dt><dd>Secrets you care about: environment variables show in <code>podman inspect</code> and are inherited by every child process.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Port mapping in one rule</h4>
+      <div class="formula wrap rule" id="port-formula">
+        <span class="eq"><code>-p</code> <span class="s-extnet" data-sym="host">hostPort</span> : <span class="s-podnet" data-sym="ctr">containerPort</span></span>
+        <span class="eq">reachable when: the <span class="s-extnet" data-sym="host">host port</span> is free <b>and</b> the app <span class="s-workload" data-sym="app">listens</span> on the <span class="s-podnet" data-sym="ctr">container port</span></span>
+      </div>
+      <p class="muted small">Left of the colon is your machine; right of it is inside the container. The right side must be the port the app really listens on.</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does <code>podman stop</code> stop a container?</h4><p>SIGTERM to PID 1, wait 10 seconds (<code>-t</code> changes it), then SIGKILL. An app that handles SIGTERM exits cleanly at once; one that ignores it costs you the full 10 seconds and loses unsaved work. Kubernetes does the same, with 30 seconds.</p></div>
+    <div class="card"><h4>Where do the logs come from?</h4><p>From the process's <b>stdout and stderr</b>. podman captures them; <code>podman logs</code> prints them. So a containerized app logs to the terminal, not to a file. <code>kubectl logs</code> works the same way.</p></div>
+    <div class="card"><h4>Why is my image 1 GB?</h4><p>A big base, build tools left in, package caches not cleaned in the same RUN, or <code>COPY . .</code> with a <code>node_modules</code> or <code>.git</code> directory. <code>podman history</code> shows which step added what.</p></div>
+    <div class="card"><h4>Why run as non-root if root is mapped to me anyway?</h4><p>Rootless mapping protects the <b>host</b>. Non-root inside protects the <b>container's own files</b> from the app, and the image will also run on clusters that forbid root containers.</p></div>
+    <div class="card"><h4>Where did my container go after a reboot?</h4><p>Nothing restarts it: podman has no daemon. <code>--restart</code> policies work while your session lives; for boot-time start you hand the container to systemd (a Quadlet <code>.container</code> file). On many hosts, that job belongs to an orchestrator: <a href="00-05-why-orchestration.html">lesson 00-05</a>.</p></div>
+    <div class="card"><h4>What is podman NOT for?</h4><p>Running your production across several machines: it knows one host. It will not move a container when a server dies, spread replicas, or roll out a new version without a gap.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hands-on">6. Hands-on: build it, run it, look inside</h2>
+  <div class="book-vs"><b>The book; here</b> The book's sample app is the ready-made image <code>nigelpoulton/k8sbook:1.0</code>. Here you build your own small image first, so that nothing about an image is a black box when you meet the book's.
+    Files: <code>Containerfile</code> and <code>app.py</code> in the lab folder.</div>
+
+  <h3>Build</h3>
+  <pre class="code"><span class="pr">$ </span>podman build -t localhost/lab-web:1.0 .
+<span class="out">STEP 1/9: FROM docker.io/library/python:3.13-alpine
+STEP 2/9: RUN apk add --no-cache curl  &amp;&amp; adduser -D -u 10001 app  &amp;&amp; mkdir /data &amp;&amp; chown app /data
+(1/9) Installing brotli-libs (1.1.0-r2)
+…
+--&gt; 5b0e7c1f4a2d
+STEP 3/9: WORKDIR /app
+--&gt; 91c3aa06d7be
+STEP 4/9: COPY app.py .
+--&gt; e27d4c9b1f03
+STEP 5/9: ENV GREETING="hello"
+…
+STEP 9/9: CMD ["--port", "8000"]
+COMMIT localhost/lab-web:1.0
+--&gt; 7d9f2a4c81e6
+Successfully tagged localhost/lab-web:1.0</span>
+<span class="pr">$ </span>podman build -t localhost/lab-web:1.0 .          <span class="cm"># again, nothing changed</span>
+<span class="out">STEP 2/9: RUN apk add --no-cache curl  &amp;&amp; adduser -D -u 10001 app  &amp;&amp; mkdir /data &amp;&amp; chown app /data
+--&gt; Using cache 5b0e7c1f4a2d…
+…</span></pre>
+  <p class="muted small">Example output, shortened; IDs are illustrative. <code>--&gt; Using cache</code> on every step = nothing was rebuilt.</p>
+  <div class="table-scroll">
+    <table class="fields cli">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>build</td><td>runs the instructions of the build file, top to bottom</td><td>file: <code>./Containerfile</code>, else <code>./Dockerfile</code></td><td><code>-f path</code> names another file.</td></tr>
+      <tr><td>-t name:tag</td><td>tags the result</td><td>no name: only an ID</td><td>podman stores a name without a registry as <code>localhost/…</code>. Repeat <code>-t</code> for several tags.</td></tr>
+      <tr><td>.</td><td>the <b>build context</b>: the directory whose files COPY may read</td><td>required</td><td>Everything in it is scanned. Build from a small directory, or add a <code>.containerignore</code>.</td></tr>
+      <tr><td>--no-cache</td><td>rebuild every step</td><td>cache on</td><td>Use it to pick up new packages when a RUN line did not change.</td></tr>
+      <tr><td>--pull=always</td><td>ask the registry for a newer base under the same tag</td><td><code>missing</code>: only if not local</td><td>Without it, your base stays the one you pulled months ago.</td></tr>
+    </table>
+  </div>
+
+  <h3>Run</h3>
+  <pre class="code"><span class="pr">$ </span>podman run -d --name lab-web -p 8080:8000 -e GREETING="hi from podman" -v lab-data:/data localhost/lab-web:1.0
+<span class="out">c41f9d0e7a52…</span>
+<span class="pr">$ </span>podman ps
+<span class="out">CONTAINER ID  IMAGE                  COMMAND      CREATED        STATUS        PORTS                   NAMES
+c41f9d0e7a52  localhost/lab-web:1.0  --port 8000  5 seconds ago  Up 5 seconds  0.0.0.0:8080-&gt;8000/tcp  lab-web</span>
+<span class="pr">$ </span>curl -s localhost:8080
+<span class="out">hi from podman · request 1 · served by c41f9d0e7a52 as uid 10001</span>
+<span class="pr">$ </span>curl -s localhost:8080
+<span class="out">hi from podman · request 2 · served by c41f9d0e7a52 as uid 10001</span></pre>
+  <p class="muted small">Example output. The COMMAND column shows only the CMD part; the full command line is <code>python3 app.py --port 8000</code>. The app counts requests in <code>/data/hits.txt</code>, on the volume.</p>
+  <div class="table-scroll">
+    <table class="fields cli">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>What breaks without it</th><th>Kubernetes field</th></tr>
+      <tr><td>-d</td><td>detached: background, print the ID</td><td>foreground</td><td>Your terminal is the container's output until it exits.</td><td>(always)</td></tr>
+      <tr><td>--name lab-web</td><td>a fixed name</td><td>a random name</td><td>You look up the ID each time.</td><td><code>metadata.name</code></td></tr>
+      <tr><td>-p 8080:8000</td><td>host port 8080 → container port 8000</td><td>nothing published</td><td><code>curl localhost:8080</code>: connection refused.</td><td>a Service</td></tr>
+      <tr><td>-e KEY=value</td><td>environment variable</td><td>the image's ENV</td><td>The app greets with the built-in "hello".</td><td><code>env:</code></td></tr>
+      <tr><td>-v lab-data:/data</td><td>mount the named volume <code>lab-data</code> at <code>/data</code>; created if missing</td><td>no volume</td><td>The counter restarts at 1 with every new container.</td><td><code>volumes:</code> + <code>volumeMounts:</code></td></tr>
+      <tr><td>--rm</td><td>remove the container when it exits</td><td>kept, as <code>Exited</code></td><td>Stopped containers pile up.</td><td></td></tr>
+      <tr><td>-it</td><td><code>-i</code> keep stdin open, <code>-t</code> give it a terminal: for an interactive shell</td><td>off</td><td>A shell exits at once.</td><td><code>stdin:</code> <code>tty:</code></td></tr>
+      <tr><td>--restart on-failure</td><td>restart the container when its process exits non-zero</td><td><code>no</code></td><td>A crashed container stays down.</td><td><code>restartPolicy:</code></td></tr>
+    </table>
+  </div>
+
+  <h3>Look inside</h3>
+  <pre class="code"><span class="pr">$ </span>podman logs lab-web                          <span class="cm"># what the process wrote to stdout / stderr; -f follows</span>
+<span class="out">listening on 0.0.0.0:8000 as uid 10001, greeting 'hi from podman'
+10.0.2.100 - - [02/Dec/2026 10:31:07] "GET / HTTP/1.1" 200 -</span>
+<span class="pr">$ </span>podman exec lab-web id                       <span class="cm"># one more process inside the running container</span>
+<span class="out">uid=10001(app) gid=10001(app) groups=10001(app)</span>
+<span class="pr">$ </span>podman exec -it lab-web sh                   <span class="cm"># an interactive shell; exit leaves the container running</span>
+<span class="pr">$ </span>podman top lab-web                           <span class="cm"># its processes, seen from the host</span>
+<span class="pr">$ </span>podman port lab-web
+<span class="out">8000/tcp -&gt; 0.0.0.0:8080</span>
+<span class="pr">$ </span>podman inspect lab-web --format '{{.Config.User}} {{.Config.Entrypoint}} {{.Config.Cmd}} {{.HostConfig.PortBindings}}'
+<span class="out">10001 [python3 app.py] [--port 8000] map[8000/tcp:[{0.0.0.0 8080}]]</span>
+<span class="pr">$ </span>podman volume inspect lab-data --format '{{.Mountpoint}}'</pre>
+  <p class="muted small">Example output. <code>podman exec</code> joins the container's namespaces (<code>setns</code>); <code>kubectl exec</code> is the same idea one level up (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#exec">lesson 02-04</a>).</p>
+
+  <h3>Stop, start, replace</h3>
+  <pre class="code"><span class="pr">$ </span>podman stop lab-web                          <span class="cm"># SIGTERM, then SIGKILL after 10 s</span>
+<span class="pr">$ </span>podman ps -a --filter name=lab-web           <span class="cm"># Exited (0): still there, with its writable layer</span>
+<span class="pr">$ </span>podman start lab-web                         <span class="cm"># the same container again</span>
+<span class="pr">$ </span>podman rm -f lab-web                         <span class="cm"># stop + remove: the writable layer is gone</span>
+<span class="pr">$ </span>podman run -d --name lab-web -p 8080:8000 -v lab-data:/data localhost/lab-web:1.0
+<span class="pr">$ </span>curl -s localhost:8080
+<span class="out">hello · request 3 · served by 0be62c4d9a17 as uid 10001</span></pre>
+  <p class="muted small">Example output. A <b>new</b> container (new ID, default greeting again, because <code>-e</code> was left out), but the count went on at 3: the volume survived. That is the whole pattern: replace the container, keep the data.</p>
+
+  <h3 id="push">Tag and push</h3>
+  <pre class="code"><span class="pr">$ </span>podman login quay.io                                            <span class="cm"># once; any registry you have an account on</span>
+<span class="pr">$ </span>podman tag localhost/lab-web:1.0 quay.io/&lt;you&gt;/lab-web:1.0     <span class="cm"># a second name for the same image</span>
+<span class="pr">$ </span>podman push quay.io/&lt;you&gt;/lab-web:1.0
+<span class="out">Getting image source signatures
+Copying blob 8d3ac3489996 skipped: already exists
+Copying blob e27d4c9b1f03 done   |
+…
+Writing manifest to image destination</span></pre>
+  <p class="muted small">Example output. The name decides the destination: registry <code>quay.io</code>, repository <code>&lt;you&gt;/lab-web</code>. Base layers the registry already has are skipped.
+    Optional in the lab: without a registry account, <code>podman save -o lab-web.tar localhost/lab-web:1.0</code> writes the image to a file that <code>podman load</code> (or a kind cluster, later) can read.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Port already in use (the scene's step 8)</strong>
+    <pre class="code"><span class="pr">$ </span>podman run -d --name lab-web-2 -p 8080:8000 localhost/lab-web:1.0
+<span class="out">Error: … bind: address already in use</span>
+<span class="pr">$ </span>podman ps -a --filter name=lab-web-2 --format '{{.Names}} {{.Status}}'
+<span class="out">lab-web-2 Created</span></pre>
+    Host port 8080 belongs to <code>lab-web</code>. A port can have one listener. The container was created but never started. The text before "address already in use" differs by podman version and network helper (<code>pasta</code>, <code>rootlessport</code>).
+    <b>Fix:</b> another <b>host</b> port; inside, both apps still listen on 8000, each in its own network namespace.
+    <pre class="code"><span class="pr">$ </span>podman rm lab-web-2
+<span class="pr">$ </span>podman run -d --name lab-web-2 -p 8081:8000 localhost/lab-web:1.0
+<span class="pr">$ </span>curl -s localhost:8081</pre>
+    Who holds a port? <code>ss -ltnp | grep 8080</code> on the host, or <code>podman ps --format '{{.Names}} {{.Ports}}'</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. The build cache, busted by COPY order (step 10)</strong>
+    <p>In a scratch copy of the Containerfile, move <code>COPY app.py .</code> (and <code>WORKDIR /app</code>) <b>above</b> the <code>RUN apk add …</code> line. Build it, change one character in <code>app.py</code>, build again.</p>
+    <pre class="code"><span class="pr">$ </span>podman build -t localhost/lab-web:slow -f Containerfile.slow .
+<span class="out">STEP 3/9: COPY app.py .
+--&gt; 0c9e5d17ab44
+STEP 4/9: RUN apk add --no-cache curl  &amp;&amp; adduser -D -u 10001 app  &amp;&amp; mkdir /data &amp;&amp; chown app /data
+(1/9) Installing brotli-libs (1.1.0-r2)       <span class="cm">← downloads everything again</span>
+…</span></pre>
+    The edited file changed the COPY layer; every step after it lost its cache, so the packages are installed again on every code change. <b>Fix:</b> the original order: slow, rarely changing steps first, your code last. Then the same edit rebuilds one small layer.
+  </div>
+  <div class="tryit">
+    <strong>C. A bind mount the container may not read (Fedora and other SELinux hosts)</strong>
+    <pre class="code"><span class="pr">$ </span>mkdir -p ~/lab-bind &amp;&amp; echo "from the host" &gt; ~/lab-bind/note.txt
+<span class="pr">$ </span>podman run --rm -v ~/lab-bind:/mnt docker.io/library/busybox:1.37 cat /mnt/note.txt
+<span class="out">cat: can't open '/mnt/note.txt': Permission denied</span>
+<span class="pr">$ </span>podman run --rm -v ~/lab-bind:/mnt:Z docker.io/library/busybox:1.37 cat /mnt/note.txt
+<span class="out">from the host</span></pre>
+    The file permissions are fine; <b>SELinux</b> stops container processes from touching files that are not labeled for containers. <b>Fix:</b> <code>:Z</code> relabels the directory for this container (<code>:z</code>, lower case, for sharing between containers).
+    Never use <code>:Z</code> on your home directory or a system directory: it relabels everything inside. On a host without SELinux the first command already works.
+  </div>
+  <div class="tryit">
+    <strong>D. A command that does not exist</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --rm localhost/lab-web:1.0 --prot 8000
+<span class="out">usage: app.py [-h] [--port PORT]
+app.py: error: unrecognized arguments: --prot 8000</span>
+<span class="pr">$ </span>echo $?
+<span class="out">2</span>
+<span class="pr">$ </span>podman run --rm --entrypoint nosuchprogram localhost/lab-web:1.0; echo $?
+<span class="out">Error: crun: executable file `nosuchprogram` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found
+127</span></pre>
+    Your words after the image name replaced CMD and went to the app as arguments: the app's own exit code (2). A program that is missing never starts: podman's exit code <b>127</b> (126 = found but not executable, 125 = podman itself failed).
+    <b>Fix:</b> <code>podman image inspect localhost/lab-web:1.0 --format '{{.Config.Entrypoint}} {{.Config.Cmd}}'</code> shows what the image expects. Example output; wording varies by version.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="docker">7. podman ↔ docker, and the commands on one page</h2>
+  <div class="table-scroll">
+    <table class="fields cli" style="min-width: 640px">
+      <tr><th>Command</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>run</td><td>create + start a container from an image</td><td><code>-d</code> <code>--name</code> <code>-p</code> <code>-e</code> <code>-v</code> <code>--rm</code> <code>-it</code> <code>--memory</code> <code>--cpus</code></td></tr>
+      <tr><td>ps</td><td>list containers</td><td><code>-a</code> includes stopped; <code>--format</code>, <code>--filter name=…</code></td></tr>
+      <tr><td>logs</td><td>stdout and stderr of the container</td><td><code>-f</code> follow, <code>--tail 20</code>, <code>--since 5m</code></td></tr>
+      <tr><td>exec</td><td>run one more process inside a running container</td><td><code>-it … sh</code> for a shell. Not for one that has exited.</td></tr>
+      <tr><td>stop / start / restart</td><td>SIGTERM then SIGKILL / start again / both</td><td><code>stop -t 30</code> = wait 30 s</td></tr>
+      <tr><td>rm</td><td>delete a stopped container and its writable layer</td><td><code>-f</code> stops it first. Named volumes are kept.</td></tr>
+      <tr><td>inspect</td><td>all facts about a container or image, as JSON</td><td><code>--format '{{.State.ExitCode}}'</code> picks one</td></tr>
+      <tr><td>images / rmi</td><td>list / remove local images</td><td><code>images --digests</code>; <code>image prune</code> removes untagged leftovers of old builds</td></tr>
+      <tr><td>build</td><td>build an image from a Containerfile</td><td><code>-t</code>, <code>-f</code>, <code>--no-cache</code>, <code>--pull</code></td></tr>
+      <tr><td>tag / push / pull</td><td>add a name / upload / download</td><td><code>login</code> first for private registries</td></tr>
+      <tr><td>volume ls / inspect / rm</td><td>manage named volumes</td><td><code>volume prune</code> deletes unused ones: data loss if you guess wrong</td></tr>
+      <tr><td>system df / prune</td><td>disk used by images, containers, volumes / clean up</td><td><code>system prune</code> asks first</td></tr>
+    </table>
+  </div>
+  <div class="table-scroll">
+    <table class="fields" style="min-width: 560px">
+      <tr><th></th><th>podman</th><th>Docker</th></tr>
+      <tr><td>Architecture</td><td>no daemon: containers are children of the command that started them (a small monitor, <code>conmon</code>, stays with each)</td><td>a root daemon, <code>dockerd</code>, owns all containers; the CLI talks to it over a socket</td></tr>
+      <tr><td>Privilege</td><td>rootless by default</td><td>root daemon by default; rootless mode exists</td></tr>
+      <tr><td>Build file</td><td><code>Containerfile</code> or <code>Dockerfile</code> (built with Buildah's code)</td><td><code>Dockerfile</code> (built with BuildKit)</td></tr>
+      <tr><td>Bare image names</td><td>short-name aliases, else asks (<a href="00-02-images-registries.html#names">lesson 00-02</a>)</td><td>always Docker Hub</td></tr>
+      <tr><td>Start at boot</td><td>systemd units (Quadlet)</td><td>the daemon restarts containers with a restart policy</td></tr>
+      <tr><td>Pods</td><td><code>podman pod</code>: several containers sharing namespaces; <code>podman kube play</code> runs Kubernetes Pod YAML</td><td>no pod concept; Compose for multi-container apps</td></tr>
+      <tr><td>Switching</td><td colspan="2">Same verbs and flags. On Fedora the package <code>podman-docker</code> provides a <code>docker</code> command that calls podman.</td></tr>
+    </table>
+  </div>
+  <div class="callout">
+    <strong>What a Containerfile and <code>podman run</code> are NOT</strong>
+    Not a deployment system: nothing here survives the loss of the machine. Not a place for secrets: <code>ENV</code>, <code>ARG</code> and copied files are all readable in the image.
+    Not configuration management for a running container: you never "update" one, you replace it. And <code>EXPOSE</code> is not a firewall rule and not a port mapping.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: Containerfile → layers → image → container, and the three openings to the outside (port, environment, volume). Screenshot it or print it.
+    Each number is a step of <a href="#build-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Containerfile</b> (= Dockerfile): <code>FROM</code> a base, <code>RUN</code> commands, <code>COPY</code> files: each makes a layer. <code>ENV</code>, <code>EXPOSE</code>, <code>USER</code>, <code>ENTRYPOINT</code>, <code>CMD</code> change only the config.</li>
+      <li><b>PID 1</b> = ENTRYPOINT + CMD. Words after the image name replace CMD; <code>--entrypoint</code> replaces ENTRYPOINT. Kubernetes: <code>command</code> = ENTRYPOINT, <code>args</code> = CMD.</li>
+      <li><b>Cache</b>: a step is reused only if every step before it was. Rarely changing steps first, your code last.</li>
+      <li><code>podman build -t name:tag .</code> → <code>podman run -d --name … -p host:container -e KEY=value -v volume:/path image</code>.</li>
+      <li><b>-p</b> publishes a container port on a host port: one listener per host port; the right side must be where the app listens. <code>EXPOSE</code> publishes nothing.</li>
+      <li><b>Volumes</b> outlive containers; the writable layer does not. Bind mounts on SELinux hosts need <code>:Z</code>.</li>
+      <li>Look inside: <code>ps</code>, <code>logs</code> (stdout/stderr), <code>exec</code>, <code>inspect</code>, <code>top</code>, <code>port</code>. Stop = SIGTERM, 10 s, SIGKILL. Exit codes: the app's own, or 125 / 126 / 127 from podman.</li>
+      <li><code>tag</code> + <code>push</code>: the image name is its destination. podman = Docker's CLI without a daemon, rootless.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/00-04_run_and_build/</code></strong>
+    You fill the gaps in a <code>Containerfile</code> for the small web server <code>app.py</code>, build <code>localhost/lab-web:1.0</code>, and run it with a published port, an environment variable and a named volume.
+    Then you break it twice (a taken port, a cache-hostile COPY order) and fix it. <code>check.py</code> reads podman's records: the image runs as a non-root user and has its layers on top of the base, the port is published, the volume is mounted, the container is running.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book: assumed knowledge (used from chapter 4, "Working with Pods", onward)</strong>
+    No book rows belong to this lesson: the book never builds or runs a container by hand. But its Pod manifests assume every idea here: <code>image</code>, <code>ports.containerPort</code>, <code>env</code>, <code>command</code> / <code>args</code>, volumes, logs from stdout, <code>exec</code>, and non-root users (chapters 4, 6, 11, 12, 16).
+    This lesson is a course addition, taught with podman on Fedora; Docker commands are the same.
+    <p class="small"><b>Sources.</b>
+      <a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html">docs.podman.io: podman-run</a> (<code>-p</code> format, <code>-v</code> options, <code>-e</code>, <code>--restart</code>, exit codes 125–127) ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-build.1.html">docs.podman.io: podman-build</a> (<code>--layers</code>, <code>--no-cache</code>, <code>--pull</code>, Containerfile lookup) ·
+      <a href="https://github.com/containers/common/blob/main/docs/Containerfile.5.md">Containerfile(5)</a> (every instruction) ·
+      <a href="https://docs.docker.com/reference/dockerfile/">docs.docker.com: Dockerfile reference</a> (exec and shell form, ENTRYPOINT + CMD) ·
+      <a href="https://docs.docker.com/build/cache/">docs.docker.com: Build cache</a> ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-stop.1.html">docs.podman.io: podman-stop</a> ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-volume-create.1.html">docs.podman.io: podman-volume</a> ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html">docs.podman.io: Quadlet</a> ·
+      <a href="https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/">kubernetes.io: Define a Command and Arguments for a Container</a> (<code>command</code> / <code>args</code> vs ENTRYPOINT / CMD) ·
+      <a href="https://hub.docker.com/_/python">Docker Hub: python</a> (tag <code>3.13-alpine</code>, checked 2026-12-02).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="00-03-namespaces-cgroups.html"><small>◀ Back</small>00-03 · Namespaces and cgroups</a>
+    <a class="next" href="00-05-why-orchestration.html"><small>Next ▶</small>00-05 · Why we need an orchestrator</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="00-04-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, num } = K8sLab;
+
+  /* ── 1. Build and run: a stepped system scene (K8sLab.scene) ──
+     Example numbers: the dependency step takes 30 s, the COPY step 1 s. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const m = (layers, build, port, ctrs) => ({ layers, build, port, ctrs });
+    const show = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: false }]));
+    const IMG = ["lbase", "ldeps", "lapp"];
+    const line = (text, cls = "") => `<span class="ln${cls ? ` ${cls}` : ""}">${text}</span>`;
+    const FILE = ["FROM docker.io/library/python:3.13-alpine", "RUN apk add --no-cache curl &amp;&amp; adduser -D -u 10001 app …", "WORKDIR /app", "COPY app.py .", "USER 10001", 'ENTRYPOINT ["python3", "app.py"]', 'CMD ["--port", "8000"]'];
+    const file = (on = [], bad = []) => FILE.map((t, i) => line(t, bad.includes(i) ? "bad" : on.includes(i) ? "on" : "")).join("\n");
+    const SLOW = [FILE[0], FILE[2], FILE[3], FILE[1], FILE[4], FILE[5], FILE[6]];
+
+    K8sLab.scene($("build-scene"), {
+      id: "build", label: "A Containerfile is built by podman into an image of three layer groups; the image runs as a container with a published port and a volume; a registry stores the base image and receives the push",
+      size: { w: 624, h: 760 }, narrow: { layout: "column", gap: 90, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "host", label: "Your machine", members: ["file", "podman", "img", "curl", "port", "ctr", "vol"] },
+        { id: "img", label: "Image · localhost/lab-web:1.0", kind: "workload", members: ["lapp", "ldeps", "lbase"], narrow: { label: "Image · lab-web:1.0" } },
+        { id: "ctr", label: "Container · lab-web", kind: "workload", members: ["proc"], narrow: { label: "Container" } },
+      ],
+      nodes: [
+        { id: "reg", x: 250, y: 70, kind: "plumbing", icon: "registry", label: "Registry", sub: "docker.io · quay.io", labelAt: "right" },
+        { id: "file", x: 90, y: 300, kind: "spec", icon: "doc", label: "Containerfile", sub: "+ app.py (the context)" },
+        { id: "podman", x: 250, y: 300, kind: "plumbing", icon: "tool", label: "podman", sub: "build · run · push", badgeAt: [0, -52] },
+        { id: "lapp", x: 480, y: 232, kind: "workload", icon: "image", shape: "flat", label: "COPY app.py", sub: "your code", labelAt: "left" },
+        { id: "ldeps", x: 480, y: 316, kind: "workload", icon: "image", shape: "flat", label: "RUN apk add …", sub: "dependencies", labelAt: "left" },
+        { id: "lbase", x: 480, y: 400, kind: "workload", icon: "image", shape: "flat", label: "FROM python", sub: "base layers", labelAt: "left" },
+        { id: "curl", x: 90, y: 640, kind: "extnet", icon: "client", label: "curl", sub: "localhost:8080" },
+        { id: "port", x: 230, y: 640, kind: "extnet", icon: "proxy", label: "Host port 8080", sub: "-p 8080:8000" },
+        { id: "proc", x: 380, y: 640, kind: "workload", icon: "container", label: "python3 app.py", sub: "listens on :8000" },
+        { id: "vol", x: 520, y: 640, kind: "workload", icon: "volume", shape: "cylinder", label: "Volume lab-data", sub: "mounted at /data" },
+      ],
+      wires: [
+        { id: "file-podman", from: "file", to: "podman" },
+        { id: "podman-reg", from: "podman", to: "reg", both: true, labelOffset: [-44, 0] },
+        { id: "podman-lbase", from: "podman", to: "lbase", via: [[340, 400]] },
+        { id: "podman-ldeps", from: "podman", to: "ldeps", via: [[360, 316]] },
+        { id: "podman-lapp", from: "podman", to: "lapp", via: [[380, 232]] },
+        { id: "img-proc", from: "lbase", to: "proc", dashed: true, labelAt: 0.5, labelOffset: [34, 0] },
+        { id: "curl-port", from: "curl", to: "port", both: true },
+        { id: "port-proc", from: "port", to: "proc", both: true, labelOffset: [0, -14] },
+        { id: "proc-vol", from: "proc", to: "vol", both: true },
+      ],
+      packets: { step: { kind: "spec", label: "a build instruction" }, blob: { kind: "workload", label: "layer data" }, req: { kind: "extnet", label: "HTTP request" }, res: { kind: "actual", label: "response" } },
+      metrics: [
+        { id: "layers", label: "Layers added" },
+        { id: "build", label: "Build time", unit: "s" },
+        { id: "port", label: "Port" },
+        { id: "ctrs", label: "Containers", kind: "actual" },
+      ],
+      detailTitle: "Containerfile / terminal", detailClass: "code",
+      state: { nodes: { reg: { hidden: true }, lapp: { hidden: true }, ldeps: { hidden: true }, lbase: { hidden: true }, curl: { hidden: true }, port: { hidden: true }, proc: { hidden: true }, vol: { hidden: true } } },
+      steps: [
+        { name: "File", title: "A Containerfile: the recipe, in a directory",
+          body: ["A text file of instructions, next to your code. The directory you build from is the <b>build context</b>: the only files <code>COPY</code> can see.", "<code>podman build -t localhost/lab-web:1.0 .</code> reads it top to bottom.", "The file goes into version control. The image can always be made again from it."],
+          changes: [["+", "Containerfile, app.py"]],
+          metrics: m(0, "–", "–", 0), detail: file(),
+          state: { focus: ["file", "podman"], flows: [{ wire: "file-podman", packet: "step", count: 2, period: 2.2 }] } },
+        { name: "FROM", title: "FROM: start from a base image",
+          body: ["The first instruction names the base. podman pulls it from the registry unless it is already local.", "Its layers become the bottom of your image, untouched and shared with every other image on the same base.", "You inherit everything in it, bugs included. Small, official, pinned bases are less to inherit."],
+          changes: [["+", "base layers (pulled once)"]],
+          metrics: m(0, 12, "–", 0), detail: file([0]),
+          state: { focus: ["podman", "reg", "lbase"], nodes: { ...show("reg", "lbase") }, wires: { "podman-reg": { label: "pull" } },
+            flows: [{ wire: "-podman-reg", packet: "blob", count: 3, period: 2 }, { wire: "podman-lbase", packet: "blob", count: 2, period: 2, phase: 0.5 }] } },
+        { name: "RUN", title: "RUN: run a command, keep what it changed",
+          body: ["podman starts a temporary container from the layers so far and runs the command in it: here, install a package and create a user.", "The files that the command added or changed are saved as a <b>new layer</b>. The temporary container is thrown away.", "This is the slow step: it downloads from the network."],
+          changes: [["+", "1 layer: packages + user"], ["~", "build 12 → 42 s"]],
+          metrics: m(1, 42, "–", 0), detail: file([1]),
+          state: { focus: ["podman", "ldeps", "lbase"], nodes: { ...show("lbase", "ldeps"), ldeps: { hidden: false, badge: "30 s" } }, flows: [{ wire: "podman-ldeps", packet: "step", count: 2, period: 2 }] } },
+        { name: "COPY", title: "COPY and the config: the image is done",
+          body: ["<code>COPY app.py .</code> adds your code as the top layer. It takes a second.", "<code>USER</code>, <code>ENTRYPOINT</code>, <code>CMD</code> (and <code>ENV</code>, <code>EXPOSE</code>) add no files: they write the image's <b>config</b>: who runs what.", "The result gets the tag <code>localhost/lab-web:1.0</code>. Nothing is running yet."],
+          changes: [["+", "1 layer: app.py"], ["+", "config: user 10001, python3 app.py --port 8000"], ["+", "tag localhost/lab-web:1.0"]],
+          metrics: m(3, 43, "–", 0), detail: file([2, 3, 4, 5, 6]),
+          state: { focus: ["podman", ...IMG], groups: { img: { lit: true } }, nodes: { ...show(...IMG), lapp: { hidden: false, badge: "1 s" } }, flows: [{ wire: "podman-lapp", packet: "step", count: 2, period: 2 }] } },
+        { name: "Run", title: "podman run: a container from the image",
+          body: ["<code>podman run -d --name lab-web localhost/lab-web:1.0</code>", "New namespaces, a cgroup, a writable layer on top of the image (lessons 00-02 and 00-03), then PID 1: ENTRYPOINT + CMD = <code>python3 app.py --port 8000</code>.", "It listens on port 8000 <b>inside its own network namespace</b>. From your host, nothing can reach it yet."],
+          changes: [["+", "container lab-web: running"], ["~", "port 8000: inside only"]],
+          metrics: m(3, 43, "none", 1),
+          detail: [line("$ podman run -d --name lab-web localhost/lab-web:1.0"), line("$ podman ps --format '{{.Names}} {{.Status}} {{.Ports}}'"), line("lab-web Up 3 seconds", "on"), line("$ curl localhost:8000"), line("curl: (7) Failed to connect to localhost port 8000: Connection refused")].join("\n"),
+          state: { focus: ["podman", "proc", ...IMG], nodes: { ...show(...IMG, "proc"), proc: { hidden: false, badge: "running", badgeTone: "actual" } }, wires: { "img-proc": { label: "starts from" } } } },
+        { name: "Port", title: "-p 8080:8000: a door from the host",
+          body: ["<code>-p 8080:8000</code>: podman listens on <b>host</b> port 8080 and forwards every connection to port 8000 <b>in the container</b>.", "Left of the colon is your machine, right of it is inside. The right side must be the port the app really listens on.", "Now <code>curl localhost:8080</code> gets an answer."],
+          tip: { label: "Good to know", html: "<code>EXPOSE 8000</code> in the Containerfile did not do this. EXPOSE is a note; <code>-p</code> is the door." },
+          changes: [["+", "host port 8080 → container port 8000"], ["~", "requests answered"]],
+          metrics: m(3, 43, "8080→8000", 1),
+          detail: [line("$ podman run -d --name lab-web -p 8080:8000 localhost/lab-web:1.0", "on"), line("$ podman port lab-web"), line("8000/tcp -> 0.0.0.0:8080"), line("$ curl -s localhost:8080"), line("hello · request 1 · served by c41f9d0e7a52 as uid 10001", "new")].join("\n"),
+          state: { focus: ["curl", "port", "proc"], nodes: { ...show(...IMG, "proc", "curl", "port"), port: { hidden: false, badge: "→ :8000" } }, wires: { "port-proc": { label: "forwarded" } },
+            flows: [{ path: ["curl-port", "port-proc"], packet: "req", count: 2, period: 2.4 }, { path: ["-port-proc", "-curl-port"], packet: "res", count: 2, period: 2.4, phase: 0.5 }] } },
+        { name: "Env + vol", title: "-e and -v: settings in, data out",
+          body: ["<code>-e GREETING=\"hi from podman\"</code> sets an environment variable: the same image, another behavior.", "<code>-v lab-data:/data</code> mounts a <b>named volume</b>. The app writes its request counter there, outside the container's writable layer.", "Remove the container, start a new one with the same <code>-v</code>: the counter continues."],
+          changes: [["+", "env GREETING"], ["+", "volume lab-data at /data"]],
+          metrics: m(3, 43, "8080→8000", 1),
+          detail: [line("$ podman run -d --name lab-web -p 8080:8000 \\"), line("    -e GREETING=\"hi from podman\" -v lab-data:/data localhost/lab-web:1.0", "on"), line("$ curl -s localhost:8080"), line("hi from podman · request 1 · served by 9a3b… as uid 10001", "new"), line("$ podman rm -f lab-web &amp;&amp; podman run -d … -v lab-data:/data …"), line("$ curl -s localhost:8080"), line("hello · request 2 · …", "new")].join("\n"),
+          state: { focus: ["proc", "vol", "port", "curl"], nodes: { ...show(...IMG, "proc", "curl", "port", "vol"), proc: { hidden: false, badge: "GREETING=hi…" }, vol: { hidden: false, badge: "hits.txt", badgeTone: "actual" } },
+            flows: [{ path: ["curl-port", "port-proc"], packet: "req", count: 2, period: 2.4 }, { wire: "proc-vol", packet: "blob", count: 1, period: 2.4, phase: 0.6 }] } },
+        { name: "Port busy", tag: "problem", title: "Break it: a second container wants the same host port",
+          body: ["You start a second copy the same way: <code>-p 8080:8000</code>.", "A port on a host can have <b>one</b> listener, and <code>lab-web</code> has 8080. podman cannot bind it: the second container is created but does not start.", "On one machine, <b>you</b> are the one who has to keep a list of which host port is taken. Remember that for the next lesson."],
+          tip: { label: "How to see it", html: "<code>podman ps -a</code>: status <code>Created</code>, never <code>Up</code>. <code>ss -ltnp | grep 8080</code> shows who holds the port." },
+          changes: [["!", "bind: address already in use"], ["!", "container 2: Created, not running"]],
+          metrics: m(3, 43, { value: "8080 taken", tone: "fail" }, 1),
+          detail: [line("$ podman run -d --name lab-web-2 -p 8080:8000 localhost/lab-web:1.0"), line("Error: … bind: address already in use", "bad"), line("$ podman ps -a --format '{{.Names}} {{.Status}}'"), line("lab-web   Up 4 minutes"), line("lab-web-2 Created", "bad")].join("\n"),
+          state: { focus: ["port", "proc", "podman"], groups: { ctr: { label: "lab-web · 2nd: Created", narrow: { label: "lab-web · 2nd: Created" } } },
+            nodes: { ...show(...IMG, "proc", "curl", "port", "vol"), port: { hidden: false, tone: "fail", badge: "8080: in use", badgeTone: "fail" }, podman: { badge: "bind failed", badgeTone: "fail" } },
+            wires: { "port-proc": { tone: "fail" } } } },
+        { name: "Other port", tag: "fix", title: "Fix: another host port; the container port stays",
+          body: ["<code>-p 8081:8000</code>: the second container gets host port 8081.", "Inside, both apps listen on 8000. They do not clash: each has its own network namespace, so its own port 8000.", "Clients now need to know two ports. Something should hide that behind one address: a load balancer, or in Kubernetes a Service."],
+          changes: [["+", "container 2 on host port 8081"], ["~", "both listen on 8000 inside"]],
+          metrics: m(3, 43, "8080 + 8081", 2),
+          detail: [line("$ podman rm lab-web-2"), line("$ podman run -d --name lab-web-2 -p 8081:8000 localhost/lab-web:1.0", "on"), line("$ podman ps --format '{{.Names}} {{.Ports}}'"), line("lab-web   0.0.0.0:8080->8000/tcp", "new"), line("lab-web-2 0.0.0.0:8081->8000/tcp", "new")].join("\n"),
+          state: { focus: ["curl", "port", "proc"], groups: { ctr: { label: "lab-web + lab-web-2", narrow: { label: "2 containers" } } },
+            nodes: { ...show(...IMG, "proc", "curl", "port", "vol"), port: { hidden: false, label: "Host ports", sub: "8080 and 8081", badge: "both → :8000", badgeTone: "actual" }, proc: { hidden: false, label: "2 × app.py", sub: "each its own :8000", badge: "2 running", badgeTone: "actual" } },
+            flows: [{ path: ["curl-port", "port-proc"], packet: "req", count: 3, period: 2.4 }, { path: ["-port-proc", "-curl-port"], packet: "res", count: 3, period: 2.4, phase: 0.5 }] } },
+        { name: "Cache", tag: "problem", title: "Break it: every code edit reinstalls everything",
+          body: ["Someone wrote the Containerfile with <code>COPY app.py .</code> <b>before</b> the <code>RUN apk add</code> line.", "You fix a typo in <code>app.py</code>. The COPY step's input changed, so it is rebuilt, and <b>every step after it</b> loses its cache: the 30-second package install runs again.", "Thirty seconds per typo, in every build, on every CI run."],
+          tip: { label: "How to see it", html: "The build output: steps that are reused print <code>--&gt; Using cache</code>. Here, only the first one does." },
+          changes: [["!", "COPY above RUN: cache lost from line 3 down"], ["~", "rebuild after a 1-line edit: 31 s"]],
+          metrics: m(3, { value: 31, tone: "fail" }, "8080 + 8081", 2),
+          detail: SLOW.map((t, i) => line(t, i === 2 ? "bad" : i === 3 ? "bad" : "")).join("\n") + "\n" + line("") + "\n" + line("STEP 3/7: COPY app.py .           ← changed") + "\n" + line("STEP 4/7: RUN apk add …           ← runs again (30 s)", "bad"),
+          state: { focus: ["file", "podman", "ldeps", "lapp"], groups: { img: { tone: "fail", label: "Image · rebuilt from the COPY up", narrow: { label: "Image · rebuilt" } } },
+            nodes: { ...show(...IMG, "proc", "curl", "port", "vol"), lapp: { hidden: false, label: "RUN apk add …", sub: "dependencies", tone: "fail", badge: "rebuilt: 30 s", badgeTone: "fail" }, ldeps: { hidden: false, label: "COPY app.py", sub: "your code", badge: "changed" }, file: { badge: "COPY before RUN", badgeTone: "fail" } },
+            flows: [{ wire: "podman-ldeps", packet: "step", count: 1, period: 2 }, { wire: "podman-lapp", packet: "step", count: 3, period: 2, phase: 0.4 }] } },
+        { name: "Order", tag: "fix", title: "Fix: slow and stable first, your code last",
+          body: ["Put the instructions in order of how often their input changes: base, system packages, dependencies, then your code.", "Now the same typo fix changes only the last COPY layer. Everything above it prints <code>Using cache</code>.", "A side effect: pushes and pulls get faster too, because only the small top layer is new."],
+          changes: [["~", "RUN above COPY"], ["~", "rebuild after a 1-line edit: 31 → 1 s"]],
+          metrics: m(3, 1, "8080 + 8081", 2),
+          detail: file([3]) + "\n" + line("") + "\n" + line("STEP 2/7: RUN apk add …           --> Using cache", "new") + "\n" + line("STEP 4/7: COPY app.py .           ← rebuilt (1 s)"),
+          state: { focus: ["file", "podman", "lapp"], nodes: { ...show(...IMG, "proc", "curl", "port", "vol"), ldeps: { hidden: false, badge: "Using cache", badgeTone: "actual" }, lbase: { hidden: false, badge: "Using cache", badgeTone: "actual" }, lapp: { hidden: false, badge: "rebuilt: 1 s" } },
+            flows: [{ wire: "podman-lapp", packet: "step", count: 2, period: 2 }] } },
+        { name: "Push", title: "tag + push: the image leaves your machine",
+          body: ["<code>podman tag localhost/lab-web:1.0 quay.io/&lt;you&gt;/lab-web:1.0</code> gives the image a second name. The name <b>is</b> the destination.", "<code>podman push</code> uploads the layers the registry does not have yet (the base is usually there already) and the manifest.", "From now on any machine, and any Kubernetes node, can pull exactly this image."],
+          changes: [["+", "quay.io/&lt;you&gt;/lab-web:1.0 in the registry"]],
+          metrics: m(3, 1, "8080 + 8081", 2),
+          detail: [line("$ podman tag localhost/lab-web:1.0 quay.io/&lt;you&gt;/lab-web:1.0"), line("$ podman push quay.io/&lt;you&gt;/lab-web:1.0", "on"), line("Copying blob 8d3ac3489996 skipped: already exists"), line("Copying blob e27d4c9b1f03 done", "new"), line("Writing manifest to image destination")].join("\n"),
+          state: { focus: ["podman", "reg", ...IMG], nodes: { ...show(...IMG, "proc", "curl", "port", "vol", "reg"), reg: { hidden: false, badge: "lab-web:1.0", badgeTone: "actual" } }, wires: { "podman-reg": { label: "push" } },
+            flows: [{ wire: "podman-reg", packet: "blob", count: 3, period: 2 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 00-04-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "00-04");
+
+  /* ── 3a. ENTRYPOINT + CMD: a "👁 See it" explainer (figure kind "chain", two chains) ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("cmd-formula"), {
+      says: `The container's first process is built from two parts, and each part has its own override. The <b>program</b> comes from the image's ENTRYPOINT unless you pass <code>--entrypoint</code>. The <b>arguments</b> come from the image's CMD unless you write something after the image name.`,
+      readAloud: [
+        ["PID 1 is", { say: "the program", key: "ep" }, "followed by", { say: "the arguments", key: "args" }],
+        [{ say: "the program", key: "ep" }, "is the entrypoint flag, else the image's ENTRYPOINT;", { say: "the arguments", key: "args" }, "are the words after the image name, else the image's CMD"],
+      ],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("workload", "ENTRYPOINT"), name: "entrypoint", key: "ep", means: "The fixed part: what this image is for.", example: '["python3", "app.py"]' },
+        { symbol: P("spec", "CMD"), name: "default arguments", key: "args", means: "The part a user is expected to change. With no ENTRYPOINT, CMD is the whole command.", example: '["--port", "8000"]' },
+        { symbol: "exec form", name: "JSON array", means: "The words are passed as they are; the program is PID 1.", example: '["python3", "app.py"]' },
+        { symbol: "shell form", name: "plain text", means: "Run as /bin/sh -c \"…\": the shell is PID 1; and CMD is not appended to a shell-form ENTRYPOINT.", example: "python3 app.py" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> Kubernetes renames the two: <code>command:</code> = ENTRYPOINT, <code>args:</code> = CMD.`,
+      parts: [
+        { key: "ep", fig: "flag imgep", means: "Which program starts.", depends: "<code>--entrypoint</code>, else the image" },
+        { key: "args", fig: "runargs imgcmd", means: "What it is told.", depends: "your words after the image name, else the image" },
+      ],
+      figure: { kind: "chain", label: "How podman run picks the program and the arguments of the container's first process",
+        data: () => ({ line: "podman run localhost/lab-web:1.0", flag: "", imgep: "python3 app.py", runargs: "", imgcmd: "--port 8000" }),
+        command: (d) => d.line,
+        chains: [
+          { title: "The program", result: { key: "prog", label: "Program", kind: "workload", none: "(none: the first argument is the program)", noneWhy: "no ENTRYPOINT anywhere: the arguments are the whole command" },
+            rows: [
+              { key: "flag", label: "--entrypoint flag", kind: "spec", value: (d) => d.flag, none: "not given" },
+              { key: "imgep", label: "image ENTRYPOINT", kind: "workload", value: (d) => d.imgep, none: "not set in the image" },
+            ] },
+          { title: "The arguments", result: { key: "argv", label: "Arguments", kind: "spec", none: "(none)" },
+            rows: [
+              { key: "runargs", label: "after the image name", kind: "spec", value: (d) => d.runargs, none: "nothing written" },
+              { key: "imgcmd", label: "image CMD", kind: "workload", value: (d) => (d.flag ? "" : d.imgcmd), none: "not used" },
+            ] },
+        ],
+        note: "Two separate questions. For each, the first place that says something wins." },
+      steps: [
+        { stage: "flag", title: "An --entrypoint flag?", html: `<b>{flag}</b>.` },
+        { stage: "imgep", title: "The image's ENTRYPOINT", html: `Program: <b>{prog}</b>.` },
+        { stage: "runargs", title: "Words after the image name?", html: `<b>{runargs}</b>.` },
+        { stage: "imgcmd", title: "The image's CMD", html: `Arguments: <b>{argv}</b>. PID 1 = <code>{prog} {argv}</code>.` },
+      ],
+      whatIf: [
+        { label: "podman run … --port 9000", set: { line: "podman run localhost/lab-web:1.0 --port 9000", runargs: "--port 9000" }, step: 3, html: `Your words replace CMD: arguments <b>{argv}</b> (before: {argv.before}). The program stays <b>{prog}</b>. The app now listens on 9000: a <code>-p 8080:8000</code> mapping would point at nothing.` },
+        { label: "--entrypoint sh … -c 'id'", set: { line: "podman run --entrypoint sh localhost/lab-web:1.0 -c id", flag: "sh", runargs: "-c id" }, step: 3, html: `The flag replaces ENTRYPOINT: program <b>{prog}</b> (before: {prog.before}), arguments <b>{argv}</b>. A way to look around in an image whose app will not start.` },
+        { label: "--entrypoint sh, nothing after", set: { line: "podman run -it --entrypoint sh localhost/lab-web:1.0", flag: "sh" }, step: 3, html: `Program <b>{prog}</b>; arguments: <b>{argv}</b>. With <code>--entrypoint</code>, the image's CMD is dropped too: it belonged to the old program.` },
+        { label: "An image with only CMD", set: { line: "podman run docker.io/library/busybox:1.37 echo hi", imgep: "", imgcmd: "sh", runargs: "echo hi" }, step: 3, html: `No ENTRYPOINT: program <b>{prog}</b>. Your words <b>{argv}</b> replace CMD and are the whole command. This is why <code>podman run busybox echo hi</code> runs <code>echo</code> and not <code>sh</code>.` },
+      ],
+      whatIfReset: "Back to plain podman run",
+      whatIfHint: "Pick a command line. Watch which row wins in each half.",
+      why: [
+        `<b>Why two instructions?</b> ENTRYPOINT makes the image behave like a program (<code>podman run image --help</code>); CMD gives it sensible defaults a user can replace without knowing the program's path.`,
+        `<b>Why the exec form?</b> PID 1 gets the stop signal. If PID 1 is a shell that does not forward it, every stop takes 10 seconds and ends in SIGKILL.`,
+      ],
+      again: [
+        { href: "#build-5", label: "Scene, step 5", note: "PID 1 starts." },
+        { href: "../02-workloads/02-03-pod-manifests.html#pod-yml", label: "02-03 Pod manifests", note: "<code>command</code> and <code>args</code> in a Pod." },
+      ],
+    });
+  }
+
+  /* ── 3b. The build cache: a "👁 See it" explainer (figure kind "html") ──
+     order: 0 = stable first (good), 1 = COPY before RUN. changed: "app" | "run" | "base" | "none". Example times in seconds. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const STEPS = {
+      from: { text: "FROM python:3.13-alpine", sec: 12, input: "base" },
+      run: { text: "RUN apk add --no-cache curl …", sec: 30, input: "run" },
+      workdir: { text: "WORKDIR /app", sec: 0, input: "" },
+      copy: { text: "COPY app.py .", sec: 1, input: "app" },
+      conf: { text: "USER · ENTRYPOINT · CMD", sec: 0, input: "" },
+    };
+    const ORDERS = [["from", "run", "workdir", "copy", "conf"], ["from", "workdir", "copy", "run", "conf"]];
+    const WHAT = { app: "app.py was edited", run: "the RUN line was edited", base: "the base image has a new digest", none: "nothing changed" };
+    const plan = (S) => {
+      let alive = true, seconds = 0, rebuilt = 0;
+      const rows = ORDERS[S.order ? 1 : 0].map((key) => {
+        const step = STEPS[key], own = step.input && step.input === S.changed;
+        const hit = alive && !own; const why = hit ? "Using cache" : own ? "its input changed" : "a step before it was rebuilt";
+        if (!hit) { alive = false; seconds += step.sec; rebuilt += 1; }
+        return { key, text: step.text, hit, why, sec: step.sec };
+      });
+      return { rows, seconds, rebuilt };
+    };
+    K8sLab.explain($("cache-formula"), {
+      says: `podman walks down the Containerfile. For each step it asks: do I already have a layer made by <b>exactly this step on top of exactly these layers</b>? The first "no" ends the reuse: that step and all below it are built again.`,
+      readAloud: ["a step is", { say: "reused from the cache", key: "hit" }, "when", { say: "every step before it was reused", key: "prev" }, "and", { say: "its own input is unchanged", key: "same" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("spec", "input"), name: "a step's input", key: "same", means: "The instruction's text. For COPY and ADD also the content of the files copied. For FROM, the base image's ID.", example: "app.py was edited → COPY's input changed" },
+        { symbol: P("plumbing", "before it"), name: "the chain", key: "prev", means: "A layer is a difference on top of the layers below. Change one below and the difference no longer applies.", example: "step 3 rebuilt → 4, 5, 6 rebuilt" },
+        { symbol: P("actual", "reused"), name: "cache hit", key: "hit", means: "The stored layer is taken as it is. Takes no time.", example: "--> Using cache" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a RUN step is <b>not</b> re-run because the world changed (a newer package exists). Only because its text, or something above it, changed.`,
+      parts: [
+        { key: "same", fig: "from run workdir copy conf", means: "Checked per step.", depends: "what you edited" },
+        { key: "prev", fig: "from run workdir copy conf", means: "Why order matters.", depends: "the order of the lines" },
+        { key: "hit", fig: "total", means: "Time you do not spend.", depends: "both" },
+      ],
+      figure: { kind: "html", label: "The steps of a Containerfile, each reused from the cache or rebuilt, and the total rebuild time",
+        data: () => ({ order: 0, changed: "app" }), stages: ["s1", "s2", "s3", "s4", "s5", "total"], digits: 0,
+        render: (S, shown, h) => {
+          const R = plan(S);
+          return h.title(`Rebuild after: <b>${WHAT[S.changed]}</b> · order: ${S.order ? "COPY before RUN" : "stable steps first"}`)
+            + R.rows.map((row, i) => h.row({ fig: row.key, at: i + 1, n: i + 1, label: `<code>${h.esc(row.text)}</code>`, kind: row.hit ? "actual" : "spec",
+              state: shown <= i ? "off" : row.hit ? "win" : "bad", value: row.hit ? "Using cache · 0 s" : `rebuilt · ${row.sec} s <small>(${row.why})</small>` })).join("")
+            + (shown >= 6 ? h.out({ fig: "total", at: 6, tone: R.seconds >= 30 ? "bad" : "", html: `${R.rebuilt} of 5 steps rebuilt: <b>${R.seconds} s</b>`, note: R.rebuilt ? "Everything below the first rebuilt step is rebuilt too." : "Nothing to do." }) : "");
+        },
+        values: (S, base) => { const R = plan(S), B = plan(base); return { seconds: R.seconds, "seconds.before": B.seconds, rebuilt: R.rebuilt, "rebuilt.before": B.rebuilt, what: WHAT[S.changed] }; },
+        results: (S, base) => { const R = plan(S), B = base ? plan(base) : null; return [
+          { label: "steps rebuilt", kind: "spec", value: R.rebuilt, before: B && B.rebuilt !== R.rebuilt ? B.rebuilt : undefined },
+          { label: "rebuild time, s", kind: R.seconds >= 30 ? "fail" : "actual", value: R.seconds, before: B && B.seconds !== R.seconds ? B.seconds : undefined }]; } },
+      steps: [
+        { stage: "s1", title: "FROM", html: `The base did not change: reused.` },
+        { stage: "s2", title: "Step 2", html: `Its text is the same and step 1 was reused.` },
+        { stage: "s3", title: "Step 3", html: `Still in the chain of reused steps, or the first one that is not.` },
+        { stage: "s4", title: "Step 4", html: `From the first rebuilt step on, nothing below can be reused.` },
+        { stage: "s5", title: "Config", html: `Config-only steps cost nothing either way.` },
+        { stage: "total", title: "Total", html: `After "{what}": <b>{rebuilt}</b> steps rebuilt, <b>{seconds} s</b>.` },
+      ],
+      whatIf: [
+        { label: "COPY before RUN, edit app.py", set: { order: 1 }, step: 5, html: `The same one-line edit now rebuilds <b>{rebuilt}</b> steps (before: {rebuilt.before}) and takes <b>{seconds} s</b> (before: {seconds.before} s): the package install sits below the changed COPY.` },
+        { label: "Good order, edit the RUN line", set: { changed: "run" }, step: 5, html: `Adding a package changes the RUN step's text: it and everything below is rebuilt, <b>{seconds} s</b>. Unavoidable, and rare.` },
+        { label: "A new base image", set: { changed: "base" }, step: 5, html: `<code>--pull=always</code> found a newer base: step 1 changed, so <b>all {rebuilt}</b> steps are rebuilt, {seconds} s. This is how security fixes in the base reach your image.` },
+        { label: "Nothing changed", set: { changed: "none" }, step: 5, html: `Every step prints <code>Using cache</code>: <b>{seconds} s</b>. The image ID is the same as before.` },
+      ],
+      whatIfReset: "Back to: good order, app.py edited",
+      whatIfHint: "Pick one. Green rows are reused; the first orange row ends the reuse.",
+      why: [
+        `<b>Why does one change spoil everything below?</b> Each layer is stored as "the difference to the layers under it". A new lower layer makes the stored difference meaningless.`,
+        `<b>Why does the cache not notice new package versions?</b> It compares the instruction's text, not the internet. Use <code>--no-cache</code> or a new base to pick them up.`,
+        `<b>The same order helps twice:</b> unchanged lower layers are also skipped by <code>push</code> and <code>pull</code>.`,
+      ],
+      again: [
+        { href: "#build-10", label: "Scene, step 10", note: "the slow order." },
+        { href: "00-02-images-registries.html#layers", label: "00-02 Layers", note: "why layers are differences." },
+      ],
+    });
+  }
+
+  /* ── 4. Port mapping: a "👁 See it" explainer (figure kind "html") ──
+     pub: 1 = a -p flag is given. busy: 1 = the host port already has a listener. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const verdict = (S) => {
+      if (!S.pub) return { ok: false, at: 2, text: "curl: (7) Failed to connect … Connection refused", why: "nothing listens on the host: no port was published" };
+      if (S.hostPort < 1024) return { ok: false, at: 2, text: "podman: cannot bind host port: Permission denied", why: `rootless users may bind ports from ${1024} up (sysctl net.ipv4.ip_unprivileged_port_start)` };
+      if (S.busy) return { ok: false, at: 2, text: "podman: bind: address already in use", why: "another process already listens on that host port; the container does not start" };
+      if (S.ctrPort !== S.appPort) return { ok: false, at: 4, text: "curl: connection reset or refused", why: `forwarded to container port ${S.ctrPort}, but the app listens on ${S.appPort}` };
+      return { ok: true, at: 5, text: "200 OK", why: S.hostIp === "127.0.0.1" ? "reachable from this machine only" : "reachable from this machine and from others that can reach it" };
+    };
+    const flag = (S) => (S.pub ? `-p ${S.hostIp === "0.0.0.0" ? "" : `${S.hostIp}:`}${S.hostPort}:${S.ctrPort}` : "(no -p)");
+    K8sLab.explain($("port-formula"), {
+      says: `The app listens on a port <b>inside the container's own network</b>. <code>-p</code> opens a port on the host and forwards it there. A request arrives only if every link of that chain is right.`,
+      readAloud: [
+        ["dash p", { say: "host port", key: "host" }, "colon", { say: "container port", key: "ctr" }],
+        ["it is reachable when", { say: "the host port", key: "host" }, "is free and the app", { say: "listens", key: "app" }, "on", { say: "the container port", key: "ctr" }],
+      ],
+      symbolsTitle: "Parts of the flag",
+      symbols: [
+        { symbol: P("extnet", "hostPort"), name: "host port", key: "host", means: "A port on your machine. One listener per port. Left out: a random free port.", example: "8080" },
+        { symbol: P("podnet", "containerPort"), name: "container port", key: "ctr", means: "A port inside the container's network namespace.", example: "8000" },
+        { symbol: P("workload", "listens"), name: "the app's port", key: "app", means: "Where the program really called listen(). Set in the app, not by podman.", example: "0.0.0.0:8000" },
+        { symbol: "hostIP:", name: "host address", means: "Optional, in front: which of the host's addresses to listen on. Default: all (0.0.0.0).", example: "127.0.0.1:8080:8000" },
+        { symbol: "/protocol", name: "protocol", means: "Optional, at the end: tcp (default) or udp.", example: "53:53/udp" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> <b>h</b>ost left, <b>c</b>ontainer right: outside → inside, like the arrow in <code>podman ps</code>: <code>0.0.0.0:8080-&gt;8000/tcp</code>.`,
+      parts: [
+        { key: "host", fig: "client hostport", means: "Where clients connect.", depends: "you; must be free, and ≥ 1024 when rootless" },
+        { key: "ctr", fig: "ctrport", means: "Where podman forwards to.", depends: "you; must equal the app's port" },
+        { key: "app", fig: "appport", means: "Where the app waits.", depends: "the image (its EXPOSE line tells you)" },
+      ],
+      figure: { kind: "html", label: "The path of one request: client, host port, container port, the app's listening port, and the result",
+        data: () => ({ pub: 1, hostIp: "0.0.0.0", hostPort: 8080, ctrPort: 8000, appPort: 8000, busy: 0 }), stages: ["client", "hostport", "ctrport", "appport", "verdict"], digits: 0,
+        render: (S, shown, h) => {
+          const V = verdict(S), st = (k) => (shown < k ? "off" : V.at === k && !V.ok ? "bad" : V.at > k || V.ok ? "win" : "skip");
+          return h.cmd(`podman run -d ${flag(S)} localhost/lab-web:1.0`)
+            + h.row({ fig: "client", at: 1, n: 1, label: "client", kind: "extnet", state: shown < 1 ? "off" : "win", value: `<code>curl localhost:${S.pub ? S.hostPort : 8000}</code>` })
+            + h.row({ fig: "hostport", at: 2, n: 2, label: "host port", kind: "extnet", state: st(2), value: S.pub ? `<code>${S.hostIp}:${S.hostPort}</code>${S.busy ? " · already taken" : S.hostPort < 1024 ? " · below 1024" : " · free: podman listens"}` : "nothing published" })
+            + h.row({ fig: "ctrport", at: 3, n: 3, label: "container port", kind: "podnet", state: st(3), value: S.pub ? `forwarded to <code>:${S.ctrPort}</code> inside` : "–" })
+            + h.row({ fig: "appport", at: 4, n: 4, label: "app listens on", kind: "workload", state: st(4), value: `<code>0.0.0.0:${S.appPort}</code>${S.pub && S.ctrPort !== S.appPort ? " · not the forwarded port" : ""}` })
+            + (shown >= 5 ? h.out({ fig: "verdict", at: 5, tone: V.ok ? "" : "bad", html: `<code>${h.esc(V.text)}</code>`, note: h.esc(V.why) }) : "");
+        },
+        values: (S, base) => { const V = verdict(S), B = verdict(base); return { flag: flag(S), result: V.text, "result.before": B.text, why: V.why }; },
+        results: (S, base) => { const V = verdict(S), B = base ? verdict(base) : null; return [{ label: "the request", kind: V.ok ? "actual" : "fail", value: V.ok ? "answered" : "fails", before: B && B.ok !== V.ok ? (B.ok ? "answered" : "fails") : undefined }]; } },
+      steps: [
+        { stage: "client", title: "The client", html: `Something on your machine connects to a <b>host</b> port.` },
+        { stage: "hostport", title: "The host port", html: `With <code>{flag}</code>, podman holds that port open.` },
+        { stage: "ctrport", title: "Forwarded", html: `Each connection is passed into the container's network namespace, to the port right of the colon.` },
+        { stage: "appport", title: "The app", html: `The app must be listening exactly there.` },
+        { stage: "verdict", title: "Result", html: `<b>{result}</b>: {why}.` },
+      ],
+      whatIf: [
+        { label: "The host port is taken", set: { busy: 1 }, step: 4, html: `<b>{result}</b> (before: {result.before}). {why}. Fix: another host port, e.g. <code>-p 8081:8000</code>.` },
+        { label: "-p 8080:80 (wrong right side)", set: { ctrPort: 80 }, step: 4, html: `podman starts happily. Then: <b>{result}</b>: {why}. The most common port mistake: the right side must be the app's port.` },
+        { label: "-p 80:8000 as a normal user", set: { hostPort: 80 }, step: 4, html: `<b>{result}</b>: {why}. Fix: a host port ≥ 1024, or a reverse proxy in front.` },
+        { label: "No -p at all", set: { pub: 0 }, step: 4, html: `<b>{result}</b>: {why}. <code>EXPOSE 8000</code> in the image changes nothing here.` },
+        { label: "-p 127.0.0.1:8080:8000", set: { hostIp: "127.0.0.1" }, step: 4, html: `<b>{result}</b>: {why}. Use it for anything that should not be visible on your network.` },
+      ],
+      whatIfReset: "Back to -p 8080:8000",
+      whatIfHint: "Pick one. The red row is where the request dies.",
+      why: [
+        `<b>Why not just use the container's port directly?</b> It exists only inside the container's network namespace. The host has its own, separate port 8000.`,
+        `<b>Why two numbers?</b> So ten containers can all listen on 8000 inside and still be told apart outside: 8080, 8081, 8082 …`,
+        `<b>In Kubernetes</b> every Pod has its own IP, so Pods never fight over ports; a <b>Service</b> gives a group of Pods one stable address and port.`,
+      ],
+      again: [
+        { href: "#build-6", label: "Scene, step 6", note: "the door opens." },
+        { href: "#build-8", label: "Scene, step 8", note: "the port is taken." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

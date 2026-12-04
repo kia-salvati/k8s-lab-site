@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08-01 · Capstone: design a real multi-tier app</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods: blue. What you write (objects, requests): orange. Running and Ready: green.
+       Volumes, nodes, the cluster's own Pods: gray. The way in: pink. Red only where the design has a weak spot. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .check-list { list-style: none; padding-left: 0; }
+    .check-list li { padding: 4px 0 4px 28px; position: relative; }
+    .check-list li::before { content: "☐"; position: absolute; left: 4px; color: var(--spec); }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="08-01-capstone-design.html">08-01 Design</a>
+  <a href="08-02-capstone-kind.html">08-02 Build on kind</a>
+  <a href="08-03-capstone-ingress-tls-scale.html">08-03 TLS + scale</a>
+  <a href="08-04-capstone-cloud.html">08-04 Cloud</a>
+  <a href="08-05-capstone-pwa.html">08-05 PWA + wrap-up</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 08 · Lesson 01 · ~45 min</span>
+  <h1>Capstone: design a real multi-tier app</h1>
+  <p class="lede">Eight modules of parts. Now one whole machine. In this module you take a real open-source app with four tiers, design how it runs on Kubernetes, build it on kind, put TLS and autoscaling in front of it, and (optionally) ship it to a cloud.
+    This lesson is the paper part: <b>what does the app need, and which Kubernetes object answers each need?</b> No YAML is applied until the design passes a review.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the Pods of the four tiers</span>
+    <span class="chip c-spec">desired state: the objects and numbers you decide on</span>
+    <span class="chip c-actual">actual state: running, Ready, it fits</span>
+    <span class="chip c-plumbing">plumbing: volumes, nodes, the cluster's own Pods</span>
+    <span class="chip c-extnet">external traffic: the Gateway</span>
+    <span class="chip c-fail">failure: a weak spot in the design</span>
+  </div>
+  <p class="muted small">Beyond the book. The book teaches each object with its own small sample app and ends without a project that joins them. The capstone is this course's addition: one app that needs almost every object of chapters 4 to 16. Each row of the object map below links back to the lesson that taught the part.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="design-flow">1. See it: from needs to objects</h2>
+  <div class="card">
+    <div id="design-scene"></div>
+    <p class="muted small">The whole system, built up one decision at a time. The picture never changes; each step lights the tiers a decision is about and adds up the objects you will write. Steps 6 to 9 are the two weak spots most first designs have.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Needs first</h4><p>Start from what the app must do and survive, not from a list of Kubernetes kinds. Every object in the design must answer a need you can say in one sentence.</p></div>
+    <div class="card"><h4>Stateless vs state</h4><p>Three tiers can be thrown away and recreated at any time. One cannot. That single split decides Deployment or StatefulSet, and where the volume goes.</p></div>
+    <div class="card"><h4>Review before apply</h4><p>A design review is a checklist you run on paper: one replica? no requests? a flat network? Finding these now costs a minute. Finding them in production costs a night.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Knowing 30 object kinds is not the same as knowing which 8 a given app needs. Most real work is this translation: a team says "we need this app running, reachable, safe and cheap", and you answer in Deployments, Services and policies.</p></div>
+    <div class="card"><h4>Why design on paper</h4><p>Kubernetes accepts almost anything that is valid YAML. A Deployment with one replica and no requests is valid. The API server will not tell you it is fragile; a node drain will.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every time you deploy software you did not write: a database, a dashboard, a queue, an internal tool. You read its docs for ports, state and health endpoints, then map them. That is exactly what this lesson does.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="app">3. The app: Short links</h2>
+  <p>A self-hosted URL shortener: <b>Shlink</b>, an open-source project (MIT license). You paste a long address and get a short one; visiting the short one redirects. It is small, real, and has exactly the four tiers this capstone needs.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Tier</th><th>Image (pinned tag)</th><th>Listens on</th><th>State</th><th>What it does</th></tr>
+      <tr><td><b>web</b></td><td><code>shlinkio/shlink-web-client:4.9.1</code></td><td>8080 (HTTP)</td><td>none</td><td>The web front end: a static single-page app served by nginx. It "runs 100% in the browser" and calls the API from there.</td></tr>
+      <tr><td><b>api</b></td><td><code>shlinkio/shlink:5.1.9</code></td><td>8080 (HTTP)</td><td>none of its own</td><td>The API server: the REST API under <code>/rest</code>, the health check at <code>/rest/health</code>, and the redirects for every short code.</td></tr>
+      <tr><td><b>db</b></td><td><code>postgres:16.16-alpine</code></td><td>5432 (TCP)</td><td><b>all of it</b>: every short link and visit</td><td>PostgreSQL. The only tier whose disk matters.</td></tr>
+      <tr><td><b>cache</b></td><td><code>redis:8.12.0-alpine</code></td><td>6379 (TCP)</td><td>throwaway</td><td>Redis. Shared cache and shared locks for the API replicas. Losing it loses speed, not data.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Tags read on Docker Hub on 2026-12-02 (all four exist; the two Shlink tags were pushed on 2026-11-21). Not pulled or run for this course yet. Facts about the app are from Shlink's documentation: the server image listens on 8080 and "run[s] as a non-root user" since 4.0.0; the web client serves "the static app on port 8080" since its 4.0.0; <code>REDIS_SERVERS</code> gives shared locks and cache.</p>
+  <div class="grid">
+    <div class="card"><h4>Why Redis at all?</h4><p>One API Pod keeps its locks and cache in its own files. Two Pods would each have their own: two requests could do the same work twice, and each Pod would cache separately. Shlink's docs: locks are local to an instance unless you give it Redis servers. So <b>scaling the API is what creates the need for the cache tier</b>.</p></div>
+    <div class="card"><h4>Two host names</h4><p>The API owns the root path: <code>/aB3x9</code> is a short link. The web client also wants <code>/</code>. So they get one host each: <code>app.links.test</code> for the front end, <code>go.links.test</code> for the API and the short links. (<code>.test</code> is reserved for testing and never resolves on the internet.)</p></div>
+    <div class="card"><h4>The browser calls the API</h4><p>The web Pod never opens a connection to the API Pod. Your browser loads the page from <code>web</code>, then talks to <code>api</code> itself. Both must be reachable from outside; neither needs to reach the other. This matters for the network rules in step 10.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="object-map">4. Requirements → object map</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>#</th><th>The need, in one sentence</th><th>The object that answers it</th><th>Taught in</th></tr>
+      <tr><td>R1</td><td>Run web, api and cache, replace them when they die, update them without downtime.</td><td><b>Deployment</b> ×3 (rolling update, <code>maxUnavailable: 0</code>)</td><td><a href="../02-workloads/02-06-deployment-theory.html">02-06</a>, <a href="../02-workloads/02-08-rolling-updates.html#settings">02-08</a></td></tr>
+      <tr><td>R2</td><td>The database keeps its name and its disk through every restart.</td><td><b>StatefulSet</b> <code>db</code> + <code>volumeClaimTemplates</code> → PVC <code>data-db-0</code> + a headless Service</td><td><a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>, <a href="../04-state-and-config/04-06-statefulsets-hands-on.html#sts-yml">04-06</a></td></tr>
+      <tr><td>R3</td><td>The disk is made on demand and its fate on delete is known.</td><td><b>StorageClass</b> (kind: <code>standard</code>; the cloud's in <a href="08-04-capstone-cloud.html">08-04</a>), reclaim policy</td><td><a href="../04-state-and-config/04-01-storage-theory.html">04-01</a>, <a href="../04-state-and-config/04-02-storage-hands-on.html#classes">04-02</a></td></tr>
+      <tr><td>R4</td><td>Each tier has one stable name and address, whatever its Pods do.</td><td><b>Service</b> ×4 (ClusterIP; <code>db</code> headless)</td><td><a href="../03-networking/03-01-service-theory.html">03-01</a>, <a href="../03-networking/03-06-service-discovery.html">03-06</a></td></tr>
+      <tr><td>R5</td><td>Settings differ per environment and are not baked into images.</td><td><b>ConfigMap</b> <code>api-config</code></td><td><a href="../04-state-and-config/04-03-configmaps.html">04-03</a></td></tr>
+      <tr><td>R6</td><td>The database password and the first API key are not in Git or in an image.</td><td><b>Secret</b> <code>links-secrets</code></td><td><a href="../04-state-and-config/04-04-secrets.html">04-04</a></td></tr>
+      <tr><td>R7</td><td>Users reach it over HTTPS on two host names, through one load balancer.</td><td><b>Gateway</b> + 2 <b>HTTPRoutes</b> + a TLS certificate</td><td><a href="../03-networking/03-05-gateway-api.html">03-05</a>, <a href="08-03-capstone-ingress-tls-scale.html">08-03</a></td></tr>
+      <tr><td>R8</td><td>Traffic only goes to a Pod that can answer; a hung Pod is restarted.</td><td><b>readiness</b>, <b>liveness</b> and <b>startup probes</b>; an init container that waits for the database</td><td><a href="../07-beyond-the-book/07-01-probes-lifecycle.html#three-probes">07-01</a>, <a href="../02-workloads/02-02-multi-container-pods.html#init-flow">02-02</a></td></tr>
+      <tr><td>R9</td><td>The scheduler knows what each Pod needs; one tier cannot starve another.</td><td><b>requests and limits</b>, a <b>LimitRange</b>, a <b>ResourceQuota</b></td><td><a href="../07-beyond-the-book/07-02-resources-qos.html#requests-limits">07-02</a></td></tr>
+      <tr><td>R10</td><td>More API Pods under load, fewer at night.</td><td><b>HorizontalPodAutoscaler</b> <code>api</code>, 2 … 6</td><td><a href="../07-beyond-the-book/07-03-autoscaling.html#hpa">07-03</a></td></tr>
+      <tr><td>R11</td><td>A node drain never takes the last web or API Pod.</td><td><b>PodDisruptionBudget</b> ×2, replicas on different nodes</td><td><a href="../07-beyond-the-book/07-13-node-maintenance.html#pdb">07-13</a>, <a href="../07-beyond-the-book/07-06-scheduling.html#spread">07-06</a></td></tr>
+      <tr><td>R12</td><td>Only the API may reach the database and the cache.</td><td><b>NetworkPolicy</b> ×7: default-deny, DNS, one allow per real path</td><td><a href="../07-beyond-the-book/07-07-networkpolicy.html#defaults">07-07</a></td></tr>
+      <tr><td>R13</td><td>No container runs as root or can gain privileges.</td><td><b>securityContext</b> + Pod Security Admission labels on the Namespace</td><td><a href="../05-api-and-security/05-08-pod-security.html#hardened">05-08</a></td></tr>
+      <tr><td>R14</td><td>Dev and prod are kept apart, and built from the same files.</td><td><b>Namespaces</b> <code>links-dev</code>, <code>links-prod</code>; <b>Kustomize</b> base + overlays</td><td><a href="../02-workloads/02-05-namespaces.html">02-05</a>, <a href="../07-beyond-the-book/07-09-kustomize.html#layout">07-09</a></td></tr>
+      <tr><td>R15</td><td>The Pods have no rights on the Kubernetes API.</td><td>one <b>ServiceAccount</b> per tier group, <code>automountServiceAccountToken: false</code></td><td><a href="../05-api-and-security/05-02-rbac.html#serviceaccounts">05-02</a></td></tr>
+    </table>
+  </div>
+  <div class="callout">
+    <strong>What is deliberately not in the map</strong>
+    A Job or CronJob (<a href="../07-beyond-the-book/07-04-jobs-cronjobs.html">07-04</a>): the app has no batch work; a nightly <code>pg_dump</code> would be the first one to add. A DaemonSet (<a href="../07-beyond-the-book/07-05-daemonsets.html">07-05</a>): nothing must run on every node. Helm (<a href="../07-beyond-the-book/07-08-helm.html">07-08</a>): these are your own manifests, not a package for others, so Kustomize is enough. An object you cannot tie to a need does not belong in the design.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="names">5. Namespaces, labels and names</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Decision</th><th>Value</th><th>Why</th></tr>
+      <tr><td>Namespaces</td><td><code>links-dev</code>, <code>links-prod</code></td><td>One per environment: own quota, own policies, own Secrets. The same object names in both (<code>api</code>, <code>db</code>), so the app's config is the same: <code>DB_HOST=db</code> resolves inside its own Namespace (<a href="../03-networking/03-07-dns-troubleshooting.html">03-07</a>).</td></tr>
+      <tr><td>Selector label</td><td><code>app: web</code> | <code>api</code> | <code>db</code> | <code>cache</code></td><td>What Services, NetworkPolicies, PDBs and the HPA select by. One key, four values, never changed: a Deployment's selector is immutable.</td></tr>
+      <tr><td>Group label</td><td><code>app.kubernetes.io/part-of: links</code></td><td>On every object, added by Kustomize. <code>kubectl get all,netpol,pdb -l app.kubernetes.io/part-of=links</code> lists the whole app. Not used in any selector.</td></tr>
+      <tr><td>Environment label</td><td><code>env: dev</code> | <code>prod</code></td><td>On the Namespace and added by the overlay. For humans and for cost reports.</td></tr>
+      <tr><td>Pod Security labels</td><td><code>pod-security.kubernetes.io/enforce: baseline</code>, <code>warn</code> and <code>audit: restricted</code></td><td>On the Namespace. The API server rejects a privileged Pod and warns about anything short of <code>restricted</code> (<a href="../05-api-and-security/05-08-pod-security.html#modes">05-08</a>).</td></tr>
+      <tr><td>Object names</td><td>the tier's name: Deployment <code>api</code>, Service <code>api</code>, HPA <code>api</code>, PDB <code>api</code></td><td>One name per tier across kinds. Nobody has to remember that the Service of <code>shlink-backend</code> is called <code>links-api-svc</code>.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="resources">6. The resources plan, and does it fit?</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Tier</th><th>Replicas (prod)</th><th>CPU request</th><th>Memory request</th><th>Memory limit</th><th>Why this number</th></tr>
+      <tr><td>web</td><td>2</td><td><code>25m</code></td><td><code>32Mi</code></td><td><code>64Mi</code></td><td>nginx serving static files: almost idle.</td></tr>
+      <tr><td>api</td><td>2, HPA up to 6</td><td><code>200m</code></td><td><code>256Mi</code></td><td><code>512Mi</code></td><td>PHP workers. The HPA target is a share of this request, so it must be honest (<a href="../07-beyond-the-book/07-03-autoscaling.html#hpa">07-03</a>).</td></tr>
+      <tr><td>db</td><td>1</td><td><code>250m</code></td><td><code>256Mi</code></td><td><code>512Mi</code></td><td>PostgreSQL with a tiny data set.</td></tr>
+      <tr><td>cache</td><td>1</td><td><code>50m</code></td><td><code>64Mi</code></td><td><code>128Mi</code></td><td>Redis told to use at most 64 MB (<code>--maxmemory 64mb</code>): the limit is twice that.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Starting values, chosen from what such processes typically use. They are guesses until you measure: after a day of running, compare with <code>kubectl top pods</code> and correct them. No CPU limits: a CPU limit throttles, and the requests already guarantee each tier its share (<a href="../07-beyond-the-book/07-02-resources-qos.html#throttle-oom">07-02</a>). Every container has a memory limit: memory cannot be throttled, only killed.</p>
+
+  <h3 id="capacity">Capacity: replicas × requests against what the nodes can give</h3>
+  <div class="formula wrap rule" id="capacity-rule">
+    <span class="eq"><span class="s-actual" data-sym="free">room left</span> = <span class="s-plumbing" data-sym="nodes">worker nodes</span> × <span class="s-plumbing" data-sym="alloc">allocatable per node</span> − <span class="s-plumbing" data-sym="sys">system Pods</span> − Σ ( <span class="s-spec" data-sym="rep">replicas</span> × <span class="s-spec" data-sym="req">request</span> ) − <span class="s-controller" data-sym="surge">one surge Pod</span></span>
+  </div>
+  <p class="muted small">The scheduler adds up <b>requests</b>, never real use. A Pod that does not fit stays <code>Pending</code>. The numbers in the panel are an imagined small cluster: 2 worker nodes with 2 CPUs each. <b>kind is different:</b> every kind node is a container on your machine and reports the machine's full CPU count as allocatable, so on kind this sum almost always fits; the quota in section 9 is what stands in for a real limit there.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="review">7. The design review checklist</h2>
+  <p>Run it on the design, then again on the YAML of lesson <a href="08-02-capstone-kind.html">08-02</a>. Each line is a question with a yes-or-no answer.</p>
+  <div class="grid">
+    <div class="card">
+      <h4>Runs and survives</h4>
+      <ul class="check-list">
+        <li>Every image has a pinned tag (or digest), never <code>latest</code>. <a href="../05-api-and-security/05-09-supply-chain.html#digests">05-09</a></li>
+        <li>Every stateless tier has ≥ 2 replicas in prod, on different nodes. <a href="../07-beyond-the-book/07-06-scheduling.html#spread">07-06</a></li>
+        <li>Every Pod behind a Service has a readiness probe. <a href="../07-beyond-the-book/07-01-probes-lifecycle.html#readiness-services">07-01</a></li>
+        <li>No liveness probe depends on another tier (a database outage must not restart the API). <a href="../07-beyond-the-book/07-01-probes-lifecycle.html#three-probes">07-01</a></li>
+        <li>Rolling updates never go below the wanted count: <code>maxUnavailable: 0</code>. <a href="../02-workloads/02-08-rolling-updates.html#math">02-08</a></li>
+        <li>A PodDisruptionBudget for each tier with ≥ 2 replicas, and none that blocks a drain forever. <a href="../07-beyond-the-book/07-13-node-maintenance.html#pdb">07-13</a></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>Sized</h4>
+      <ul class="check-list">
+        <li>Every container has CPU and memory requests and a memory limit. <a href="../07-beyond-the-book/07-02-resources-qos.html#requests-limits">07-02</a></li>
+        <li>The sum of requests at the HPA's <code>maxReplicas</code>, plus one surge Pod, fits the nodes and the quota.</li>
+        <li>It still fits with one node drained.</li>
+        <li>The app's own worker and memory settings match the container's limit, not the node's size.</li>
+        <li>State lives in exactly one place, on a volume, and you know its reclaim policy. <a href="../04-state-and-config/04-02-storage-hands-on.html#reclaim-chain">04-02</a></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>Closed</h4>
+      <ul class="check-list">
+        <li>No password, key or token in an image, a ConfigMap or Git. <a href="../04-state-and-config/04-04-secrets.html#hardening">04-04</a></li>
+        <li>Every container: non-root, no privilege escalation, all capabilities dropped. <a href="../05-api-and-security/05-08-pod-security.html#hardened">05-08</a></li>
+        <li>No Pod mounts an API token it does not use. <a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#pod-identity">05-06</a></li>
+        <li>A default-deny NetworkPolicy, an allow rule per real path, and DNS. <a href="../07-beyond-the-book/07-07-networkpolicy.html#egress">07-07</a></li>
+        <li>One way in, with TLS. Nothing else has a public address. <a href="../03-networking/03-05-gateway-api.html">03-05</a></li>
+        <li>The front end does not ship a secret to every visitor's browser.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>Operable</h4>
+      <ul class="check-list">
+        <li>Dev and prod come from the same base; the differences are a few lines you can read. <a href="../07-beyond-the-book/07-09-kustomize.html#patches">07-09</a></li>
+        <li>One label lists the whole app.</li>
+        <li>You know the first three commands for "it is down". <a href="../07-beyond-the-book/07-11-debugging-playbook.html#triage">07-11</a></li>
+        <li>You know what is <b>not</b> covered and have said so (section 8).</li>
+        <li>On a cloud: what is billed, and how you prove it is gone. <a href="../01-big-picture/01-05-cluster-cloud.html#nothing-left">01-05</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="callout">
+    <strong>Two findings this review makes on our app</strong>
+    <b>1. Workers sized from the node.</b> Shlink's <code>WEB_WORKER_NUM</code> "defaults to the number of available CPUs". A container sees the <i>node's</i> CPUs, not its request. On a 16-CPU machine that is 16 PHP workers, each allowed 512 MB, inside a 512Mi limit: an OOM kill waiting for load. The design sets <code>WEB_WORKER_NUM=2</code>.
+    <b>2. A key in the browser.</b> The web client can be pre-configured with the API key (<code>SHLINK_SERVER_API_KEY</code>). Its docs: "Be extremely careful when using this feature": the file must be readable by every browser that loads the page. The design leaves it out; you type the key into the web client once, and it stays in your browser.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I find an app's needs?</h4><p>Read its container docs for five things: ports, environment variables, where it writes, how it reports health, and which user it runs as. Every row of the object map came from one of those.</p></div>
+    <div class="card"><h4>Why a StatefulSet for one database Pod?</h4><p>For the <code>volumeClaimTemplates</code> and the stable name <code>db-0</code>: the Pod always gets the same claim back. A Deployment with one PVC also works until a rolling update starts a second Pod that wants the same ReadWriteOnce disk (<a href="../04-state-and-config/04-05-statefulset-theory.html#compare">04-05</a>).</p></div>
+    <div class="card"><h4>Why is Redis a Deployment with no volume?</h4><p>Its content is a cache and short-lived locks. After a restart the API fills it again. A volume would add a disk to pay for and nothing to gain. Decide per tier: "what do I lose if this disk is empty tomorrow?"</p></div>
+    <div class="card"><h4>Where do the numbers come from?</h4><p>First from the app's docs and similar apps, then from measuring. Requests are a promise to the scheduler: too low and nodes overfill, too high and you pay for air.</p></div>
+    <div class="card"><h4>Why two Namespaces and not two clusters?</h4><p>For learning, one cluster is enough. A Namespace is a soft wall (<a href="../02-workloads/02-05-namespaces.html#soft-hard">02-05</a>): fine between your own dev and prod, not between teams that do not trust each other.</p></div>
+    <div class="card"><h4>What does the HPA change in the plan?</h4><p>Every sum must be done at <code>maxReplicas</code>. A quota that fits 2 API Pods and rejects the sixth turns the autoscaler into a silent no-op.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What this design is NOT</strong>
+    Not highly available for data: one PostgreSQL Pod on one disk. If its node dies, the app is down until the Pod is back; if the disk dies, the data is gone. A real service adds <b>backups</b> (a CronJob with <code>pg_dump</code> to object storage) and usually a replicated database run by an operator, or the cloud's managed database. Not multi-zone. Not monitored beyond <code>kubectl</code> (<a href="../07-beyond-the-book/07-10-observability.html">07-10</a>). Saying what a design does not cover is part of the design.
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="hands-on">9. Hands-on: the Namespace with its guard rails</h2>
+  <p>The first thing you apply is the box the app goes into. Three objects: the Namespace with its labels, a LimitRange that gives defaults to a container that forgot its numbers, and a ResourceQuota that caps the whole Namespace.</p>
+  <p class="code-label">namespace.yaml (dev)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Namespace
+<span class="k">metadata</span>:
+  <span class="k">name</span>: links-dev
+  <span class="k">labels</span>:
+    <span class="k">env</span>: dev
+    <span class="k">app.kubernetes.io/part-of</span>: links
+    <span class="k">pod-security.kubernetes.io/enforce</span>: baseline     <span class="cm"># reject privileged Pods</span>
+    <span class="k">pod-security.kubernetes.io/warn</span>: restricted      <span class="cm"># warn at apply time about anything weaker</span>
+    <span class="k">pod-security.kubernetes.io/audit</span>: restricted
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: LimitRange
+<span class="k">metadata</span>: { name: defaults, namespace: links-dev }
+<span class="k">spec</span>:
+  <span class="k">limits</span>:
+  - <span class="k">type</span>: Container
+    <span class="k">defaultRequest</span>: { cpu: 50m, memory: 64Mi }    <span class="cm"># used when a container sets no request</span>
+    <span class="k">default</span>: { memory: 128Mi }                    <span class="cm"># used when a container sets no limit</span>
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: ResourceQuota
+<span class="k">metadata</span>: { name: budget, namespace: links-dev }
+<span class="k">spec</span>:
+  <span class="k">hard</span>:
+    <span class="k">requests.cpu</span>: "1"              <span class="cm"># dev: 1 replica per tier asks for 525m</span>
+    <span class="k">requests.memory</span>: 1Gi
+    <span class="k">limits.memory</span>: 2Gi
+    <span class="k">pods</span>: "12"
+    <span class="k">persistentvolumeclaims</span>: "2"
+    <span class="k">services.loadbalancers</span>: "0"    <span class="cm"># the Gateway is the only way in</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>pod-security…/enforce</td><td>the Pod Security Standard the API server enforces on every Pod of this Namespace</td><td>no label = <code>privileged</code> (anything goes)</td><td><code>baseline</code> blocks host namespaces, privileged containers, hostPath. <code>restricted</code> also demands non-root and dropped capabilities: the goal of <a href="08-02-capstone-kind.html">08-02</a>.</td></tr>
+      <tr><td>LimitRange defaultRequest / default</td><td>filled into a container that has no request / no limit, at admission</td><td>none</td><td>Only for Pods created <b>after</b> the LimitRange. It hides a missing number: the checklist still asks for explicit ones.</td></tr>
+      <tr><td>ResourceQuota hard.requests.cpu</td><td>the sum of CPU requests of all non-terminal Pods in the Namespace may not pass this</td><td>no quota = no cap</td><td>With a quota on <code>requests.cpu</code>, a Pod <b>without</b> a CPU request is rejected (unless a LimitRange fills it in).</td></tr>
+      <tr><td>hard.pods</td><td>how many Pods may exist</td><td>no cap</td><td>Count the surge Pods of a rolling update and Pods of Jobs.</td></tr>
+      <tr><td>hard.services.loadbalancers</td><td>how many Services of type LoadBalancer may exist</td><td>no cap</td><td><code>"0"</code>: nobody can add a second, unplanned way in (and on a cloud, a second bill).</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Dev sums: CPU requests 25 + 200 + 250 + 50 = <b>525m</b>; memory requests 32 + 256 + 256 + 64 = <b>608Mi</b>; memory limits 64 + 512 + 512 + 128 = <b>1216Mi</b>; 4 Pods. A rolling update of the API adds one Pod for a moment: 725m, 864Mi, 1728Mi, 5 Pods. All inside the quota. The prod Namespace gets <code>requests.cpu: "2"</code>, <code>requests.memory: 3Gi</code>, <code>limits.memory: 5Gi</code>, <code>pods: "20"</code>: the sums at 6 API replicas are 1550m, 1920Mi and 3840Mi, plus one surge Pod.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl config current-context            <span class="cm"># your lab cluster</span>
+<span class="pr">$ </span>kubectl apply -f namespace.yaml
+<span class="out">namespace/links-dev created
+limitrange/defaults created
+resourcequota/budget created</span>
+<span class="pr">$ </span>kubectl -n links-dev describe resourcequota budget
+<span class="out">Name:                   budget
+Namespace:              links-dev
+Resource                Used  Hard
+--------                ----  ----
+limits.memory           0     2Gi
+persistentvolumeclaims  0     2
+pods                    0     12
+requests.cpu            0     1
+requests.memory         0     1Gi
+services.loadbalancers  0     0</span></pre>
+  <p class="muted small">Example output.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The quota says no, and the Deployment does not tell you</strong>
+    Apply a test Deployment that asks for more than the Namespace may give: <code>hog.yaml</code>, 3 replicas of <code>nginx:1.28-alpine</code>, each with <code>requests: { cpu: 500m, memory: 64Mi }</code>. Three times 500m is more than the quota's 1 CPU.
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-dev apply -f hog.yaml
+<span class="pr">$ </span>kubectl -n links-dev get deployment hog
+<span class="out">NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+hog    2/3     2            2           40s</span>
+<span class="pr">$ </span>kubectl -n links-dev get pods                  <span class="cm"># no Pending Pod: the third was never created</span>
+<span class="pr">$ </span>kubectl -n links-dev get events --field-selector reason=FailedCreate
+<span class="out">Warning  FailedCreate  replicaset/hog-6f7b9c5d4  Error creating: pods "hog-6f7b9c5d4-x2k8p" is forbidden:
+  exceeded quota: budget, requested: requests.cpu=500m, used: requests.cpu=1, limited: requests.cpu=1</span></pre>
+    A Pod that breaks a quota is refused by the API server at creation. There is no Pod to describe. The message lives in the <b>ReplicaSet's</b> events (and in <code>kubectl describe replicaset</code>).
+    <b>Fix:</b> lower the request or the replicas, or raise the quota on purpose. Then <code>kubectl -n links-dev delete deployment hog</code>. <span class="muted small">Example output, shortened.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. Pod Security rejects a privileged Pod</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-dev run root-shell --image=busybox:1.37 --privileged -- sleep 1d
+<span class="out">Error from server (Forbidden): pods "root-shell" is forbidden: violates PodSecurity "baseline:latest": privileged
+  (container "root-shell" must not set securityContext.privileged=true)</span></pre>
+    The Namespace label did that, not RBAC. <b>Fix:</b> there is nothing to fix; this is the guard rail working. A Pod that is only short of <code>restricted</code> is created, with a warning: read the warning, it lists the fields to add. <span class="muted small">Example output.</span>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The design on one page: the four tiers, the object that answers each need, and the two weak spots. Each number is a step of <a href="#design-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Design from needs: one sentence per need, one object per need. An object without a need is cut.</li>
+      <li>The app: <b>web</b> (static front end), <b>api</b>, <b>db</b> (PostgreSQL), <b>cache</b> (Redis). Stateless tiers = Deployments. The one tier with data = StatefulSet + PVC.</li>
+      <li>Scaling the API to more than one Pod is what makes the shared cache necessary.</li>
+      <li>Names: one Namespace per environment, one selector label (<code>app</code>), one group label for the whole app.</li>
+      <li>Capacity: sum replicas × requests at the HPA's maximum, add one surge Pod, compare with the nodes' allocatable and with the quota. Then again with one node gone.</li>
+      <li>The review checklist finds what the API server accepts without a word: one replica, no requests, a flat network, workers sized from the node, a secret in the browser.</li>
+      <li>State what the design does not cover: here, database backups and a replicated database.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/08-01_capstone_design/</code></strong>
+    You fill in <code>design.yaml</code> (your resources plan: replicas and requests per tier) and <code>namespace.yaml</code> (the Namespace <code>links-dev</code> with its Pod Security labels, the LimitRange and the ResourceQuota), then apply the Namespace.
+    <code>check.py</code> reads the three objects and adds up your plan: it tells you whether the plan fits the quota with one surge Pod. Break-its: the quota that refuses a Pod without a word on the Deployment, and the privileged Pod that Pod Security rejects.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book; here</strong>
+    The book has no capstone: each chapter brings its own small app (<code>hello-pod</code>, <code>hello-deploy</code>, <code>svc-test</code>, the Ingress chapter's <code>shield</code> and <code>hydra</code>, the StatefulSet chapter's <code>tkb-sts</code>) and removes it at the end. This module pulls chapters 4 to 16 together in one app: Pods (ch 4), Namespaces (ch 5), Deployments (ch 6), Services (ch 7), Ingress, here as Gateway API (ch 8), service discovery (ch 10), storage (ch 11), ConfigMaps and Secrets (ch 12), StatefulSets (ch 13), RBAC and ServiceAccounts (ch 14), and the security chapters' advice (ch 16, 17), plus the Module 07 topics the book only mentions.
+    The book's sample images are single web pages; here: Shlink, a real four-tier app, so that the cache, the database and the network rules have real work to do.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, chapters 4 to 17 (through the lessons linked in the object map) ·
+      <a href="https://getshlink.org/documentation/install-docker-image/">Shlink: Docker image</a> ("Starting with Shlink 4.0.0, Shlink docker images run as a non-root user"; locks are local unless <code>REDIS_SERVERS</code> is set; <code>INITIAL_API_KEY</code>) ·
+      <a href="https://getshlink.org/documentation/environment-variables/">Shlink: environment variables</a> (<code>DB_DRIVER</code>, <code>DB_HOST</code>, <code>REDIS_SERVERS</code>, <code>PORT</code> "Defaults to 8080", <code>WEB_WORKER_NUM</code> "Defaults to the number of available CPUs", <code>MEMORY_LIMIT</code> default <code>512M</code>) ·
+      <a href="https://getshlink.org/documentation/shlink-web-client/pre-configuring-servers/">Shlink web client: pre-configuring servers</a> ("Be extremely careful when using this feature") ·
+      Docker Hub tag lists of <code>shlinkio/shlink</code>, <code>shlinkio/shlink-web-client</code>, <code>postgres</code> and <code>redis</code> (read 2026-12-02) ·
+      <a href="https://kubernetes.io/docs/concepts/policy/resource-quotas/">kubernetes.io: Resource Quotas</a> ·
+      <a href="https://kubernetes.io/docs/concepts/policy/limit-range/">kubernetes.io: Limit Ranges</a> ·
+      <a href="https://kubernetes.io/docs/concepts/security/pod-security-admission/">kubernetes.io: Pod Security Admission</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/common-labels/">kubernetes.io: Recommended Labels</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../07-beyond-the-book/07-13-node-maintenance.html"><small>◀ Back</small>07-13 · Node maintenance, disruptions and upgrades</a>
+    <a class="next" href="08-02-capstone-kind.html"><small>Next ▶</small>08-02 · Build it on kind end to end</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="08-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: the four tiers, and the objects chosen for them one decision at a time (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const nums = (obj, pods, cpu, weak) => ({ obj, pods, cpu, weak });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const req = (wire, phase) => ({ wire, packet: "req", count: 1, period: 2.6, phase: phase || 0 });
+    const sql = (wire, phase) => ({ wire, packet: "data", count: 1, period: 2.6, phase: phase || 0 });
+    const traffic = [req("u-gw"), req("gw-web", 0.3), req("gw-api", 0.5), sql("api-db", 0.7), sql("api-cache", 0.2)];
+    const DETAIL = [
+      `${S("sys", "what the app's own docs say")}
+web    shlinkio/shlink-web-client:4.9.1   :8080   ${S("sys", "static files, no state")}
+api    shlinkio/shlink:5.1.9              :8080   ${S("sys", "GET /rest/health")}
+db     postgres:16.16-alpine              :5432   ${S("spec", "the data")}
+cache  redis:8.12.0-alpine                :6379   ${S("sys", "shared cache + locks")}`,
+      `${S("spec", "Deployment web")}   + ${S("svc", "Service web")}     80 → 8080
+${S("spec", "Deployment api")}   + ${S("svc", "Service api")}     80 → 8080
+${S("spec", "Deployment cache")} + ${S("svc", "Service cache")}   6379
+${S("sys", "any Pod of these can be deleted at any time: a new one takes its place")}`,
+      `${S("spec", "StatefulSet db")}          replicas: 1, serviceName: db
+  volumeClaimTemplates: data, 1Gi        → ${S("sys", "PVC data-db-0")}
+${S("svc", "Service db")}              clusterIP: None  ${S("sys", "# headless: the name db resolves to the Pod")}
+${S("sys", "db-0 dies → a new db-0 → the same claim → the same data")}`,
+      `${S("spec", "ConfigMap api-config")}    DB_HOST=db · REDIS_SERVERS=tcp://cache:6379 · DEFAULT_DOMAIN=go.links.test
+${S("spec", "Secret links-secrets")}    POSTGRES_PASSWORD · INITIAL_API_KEY
+${S("sys", "the same image runs in dev and prod; only these two objects differ")}`,
+      `${S("spec", "Gateway links")}           listeners: http 80, https 443 (certificate: links-tls)
+${S("spec", "HTTPRoute web")}           app.links.test → Service web
+${S("spec", "HTTPRoute api")}           go.links.test  → Service api
+${S("sys", "one load balancer, two host names, TLS ends at the Gateway")}`,
+      `${S("sys", "$ kubectl drain k8s-lab-worker --ignore-daemonsets")}
+pod/api-6d5c8f7b9-kq2xw evicted
+<span data-literal>${S("sys", "$ curl -s -o /dev/null -w '%{http_code}\\n' https://go.links.test/rest/health")}</span>
+${S("bad", "503")}   ${S("sys", "# for as long as the one new Pod needs to start: about 20 s")}
+${S("bad", "replicas: 1 = every drain, every update and every crash is an outage")}`,
+      `${S("spec", "replicas: 2")} (web, api) · topologySpreadConstraints: one per node
+${S("spec", "PodDisruptionBudget api")}   minAvailable: 1
+${S("spec", "HorizontalPodAutoscaler api")}   2 … 6, CPU 60 %
+${S("sys", "$ kubectl drain …")}   ${S("ok", "the other Pod keeps answering: 200 200 200")}`,
+      `${S("sys", "containers without resources:")}  requests: {}  limits: {}
+${S("sys", "the scheduler sees 0 and puts everything on one node")}
+${S("sys", "$ kubectl get pod db-0 -o jsonpath='{.status.reason}'")}
+${S("bad", "Evicted")}    ${S("bad", "# node memory pressure: BestEffort Pods go first, and db-0 is one")}`,
+      `web 2 × 25m · api 2 × 200m · db 250m · cache 50m   = ${S("spec", "750m CPU requested")}
+at the HPA's maximum (6 api): ${S("spec", "1550m")} + one surge Pod 200m = 1750m
+${S("spec", "ResourceQuota budget")}   requests.cpu: 2    ${S("ok", "fits")}
+${S("spec", "LimitRange defaults")}   for the container that forgot`,
+      `${S("spec", "default-deny-all")}            podSelector: {}  Ingress + Egress
+${S("spec", "allow-dns")}                   every Pod → CoreDNS :53
+${S("spec", "web-in, api-in")}              anyone → :8080
+${S("spec", "api-out, db-in, cache-in")}    api → db :5432, api → cache :6379
+${S("ok", "web → db: timed out")}   ${S("sys", "# only the API reaches the data")}`,
+    ];
+    K8sLab.scene($("design-scene"), {
+      id: "design", label: "A browser outside the cluster, and inside Namespace links-prod: the Gateway, the web and api Pods, the Redis cache, the PostgreSQL database with its volume claim, and the ConfigMap and Secret",
+      size: { w: 640, h: 500 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["ns"] },
+        { id: "ns", label: "Namespace links-prod", members: ["gw", "web", "api", "cache", "db", "pvc", "cfg"], narrow: { label: "ns links-prod" } },
+      ],
+      nodes: [
+        { id: "user", x: 80, y: 46, kind: "extnet", icon: "client", label: "Browser", sub: "outside", labelAt: "right" },
+        { id: "gw", x: 80, y: 320, kind: "extnet", icon: "lb", label: "Gateway", sub: "the way in" },
+        { id: "web", x: 235, y: 240, kind: "workload", icon: "pod", label: "web", sub: "front end" },
+        { id: "api", x: 235, y: 400, kind: "workload", icon: "pod", label: "api", sub: "REST + redirects", queue: { kind: "workload", cols: 6, rows: 1 } },
+        { id: "cache", x: 395, y: 240, kind: "workload", icon: "memory", label: "cache", sub: "Redis" },
+        { id: "db", x: 395, y: 400, kind: "workload", icon: "db", shape: "cylinder", label: "db", sub: "PostgreSQL" },
+        { id: "pvc", x: 550, y: 400, kind: "plumbing", icon: "volume", label: "Volume", sub: "PVC data-db-0" },
+        { id: "cfg", x: 550, y: 240, kind: "spec", icon: "configmap", label: "Config", sub: "ConfigMap + Secret" },
+      ],
+      wires: [
+        { id: "u-gw", from: "user", to: "gw", labelOffset: [34, 0] },
+        { id: "gw-web", from: "gw", to: "web" },
+        { id: "gw-api", from: "gw", to: "api" },
+        { id: "api-cache", from: "api", to: "cache", labelAt: 0.5, labelOffset: [30, 0] },
+        { id: "api-db", from: "api", to: "db", labelOffset: [0, -12] },
+        { id: "db-pvc", from: "db", to: "pvc", labelOffset: [0, -12] },
+        { id: "cfg-api", from: "cfg", to: "api", dashed: true, via: [[550, 320], [300, 320]], narrow: {} },
+      ],
+      packets: {
+        req: { kind: "extnet", label: "a request from outside" },
+        data: { kind: "podnet", label: "Pod to Pod: SQL, cache" },
+        no: { kind: "fail", label: "fails, or should not pass" },
+      },
+      legend: [{ kind: "workload", label: "Pods of the tier" }],
+      metrics: [
+        { id: "obj", label: "Objects", kind: "spec" },
+        { id: "pods", label: "Pods" },
+        { id: "cpu", label: "CPU asked", kind: "spec" },
+        { id: "weak", label: "Weak spots" },
+      ],
+      detailTitle: "On paper", detailClass: "wire",
+      steps: [
+        { name: "The app", title: "Four tiers, one of them with data",
+          body: ["A URL shortener. The browser loads the <b>web</b> front end, then calls the <b>api</b> itself. The API stores links in <b>db</b> and shares cache and locks through <b>cache</b>.", "Before any Kubernetes object: write down, per tier, its image, its port, where it keeps state and how it reports health.", "Nothing is decided yet. The next steps answer one need each."],
+          metrics: nums(0, "–", "–", "–"), detail: DETAIL[0],
+          state: { flows: traffic } },
+        { name: "Stateless", title: "Three tiers you can throw away: Deployments + Services",
+          body: ["<code>web</code>, <code>api</code> and <code>cache</code> keep nothing on their own disk that must survive.", "A <b>Deployment</b> each: it replaces dead Pods and rolls out new versions. A <b>Service</b> each: one name and one address in front of whatever Pods exist right now.", "Redis here is a cache: empty after a restart is fine."],
+          changes: [["+", "3 Deployments, 3 Services"]],
+          metrics: nums(6, 3, "–", "–"), detail: DETAIL[1],
+          state: { focus: ["web", "api", "cache"], nodes: { web: { badge: "Deployment + Service" }, api: { badge: "Deployment + Service", queue: 1, queueText: "1 Pod" }, cache: { badge: "Deployment + Service" } }, flows: [sql("api-cache")] } },
+        { name: "State", title: "The one tier with data: a StatefulSet and its claim",
+          body: ["The database must get <b>the same disk back</b> after every restart.", "A <b>StatefulSet</b> gives the Pod a fixed name, <code>db-0</code>, and its <code>volumeClaimTemplates</code> makes one claim for it, <code>data-db-0</code>. The claim outlives the Pod.", "A <b>headless Service</b> gives it a stable DNS name."],
+          changes: [["+", "StatefulSet <code>db</code>, headless Service <code>db</code>"], ["+", "PVC <code>data-db-0</code>, made from the template"]],
+          metrics: nums(8, 4, "–", "–"), detail: DETAIL[2],
+          state: { focus: ["db", "pvc", "api"], nodes: { db: { badge: "StatefulSet · db-0" }, pvc: okB("Bound · 1Gi"), api: { queue: 1, queueText: "1 Pod" } }, wires: { "db-pvc": quiet("mounts") }, flows: [sql("api-db")] } },
+        { name: "Config", title: "Settings and secrets live outside the images",
+          body: ["Where is the database? What is its password? Which domain are the short links on? None of that belongs in an image.", "A <b>ConfigMap</b> for plain settings, a <b>Secret</b> for the password and the first API key. The Pods read both as environment variables.", "Dev and prod run the same images with different values."],
+          changes: [["+", "ConfigMap <code>api-config</code>"], ["+", "Secret <code>links-secrets</code>"]],
+          metrics: nums(10, 4, "–", "–"), detail: DETAIL[3],
+          state: { focus: ["cfg", "api", "db"], nodes: { cfg: { badge: "2 objects" }, api: { badge: "envFrom", queue: 1, queueText: "1 Pod" }, db: { badge: "password from Secret" } }, wires: { "cfg-api": { ...quiet("env"), labelOffset: [16, 0] } } } },
+        { name: "Way in", title: "One door: a Gateway with TLS and two host names",
+          body: ["Users need HTTPS. The front end and the API both want the path <code>/</code>, so each gets its own host name.", "One <b>Gateway</b> (one load balancer, one certificate), two <b>HTTPRoutes</b>: <code>app.links.test</code> → <code>web</code>, <code>go.links.test</code> → <code>api</code>.", "Nothing else gets a public address. Lesson 08-03 builds this."],
+          changes: [["+", "Gateway, 2 HTTPRoutes, a Certificate"]],
+          metrics: nums(14, 4, "–", "–"), detail: DETAIL[4],
+          state: { focus: ["user", "gw", "web", "api"], nodes: { gw: { badge: "HTTPS · 2 hosts" }, api: { queue: 1, queueText: "1 Pod" } }, wires: { "u-gw": quiet("443") }, flows: [req("u-gw"), req("gw-web", 0.3), req("gw-api", 0.6)] } },
+        { name: "One Pod", tag: "problem", title: "Review finding 1: one API Pod is a single point of failure",
+          body: ["Everything works. Then a node is drained for an upgrade, and the one API Pod is evicted.", "For as long as its replacement needs to start, every short link answers 503. The same happens at every update and every crash.", "<code>replicas: 1</code> is valid YAML and a broken design."],
+          changes: [["!", "<code>api</code>: 1 replica, evicted → 503"]],
+          metrics: nums(14, 4, "–", bad(3)), detail: DETAIL[5],
+          state: { focus: ["user", "gw", "api"], nodes: { api: { tone: "fail", badge: "0 Ready", badgeTone: "fail", queue: 0, queueText: "evicted" } }, wires: { "gw-api": { tone: "fail", ...quiet("503") } }, flows: [req("u-gw"), { wire: "gw-api", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Replicas", tag: "fix", title: "Fix: two replicas, apart, with a disruption budget",
+          body: ["<code>web</code> and <code>api</code> get <b>2 replicas</b>, spread over the nodes.", "A <b>PodDisruptionBudget</b> tells a drain that one must stay. A <b>HorizontalPodAutoscaler</b> grows the API from 2 to 6 under load.", "Two API Pods need shared locks and cache: this is the moment the Redis tier earns its place."],
+          changes: [["~", "<code>web</code>, <code>api</code>: 1 → 2 replicas"], ["+", "2 PDBs, 1 HPA"]],
+          metrics: nums(17, 6, "–", 2), detail: DETAIL[6],
+          state: { focus: ["gw", "web", "api", "cache"], nodes: { api: { ...okB("2 Ready · PDB + HPA"), queue: 2, queueText: "2 … 6 Pods" }, web: okB("2 Ready · PDB") }, flows: [req("u-gw"), req("gw-web", 0.3), req("gw-api", 0.6), sql("api-cache", 0.2)] } },
+        { name: "No sizes", tag: "problem", title: "Review finding 2: no requests, so the scheduler is blind",
+          body: ["No container says what it needs. To the scheduler every Pod weighs nothing: it may put all of them on one node.", "The API grows under load, the node runs short of memory, and the kubelet evicts Pods without requests first. The database is one of them.", "Missing numbers do not fail at apply time. They fail on the busiest day."],
+          changes: [["!", "<code>db-0</code>: evicted under memory pressure"]],
+          metrics: nums(17, 6, bad("0m"), bad(2)), detail: DETAIL[7],
+          state: { focus: ["api", "db", "pvc"], nodes: { db: { tone: "fail", badge: "Evicted", badgeTone: "fail" }, api: { badge: "no limit", queue: 6, queueText: "6 Pods, growing" } }, wires: { "api-db": { tone: "fail", cut: true } }, flows: [{ wire: "api-db", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Sized", tag: "fix", title: "Fix: requests, memory limits, and a sum that fits",
+          body: ["Every container gets a CPU and memory <b>request</b> and a memory <b>limit</b>.", "Add them up at the HPA's maximum plus one surge Pod: 1750m of CPU. Compare with the nodes, and with the Namespace's <b>ResourceQuota</b>.", "A <b>LimitRange</b> catches the container that forgets. The panel in section 6 does this sum live."],
+          changes: [["+", "requests + limits on 4 tiers"], ["+", "ResourceQuota, LimitRange"]],
+          metrics: nums(19, 6, "750m", 1), detail: DETAIL[8],
+          state: { nodes: { api: { ...okB("200m · 256Mi"), queue: 2, queueText: "2 … 6 Pods" }, db: okB("250m · 256Mi"), web: okB("25m · 32Mi"), cache: okB("50m · 64Mi") }, flows: traffic } },
+        { name: "Isolate", tag: "technique", title: "Close the network: default-deny, then one rule per real path",
+          body: ["The last weak spot: any Pod in the cluster can open a connection to the database port.", "Seven <b>NetworkPolicies</b>: deny everything, allow DNS, let anyone reach <code>web</code> and <code>api</code> on 8080, and let only <code>api</code> reach <code>db</code> and <code>cache</code>.", "The Namespace's Pod Security labels and non-root containers close the rest. The design passes the review."],
+          changes: [["+", "7 NetworkPolicies"], ["~", "weak spots 1 → 0"]],
+          metrics: nums(26, 6, "750m", 0), detail: DETAIL[9],
+          state: { nodes: { db: okB("from api only"), cache: okB("from api only"), api: { queue: 2, queueText: "2 … 6 Pods" } }, groups: { ns: { lit: true } }, flows: traffic } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "08-01");
+
+  /* ── 6. the capacity sum: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (kind, text) => `<span class="s-${kind}">${text}</span>`;
+    const m = (value) => `${K8sLab.num(value, 0)}m`;
+    K8sLab.explain($("capacity-rule"), {
+      says: `Add up what every Pod <b>asks for</b>, at the largest size the app may reach, plus the one extra Pod a rolling update starts. Take that from what the worker nodes can give. If the result is negative, a Pod stays Pending.`,
+      readAloud: [{ say: "the room left", key: "free" }, "equals", { say: "the number of worker nodes", key: "nodes" }, "times", { say: "what one node can give,", key: "alloc" }, "minus", { say: "what the system Pods ask for,", key: "sys" }, "minus the sum of", { say: "replicas", key: "rep" }, "times", { say: "request", key: "req" }, "over all tiers, minus", { say: "one surge Pod", key: "surge" }],
+      symbolsTitle: "Symbols",
+      symbols: [
+        { symbol: P("plumbing", "allocatable"), name: "per node", key: "alloc", means: "The node's capacity minus what is reserved for the kubelet, the system and the eviction threshold. <code>kubectl describe node</code> shows it.", example: "1900m of a 2-CPU node" },
+        { symbol: P("plumbing", "system Pods"), name: "already there", key: "sys", means: "The requests of kube-proxy, the CNI agent, CoreDNS, metrics-server on the workers.", example: "300m (assumed)" },
+        { symbol: P("spec", "replicas"), name: "per tier", key: "rep", means: "For a tier with an HPA: <code>maxReplicas</code>, not today's count.", example: "api: 6" },
+        { symbol: P("spec", "request"), name: "<code>resources.requests.cpu</code>", key: "req", means: "What one Pod of the tier asks for. The scheduler counts this, not real use.", example: "api: 200m" },
+        { symbol: P("controller", "surge Pod"), name: "<code>maxSurge: 1</code>", key: "surge", means: "A rolling update starts one new Pod before it stops an old one.", example: "one more api Pod: 200m" },
+        { symbol: "m", name: "millicores", say: "m", means: "One thousandth of a CPU core.", example: "1000m = 1 CPU" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> it is a budget. Income on the left (nodes), fixed costs (system), your spending (the tiers), and a reserve for updates.`,
+      parts: [
+        { key: "rep", fig: "web api db cache", means: "How many Pods per tier.", depends: "your plan, the HPA's maximum" },
+        { key: "req", fig: "web api db cache", means: "What each asks for.", depends: "your plan" },
+        { key: "surge", fig: "surge", means: "Room for an update.", depends: "<code>maxSurge</code> and the biggest Pod" },
+        { key: "nodes", fig: "room", means: "How many workers.", depends: "the cluster; a drain takes one away" },
+        { key: "alloc", fig: "room", means: "What each gives.", depends: "the machine type" },
+        { key: "sys", fig: "room", means: "Not yours to spend.", depends: "the cluster's add-ons" },
+        { key: "free", fig: "free fits", means: "The answer.", depends: "all of the above" },
+      ],
+      buildTitle: "How the sum is built",
+      buildSteps: [
+        { math: `web 2 × 25m = 50m`, caption: "Two front-end Pods.", step: 0 },
+        { math: `api 2 × 200m = 400m`, caption: "Two API Pods today.", step: 1 },
+        { math: `50 + 400 + 250 + 50 = ${P("spec", "750m")}`, caption: "All four tiers.", step: 4, key: "req" },
+        { math: `750 + 200 = ${P("controller", "950m")}`, caption: "With one surge Pod of the biggest kind.", step: 5, key: "surge" },
+        { math: `2 × 1900 − 300 = ${P("plumbing", "3500m")}`, caption: "What two small workers can give you.", step: 6, key: "alloc" },
+        { math: `3500 − 950 = ${P("actual", "2550m")}`, caption: "Room left: it fits.", step: 7, key: "free" },
+      ],
+      figure: { kind: "ladder", label: "From the CPU requests of the four tiers and one surge Pod to the total asked, the room on the worker nodes, and what is left", digits: 0,
+        data: () => ({ webR: 2, webC: 25, apiR: 2, apiC: 200, dbC: 250, cacheC: 50, nodes: 2, alloc: 1900, sys: 300 }),
+        rows: [
+          { key: "web", label: "web", kind: "spec", unit: "m", calc: (d) => d.webR * d.webC, how: (d, v, t) => `${t(d.webR)} × ${t(d.webC)}m`, format: m },
+          { key: "api", label: "api", kind: "spec", unit: "m", calc: (d) => d.apiR * d.apiC, how: (d, v, t) => `${t(d.apiR)} × ${t(d.apiC)}m`, format: m },
+          { key: "db", label: "db", kind: "spec", unit: "m", calc: (d) => d.dbC, how: (d, v, t) => `1 × ${t(d.dbC)}m`, format: m },
+          { key: "cache", label: "cache", kind: "spec", unit: "m", calc: (d) => d.cacheC, how: (d, v, t) => `1 × ${t(d.cacheC)}m`, format: m },
+          { key: "total", label: "requested", kind: "spec", unit: "m", total: true, calc: (d, v) => v.web + v.api + v.db + v.cache, how: () => "the four rows above", format: m },
+          { key: "surge", label: "+ surge Pod", kind: "controller", unit: "m", calc: (d, v) => v.total + d.apiC, how: (d, v, t) => `${t(v.total)} + ${t(d.apiC)}m`, format: m },
+          { key: "room", label: "nodes give", kind: "plumbing", unit: "m", calc: (d) => Math.max(0, d.nodes * d.alloc - d.sys), how: (d, v, t) => `${t(d.nodes)} × ${t(d.alloc)} − ${t(d.sys)}`, format: m },
+          { key: "free", label: "room left", kind: "actual", unit: "m", total: true, calc: (d, v) => v.room - v.surge, how: (d, v, t) => `${t(v.room)} − ${t(v.surge)}`,
+            format: (value) => (value >= 0 ? `${m(value)} · fits` : `${m(value)} · Pending`) },
+        ],
+        results: [{ token: "surge", label: "asked, with surge", kind: "spec" }, { token: "room", label: "nodes give", kind: "plumbing" }, { token: "free", label: "room left", kind: "actual" }] },
+      steps: [
+        { stage: "web", title: "web", html: `{webR} Pods × {webC}m = <b>{web.text}</b>.` },
+        { stage: "api", title: "api", html: `{apiR} Pods × {apiC}m = <b>{api.text}</b>. The biggest line, and the one the HPA changes.` },
+        { stage: "db", title: "db", html: `One Pod: <b>{db.text}</b>.` },
+        { stage: "cache", title: "cache", html: `One Pod: <b>{cache.text}</b>.` },
+        { stage: "total", title: "Everything you ask for", html: `<b>{total.text}</b> of CPU requested.` },
+        { stage: "surge", title: "Room for a rolling update", html: `<code>maxSurge: 1</code> on the API: one more Pod for a moment. <b>{surge.text}</b>.` },
+        { stage: "room", title: "What the workers can give", html: `{nodes} nodes × {alloc}m allocatable − {sys}m for system Pods = <b>{room.text}</b>.` },
+        { stage: "free", title: "Does it fit?", html: `{room.text} − {surge.text} = <b>{free.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "The HPA at its maximum: 6 API Pods", set: { apiR: 6 }, step: 7, html: `The API line grows to {api.text}; asked with surge: {surge.text} (before: {surge.before.text}). Room left: <b>{free.text}</b>. Plan for this row, not for today's.` },
+        { label: "6 API Pods, and one node drained", set: { apiR: 6, nodes: 1 }, step: 7, html: `One worker gives {room.text}. Asked: {surge.text}. <b>{free.text}</b>: Pods wait until the node is back. Fix: a third node, or a lower maximum.` },
+        { label: "An API request of 500m", set: { apiC: 500 }, step: 7, html: `Two Pods already ask for {api.text}, and the surge Pod is bigger too: {surge.text}. Room left: <b>{free.text}</b> (before: {free.before.text}). A generous request is paid for whether it is used or not.` },
+        { label: "500m per API Pod, at 6 replicas", set: { apiC: 500, apiR: 6 }, step: 7, html: `{api.text} for the API alone. Asked: {surge.text}; the nodes give {room.text}. <b>{free.text}</b>.` },
+        { label: "Three worker nodes", set: { apiR: 6, nodes: 3 }, step: 7, html: `{room.text} to give. At 6 API Pods: <b>{free.text}</b>, and losing one node still leaves 3500m.` },
+        { label: "Heavy add-ons: 900m of system Pods", set: { sys: 900 }, step: 7, html: `A service mesh, a log agent, a monitoring stack: the nodes give you only {room.text} (before: {room.before.text}). Room left: <b>{free.text}</b>.` },
+      ],
+      whatIfHint: `Imagined nodes: 2 CPUs each, 1900m allocatable. On kind every node reports your whole machine.`,
+      why: [
+        `The scheduler places Pods by <b>requests</b>. It never looks at real use, so this sum on paper is exactly the sum it will do.`,
+        `Counting at <code>maxReplicas</code> plus a surge Pod means the autoscaler and a rollout can happen at the same time without a Pending Pod.`,
+        `The same sum against the Namespace's ResourceQuota tells you whether the quota will refuse a Pod (section 9, break-it A).`,
+      ],
+      again: [
+        { href: "../07-beyond-the-book/07-02-resources-qos.html#units", label: "07-02 Requests, limits and QoS", note: "the units <code>m</code> and <code>Mi</code>, and what allocatable is" },
+        { href: "../07-beyond-the-book/07-03-autoscaling.html#hpa", label: "07-03 Autoscaling", note: "where the 6 comes from" },
+        { href: "../02-workloads/02-08-rolling-updates.html#math", label: "02-08 Rolling updates", note: "<code>maxSurge</code>" },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,977 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-02 · Multi-container Pods: init containers and sidecars</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The Git repo and the browser are outside the cluster: pink (external). */
+    #shapes + p + .card .anatomy { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 860px) { #shapes + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); } }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .st td:first-child { font-family: var(--mono); white-space: nowrap; font-weight: 700; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 02 · ~50 min</span>
+  <h1>Multi-container Pods: init containers and sidecars</h1>
+  <p class="lede">Most Pods hold one container. Some hold a small team: a helper that <b>prepares</b> things before the app starts (an <b>init container</b>),
+    or a helper that <b>works next to</b> the app for its whole life (a <b>sidecar</b>). Each container keeps one job.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods, containers</span>
+    <span class="chip c-spec">desired state: the YAML you write</span>
+    <span class="chip c-actual">actual state: completed, Running, Ready</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-plumbing">plumbing: API server, kubelet, DNS, volumes</span>
+    <span class="chip c-svcnet">a Service and its stable name</span>
+    <span class="chip c-extnet">outside the cluster: a Git host, your browser</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 2 (multi-container Pods, Figures 2.8 and 2.9) and chapter 4: "Multi-container Pods" (theory) and the two
+    multi-container examples, <code>initpod.yml</code> and <code>sidecarpod.yml</code>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="shapes">1. See it: three shapes of a Pod</h2>
+  <p>Read each box left to right as time. What starts first, what stays.</p>
+  <div class="card" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-workload a" style="--i:0">
+        <b>Single container</b>
+        <p>The usual Pod.</p>
+        <div class="an-row">
+          <div class="an-box c-workload a" style="--i:1"><b>app</b><p>runs for the Pod's whole life</p></div>
+        </div>
+      </div>
+      <div class="an-box c-workload a" style="--i:2">
+        <b>Init container + app</b>
+        <p>First prepare, then run.</p>
+        <div class="an-row">
+          <div class="an-box c-plumbing a" style="--i:3"><b>init</b><p>starts first, must finish (exit 0)</p></div>
+          <div class="an-box c-workload a" style="--i:4"><b>app</b><p>starts only after every init container completed</p></div>
+        </div>
+      </div>
+      <div class="an-box c-workload a" style="--i:5">
+        <b>App + sidecar</b>
+        <p>Side by side, the whole time.</p>
+        <div class="an-row">
+          <div class="an-box c-workload a" style="--i:6"><b>app</b><p>the main job</p></div>
+          <div class="an-box c-plumbing a" style="--i:7"><b>sidecar</b><p>a helper that never finishes: sync, logs, proxy</p></div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>One job per container</h4><p>An app that syncs content from a repository and serves it as a web page has <b>two</b> responsibilities: sync, and serve.
+      Give each its own container. This is the <b>single responsibility principle</b> (or separation of concerns): containers stay small and simple, can be reused, and are easier to troubleshoot.</p></div>
+    <div class="card"><h4>Same Pod, or two Pods?</h4><p>Usually two Pods that talk over the network. Put containers in the <b>same</b> Pod only when they are tightly coupled and must share
+      memory, volumes or the network stack. Sync-and-serve qualifies: the syncer writes into a volume, the web server reads the same volume (the book's Figure 4.5).</p></div>
+    <div class="card"><h4>"Only on the same node" is not a reason</h4><p>Kubernetes does put all containers of a Pod on one node. If that is all you want, use two Pods and a scheduling rule (Pod affinity).
+      You keep separate scaling, separate restarts and separate updates.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="init-flow">2. See it: an init container holds the app back</h2>
+  <p>The book's first example. The Pod <code>initpod</code> has an init container that waits for a Service named <code>k8sbook</code>. Until that name exists, the app container is not even created.</p>
+  <div class="card">
+    <div id="init-scene"></div>
+    <p class="muted small">Files: the book's <code>initpod.yml</code> and <code>initsvc.yml</code>, unchanged. <b>The book; here:</b> the book runs them on Docker Desktop's single node
+      (<code>Node: docker-desktop</code>); here the Pod lands on a worker of the kind cluster. Cluster DNS (CoreDNS) is drawn because it is what answers the lookup; the book only says "looking for a Service".
+      A Service is taught in full in Module 03: for now it is an object with a stable name.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="sidecar-flow">3. See it: a sidecar keeps working next to the app</h2>
+  <p>The book's second example. The Pod <code>git-sync</code> has a web server and a sidecar that copies a Git repository into a shared volume, again and again.</p>
+  <div class="card">
+    <div id="sidecar-scene"></div>
+    <p class="muted small">File: the book's <code>sidecarpod.yml</code>. <b>The book; here:</b> the book reaches the page through the Service's <code>EXTERNAL-IP</code>
+      (<code>localhost</code> on Docker Desktop); on kind you use <code>kubectl port-forward</code>, or cloud-provider-kind for a real load balancer address (<a href="#sidecar-hands-on">section 8</a>).
+      Steps 5 and 6 are added here: the book's edition predates native sidecars.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="why">4. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Every app grew the same extra code: wait for the database, fetch the config repo, ship the logs, encrypt the traffic.
+      Written again in every language, tested badly, and impossible to update without rebuilding the app.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Move each of those jobs into its own container, built once, reused by every team. The app image stays about the app.
+      The Pod gives the helper what it needs to be useful: the same network, the same volumes.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>The book names three: <b>service meshes</b>, helpers that <b>initialize</b> an app's environment, and tightly coupled helpers such as <b>log scrapers</b>.
+      Also: database migrations before the app starts, secret and certificate fetchers, metrics exporters.</p></div>
+  </div>
+
+  <h3 id="mesh">The most famous sidecar: a service mesh proxy</h3>
+  <div class="card" data-anim>
+    <div class="flow">
+      <div class="box c-extnet a" style="--i:0"><b>other Pods</b><small>encrypted traffic</small></div>
+      <span class="arrow a" style="--i:1">⇄</span>
+      <div class="box c-workload a" style="--i:2; text-align:left">
+        <b>Pod</b>
+        <div class="flow" style="margin:6px 0 0">
+          <div class="box c-plumbing a" style="--i:3"><b>mesh sidecar</b><small>intercepts all traffic,<br>encrypts and decrypts</small></div>
+          <span class="arrow a" style="--i:4">⇄</span>
+          <div class="box c-workload a" style="--i:5"><b>main app</b><small>speaks plain HTTP<br>to localhost</small></div>
+        </div>
+      </div>
+      <span class="arrow a" style="--i:6">→</span>
+      <div class="box c-controller a" style="--i:7"><b>mesh control plane</b><small>receives telemetry</small></div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">The book's Figures 2.8 and 4.6, redrawn. The app might be a message queue or any core feature. Encryption and telemetry are <b>not</b> in its code:
+      the sidecar in the same Pod adds them. It can intercept the traffic because it shares the Pod's network namespace.</p>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Word</th><th>Meaning</th></tr>
+      <tr><td>Sidecar</td><td>Jargon for a helper container that runs in the same Pod as the main app container and provides services to it. Meshes inject theirs into your Pods automatically.</td></tr>
+      <tr><td>Service mesh</td><td>Infrastructure software that adds Pod-to-Pod encryption, telemetry and advanced routing without changing the apps. The book's glossary lists Consul, Istio, Linkerd and Open Service Mesh.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> <b>Open Service Mesh is archived</b> (the project announced it in 2023): do not start with it. And a mesh no longer has to mean a sidecar in every Pod:
+    Istio's <b>ambient mode</b> (generally available since Istio 1.24, November 2024) and Cilium's mesh move the proxy out of the Pod, to the node. The sidecar pattern itself is as alive as ever.</div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="patterns">5. The two patterns, part by part</h2>
+  <div class="pair">
+    <div class="card comp c-workload" id="init-containers">
+      <h4>Init container <code>spec.initContainers[]</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A special kind of container, defined in the Kubernetes API. It runs in the same Pod as the app containers, <b>before</b> them, and runs <b>to completion</b>. The glossary: "runs and completes before the app container".</dd>
+        <dt>Why built</dt><dd>To prepare and initialize the environment so it is ready for the app, without putting that logic into the app.</dd>
+        <dt>How</dt><dd>Several init containers run <b>one at a time, in the order listed</b>. Each must exit with code 0 before the next starts. Only then does the kubelet start the app containers. They usually run once per Pod start, but Kubernetes may run them again (a retry after a failure, a restarted Pod sandbox): write them so a second run does no harm (<b>idempotent</b>). Example: a script that writes a file must cope with the file already being there.</dd>
+        <dt>Where</dt><dd><b>Wait for a dependency:</b> the app should start only when a remote API accepts connections; the init container keeps asking until it answers.
+          <b>One-time setup:</b> clone a repository before the app starts. The server address, certificates, auth, sync protocol and checksum checks live in the init container, not in your app.</dd>
+        <dt>Not for</dt><dd>Anything that must keep running while the app runs. An init container is over before the app begins. That is the sidecar's job.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-workload" id="sidecars">
+      <h4>Sidecar container <code>runs alongside</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A container that runs at the same time as the app container, for the entire life of the Pod, and adds a function to the app or gives it a support service.</dd>
+        <dt>Why built</dt><dd>To add functionality without implementing it in the app itself.</dd>
+        <dt>How (the book)</dt><dd>As an ordinary entry under <code>spec.containers</code>. By convention the main app is listed first, sidecars after it.</dd>
+        <dt>How (today)</dt><dd>As an entry under <code>spec.initContainers</code> with <code>restartPolicy: Always</code>: a <b>native sidecar</b> (<a href="#native">below</a>).</dd>
+        <dt>Where</dt><dd>Scraping logs, syncing remote content, brokering connections, munging data; service meshes (intercept, encrypt, telemetry).</dd>
+        <dt>Not for</dt><dd>A second, independent app. If it does not need the app's network, volumes or memory, it belongs in its own Pod.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <h3 id="native">Native sidecars: the book's "early alpha" grew up</h3>
+  <div class="book-vs"><b>The book; today</b> The book (Kubernetes 1.29): "sidecars are not a resource in the Kubernetes API… we're currently using regular containers to hack the sidecar pattern…
+    still an early alpha feature" (alpha in 1.28). <b>Today</b> sidecars are in the API: beta and on by default since 1.29, <b>stable since Kubernetes 1.33</b>.
+    A native sidecar is an <code>initContainers</code> entry with <code>restartPolicy: Always</code>. The book's way still works; it is no longer the recommended one.</div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Regular container as sidecar (the book)</th><th>Native sidecar (today)</th></tr>
+      <tr><td>Where in the YAML</td><td><code>spec.containers[]</code>, after the app</td><td><code>spec.initContainers[]</code> + <code>restartPolicy: Always</code></td></tr>
+      <tr><td>Start order</td><td>none you can rely on: the app may be up before the sidecar is</td><td>before the app containers, in the order of the init list. The next container starts once the sidecar has <b>started</b> (or its startup probe passes)</td></tr>
+      <tr><td>While the Pod runs</td><td>restarted according to the Pod's <code>restartPolicy</code></td><td>always restarted, whatever the Pod's policy says</td></tr>
+      <tr><td>Shutdown</td><td>all containers are stopped at the same time</td><td>stopped <b>after</b> the app containers, in reverse order: the proxy outlives the app's last requests</td></tr>
+      <tr><td>In a Job</td><td>the Pod never completes: the sidecar keeps running after the work is done</td><td>does not block completion: when the main containers finish, the sidecar is stopped</td></tr>
+      <tr><td>Probes</td><td>yes</td><td>yes (ordinary init containers have none). A readiness probe on it counts for the Pod's Ready</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="init-rule">6. Reading <code>Init:0/1</code></h2>
+  <p>While init containers run, <code>kubectl get pods</code> shows a special STATUS. It is a counter.</p>
+  <div class="formula wrap rule" id="init-formula">
+    <span class="eq">STATUS = Init:<span class="s-actual" data-sym="n">completed init containers</span>/<span class="s-workload" data-sym="m">init containers</span></span>
+    <span class="eq"><span class="s-actual" data-sym="go">app containers start</span> when <span class="s-actual" data-sym="n">completed</span> = <span class="s-workload" data-sym="m">init containers</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields st">
+      <tr><th>STATUS</th><th>What it tells you</th><th>Pod phase</th></tr>
+      <tr><td>Init:0/1</td><td>0 of 1 init containers have completed. One is running (or waiting to run).</td><td>Pending</td></tr>
+      <tr><td>Init:2/3</td><td>Two done, the third is running.</td><td>Pending</td></tr>
+      <tr><td>Init:Error</td><td>An init container exited with a non-zero code. The kubelet will run it again.</td><td>Pending</td></tr>
+      <tr><td>Init:CrashLoopBackOff</td><td>It keeps failing; the kubelet waits longer between tries (lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a>).</td><td>Pending</td></tr>
+      <tr><td>PodInitializing</td><td>All init containers completed. The app containers are being created.</td><td>Pending</td></tr>
+      <tr><td>Running</td><td>The app containers run.</td><td>Running</td></tr>
+    </table>
+  </div>
+  <p class="muted small">STATUS is kubectl's summary for humans; the <b>phase</b> is the field in the Pod object. During all of initialization the phase is <code>Pending</code>, which is why <code>kubectl describe pod</code> says <code>Status: Pending</code>.
+    A failing init container is retried unless the Pod's <code>restartPolicy</code> is <code>Never</code>: then the whole Pod is marked Failed.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do the containers of the Pod work together?</h4><p>Through what the Pod shares (lesson <a href="02-01-pod-theory.html">02-01</a>): <code>localhost</code>, and volumes.
+      In the book's Figure 4.2 the app answers on port 8080 and the sidecar on 5005 of the same IP, and the sidecar syncs content from Git into the volume the app serves.</p></div>
+    <div class="card"><h4>Why not put the wait loop in my app?</h4><p>You could. Then every app, in every language, carries its own copy of "wait for X", and a change means rebuilding all of them.
+      An init container is 3 lines of YAML and a 1 MB image.</p></div>
+    <div class="card"><h4>Do init containers cost resources later?</h4><p>They no longer run, but the Pod's request is at least as big as its <b>largest init container's</b> request, and the node keeps that reserved.
+      A greedy init container makes the Pod harder to schedule. Details in the requests-and-limits lesson (Module 07).</p></div>
+    <div class="card"><h4>What is a multi-container Pod NOT for?</h4><p>Not for packing a whole stack (web + database) into one unit: they would scale and restart together.
+      Not for "same node" wishes. And not a free lunch: every container you add can make the Pod un-Ready (the 1/2 of lesson <a href="02-01-pod-theory.html">02-01</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: the book's two examples</h2>
+  <div class="book-vs"><b>The book; here</b> The book clones its GitHub repo and works in the <code>pods</code> folder. Nothing is downloaded while this course is built, so the lab folder holds the same files under the book's names.
+    Cluster: the book uses Docker Desktop; here kind.</div>
+
+  <h3 id="initpod-yml">The init container example, field by field</h3>
+  <p class="code-label">initpod.yml (the book's)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: initpod
+  <span class="k">labels</span>:
+    <span class="k">app</span>: initializer
+<span class="k">spec</span>:
+  <span class="k">initContainers</span>:
+  - <span class="k">name</span>: init-ctr
+    <span class="k">image</span>: busybox:1.28.4
+    <span class="k">command</span>: ['sh', '-c', 'until nslookup k8sbook; do echo waiting for k8sbook service; sleep 1; done; echo Service found!']
+  <span class="k">containers</span>:
+    - <span class="k">name</span>: web-ctr
+      <span class="k">image</span>: nigelpoulton/web-app:1.0
+      <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 8080</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>metadata.name: initpod</td><td>the Pod's name</td><td>none</td><td>The API server rejects the object.</td></tr>
+      <tr><td>metadata.labels: app: initializer</td><td>a label. The Service of <code>initsvc.yml</code> selects Pods by it</td><td>no labels</td><td>The Pod runs, but the Service would have no Pod behind it.</td></tr>
+      <tr><td>spec.initContainers</td><td>a list of containers that run <b>first</b>, one by one, each to completion. Defining a container here is what makes it an init container</td><td>empty</td><td>The same container under <code>containers</code> would run <b>next to</b> the app, and the app would not wait.</td></tr>
+      <tr><td>initContainers[].name: init-ctr</td><td>the container's name inside the Pod (for <code>logs -c</code>, <code>describe</code>)</td><td>none</td><td>Rejected. Names must be unique in the Pod, init and app containers together.</td></tr>
+      <tr><td>image: busybox:1.28.4</td><td>a tiny image with a shell and basic tools</td><td>none</td><td>Rejected. The tag is pinned on purpose: the book's repo notes that the <code>nslookup</code> of newer busybox versions does not work for this.</td></tr>
+      <tr><td>command: [...]</td><td>what to run in the container <b>instead of</b> the image's ENTRYPOINT</td><td>the image's ENTRYPOINT</td><td>busybox would start its default shell with no input and exit at once: "completed", without waiting for anything.</td></tr>
+      <tr><td>spec.containers</td><td>the app containers. They are started only after <b>all</b> init containers completed successfully</td><td>none</td><td>Rejected: a Pod needs at least one.</td></tr>
+      <tr><td>containers[].name: web-ctr · image: nigelpoulton/web-app:1.0</td><td>the app: a small web server from the book's author</td><td>none</td><td></td></tr>
+      <tr><td>ports[].containerPort: 8080</td><td>documents the port the app listens on</td><td>none</td><td>Nothing: it is informational.</td></tr>
+    </table>
+  </div>
+  <p>The <code>command</code>, piece by piece:</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>Meaning</th></tr>
+      <tr><td>['sh', '-c', '…']</td><td>A YAML list: the program and its arguments. Run <code>sh</code>, and let it execute the string after <code>-c</code>. Needed because loops and <code>;</code> are shell features.</td></tr>
+      <tr><td>until nslookup k8sbook; do … done</td><td>Repeat the body until <code>nslookup k8sbook</code> succeeds: until cluster DNS knows the name <code>k8sbook</code>.</td></tr>
+      <tr><td>echo waiting for k8sbook service; sleep 1</td><td>The body: print a line (it lands in the container's log), wait one second.</td></tr>
+      <tr><td>echo Service found!</td><td>After the loop: print, and the shell ends with exit code 0. The init container is <b>Completed</b>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><b>command and args.</b> A container image has an ENTRYPOINT (the program) and a CMD (its default arguments). In a Pod, <code>command</code> replaces the ENTRYPOINT and <code>args</code> replaces the CMD.
+    Set only <code>args</code> to keep the image's program and change its arguments. Set <code>command</code> alone and the image's CMD is dropped as well.
+    The book prints the command over two lines with a <code>\</code>; the repo's file has it on one line, as here.</p>
+
+  <h3>Deploy it and watch it wait</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f initpod.yml
+<span class="out">pod/initpod created</span>
+<span class="pr">$ </span>kubectl get pods --watch
+<span class="out">NAME      READY   STATUS     RESTARTS   AGE
+initpod   0/1     Init:0/1   0          6s</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>--watch (-w)</td><td>prints the list, then stays connected and prints a new line whenever a Pod changes</td><td>off: print once and exit</td><td>Leave with Ctrl-C. It is the watch mechanism of the API server, used by you.</td></tr>
+      <tr><td>READY 0/1</td><td>ready <b>app</b> containers / app containers</td><td></td><td>Init containers are not counted here. The 1 is <code>web-ctr</code>.</td></tr>
+      <tr><td>STATUS Init:0/1</td><td>0 of 1 init containers completed</td><td></td><td>The rule of <a href="#init-rule">section 6</a>.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl describe pod initpod
+<span class="out">Name:             initpod
+Namespace:        default
+Priority:         0
+Service Account:  default
+Node:             k8s-lab-worker/10.89.0.3
+Labels:           app=initializer
+Annotations:      &lt;none&gt;
+Status:           Pending
+…
+Init Containers:
+  init-ctr:
+    …
+    State:          Running
+…
+Containers:
+  web-ctr:
+    …
+    State:          Waiting
+      Reason:       PodInitializing</span>
+<span class="pr">$ </span>kubectl logs initpod -c init-ctr --tail=4
+<span class="out">Address 1: 10.96.0.10 kube-dns.kube-system.svc.cluster.local
+
+nslookup: can't resolve 'k8sbook'
+waiting for k8sbook service</span></pre>
+  <p class="muted small">Example output, shortened. The book's shows <code>Node: docker-desktop/192.168.65.3</code>; here a kind worker. The <code>logs</code> command is added here.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>describe line</th><th>Meaning</th></tr>
+      <tr><td>Status: Pending</td><td>the Pod's <b>phase</b>. It stays Pending until the init containers are done and the app containers are created.</td></tr>
+      <tr><td>Priority: 0</td><td>how important the Pod is when the cluster is full (0 = no priority class set).</td></tr>
+      <tr><td>Service Account: default</td><td>the identity the Pod's processes use towards the API server (Module 05).</td></tr>
+      <tr><td>Node</td><td>where the scheduler put the Pod: name/IP of the node.</td></tr>
+      <tr><td>Annotations: &lt;none&gt;</td><td>extra, non-identifying metadata on the object; none here.</td></tr>
+      <tr><td>logs -c init-ctr</td><td><code>-c</code> (<code>--container</code>) picks the container; it works for init containers too. <code>--tail=4</code>: only the last 4 lines.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="initsvc-yml">Give it what it waits for</h3>
+  <p class="code-label">initsvc.yml (the book's; the book names the file but does not print it)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: k8sbook
+<span class="k">spec</span>:
+  <span class="k">selector</span>:
+    <span class="k">app</span>: initializer
+  <span class="k">ports</span>:
+    - <span class="k">port</span>: 80
+      <span class="k">targetPort</span>: 8080
+  <span class="k">type</span>: ClusterIP</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>kind: Service</td><td>an object that gives a group of Pods one stable name and IP (Module 03)</td><td>none</td><td></td></tr>
+      <tr><td>metadata.name: k8sbook</td><td>the Service's name. Cluster DNS answers for exactly this name: it is what <code>nslookup k8sbook</code> waits for</td><td>none</td><td>Any other name and the init container waits forever.</td></tr>
+      <tr><td>spec.selector: app: initializer</td><td>which Pods the Service sends traffic to: those with this label. That is <code>initpod</code> itself</td><td>no selector</td><td>The name would still resolve; the Service would lead nowhere.</td></tr>
+      <tr><td>ports[].port: 80</td><td>the port the Service listens on</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>ports[].targetPort: 8080</td><td>the port on the Pod that traffic is sent to: <code>web-ctr</code>'s</td><td>same as <code>port</code></td><td>Traffic would go to port 80 of the Pod, where nothing listens.</td></tr>
+      <tr><td>type: ClusterIP</td><td>reachable only from inside the cluster</td><td>ClusterIP</td><td>Nothing: it is the default, written out.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f initsvc.yml
+<span class="out">service/k8sbook created</span>
+<span class="pr">$ </span>kubectl get pods --watch
+<span class="out">NAME      READY   STATUS            RESTARTS   AGE
+initpod   0/1     Init:0/1          0          15s
+initpod   0/1     PodInitializing   0          3m39s
+initpod   1/1     Running           0          3m57s</span>
+<span class="pr">$ </span>kubectl describe pod initpod
+<span class="out">…
+Init Containers:
+  init-ctr:
+    …
+    State:          Terminated
+      Reason:       Completed
+      Exit Code:    0</span></pre>
+  <p class="muted small">The book's output (the describe part shortened here). The init container ends in the state <b>Terminated</b> with exit code 0: it completed successfully, and it stays that way.
+    Note that the Service was created <b>after</b> the Pod that needed it, and nobody restarted anything: the loop simply succeeded on its next try.</p>
+
+  <h3 id="sidecar-hands-on">The sidecar example, field by field</h3>
+  <p class="code-label">sidecarpod.yml (the book's: a Pod and a Service in one file)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: git-sync
+  <span class="k">labels</span>:
+    <span class="k">app</span>: sidecar
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: ctr-web                 <span class="cm"># first container: the main app</span>
+    <span class="k">image</span>: nginx
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html                  <span class="cm"># mount the shared volume</span>
+      <span class="k">mountPath</span>: /usr/share/nginx/
+  - <span class="k">name</span>: ctr-sync                <span class="cm"># second container: the sidecar</span>
+    <span class="k">image</span>: k8s.gcr.io/git-sync:v3.1.6
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html                  <span class="cm"># mount the same volume</span>
+      <span class="k">mountPath</span>: /tmp/git
+    <span class="k">env</span>:
+    - <span class="k">name</span>: GIT_SYNC_REPO
+      <span class="k">value</span>: https://github.com/nigelpoulton/ps-sidecar.git
+    - <span class="k">name</span>: GIT_SYNC_BRANCH
+      <span class="k">value</span>: master
+    - <span class="k">name</span>: GIT_SYNC_DEPTH
+      <span class="k">value</span>: "1"
+    - <span class="k">name</span>: GIT_SYNC_DEST
+      <span class="k">value</span>: "html"
+  <span class="k">volumes</span>:
+  - <span class="k">name</span>: html                    <span class="cm"># the shared volume</span>
+    <span class="k">emptyDir</span>: {}
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: svc-sidecar
+<span class="k">spec</span>:
+  <span class="k">selector</span>:
+    <span class="k">app</span>: sidecar
+  <span class="k">ports</span>:
+  - <span class="k">port</span>: 80
+  <span class="k">type</span>: LoadBalancer</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>metadata.name: git-sync · labels: app: sidecar</td><td>the Pod's name, and the label the Service selects</td><td></td><td>No label: the Service finds no Pod.</td></tr>
+      <tr><td>containers[0] ctr-web · image: nginx</td><td>the main app: the NGINX web server. Listed first by convention</td><td></td><td>No tag = <code>:latest</code>: whatever is newest on the day the node pulls it. Pin a tag in real files.</td></tr>
+      <tr><td>volumeMounts[].name: html</td><td>which of the Pod's volumes to mount. Must match a name under <code>spec.volumes</code></td><td>none</td><td>A name that matches no volume: rejected.</td></tr>
+      <tr><td>volumeMounts[].mountPath: /usr/share/nginx/</td><td>where the volume appears in <b>this</b> container. nginx serves <code>/usr/share/nginx/html</code>, so the sidecar must produce a folder <code>html</code> in the volume</td><td>none</td><td>nginx would serve the default page baked into its image.</td></tr>
+      <tr><td>containers[1] ctr-sync · image: k8s.gcr.io/git-sync:v3.1.6</td><td>the sidecar: git-sync, a small tool from the Kubernetes project that keeps a local copy of a Git repository up to date</td><td></td><td>See the drift note below for the registry name.</td></tr>
+      <tr><td>mountPath: /tmp/git</td><td>the same volume, at another path in this container. <code>/tmp/git</code> is where git-sync v3 works by default</td><td>none</td><td>git-sync would write into its own filesystem; nginx would never see the files.</td></tr>
+      <tr><td>env[]</td><td>environment variables for the container, each a <code>name</code> and a <code>value</code>. git-sync reads its settings from them</td><td>none</td><td></td></tr>
+      <tr><td>GIT_SYNC_REPO</td><td>the repository to copy. <b>You change this to your fork</b></td><td>none</td><td>git-sync exits with an error.</td></tr>
+      <tr><td>GIT_SYNC_BRANCH: master</td><td>the branch to follow</td><td>master (v3)</td><td></td></tr>
+      <tr><td>GIT_SYNC_DEPTH: "1"</td><td>fetch only the newest commit, not the history</td><td>full history (v3)</td><td>Works, but copies more. The quotes matter: an env value must be a <b>string</b>; a bare <code>1</code> is a number and the API server rejects the Pod.</td></tr>
+      <tr><td>GIT_SYNC_DEST: "html"</td><td>the name of the folder (a symlink) under <code>/tmp/git</code> that points at the current copy</td><td>the repo's name</td><td>The folder would be <code>ps-sidecar</code>; nginx looks for <code>html</code>.</td></tr>
+      <tr><td>spec.volumes[].name: html</td><td>declares a volume of the Pod, by name</td><td>none</td><td>The mounts above have nothing to point at: rejected.</td></tr>
+      <tr><td>emptyDir: {}</td><td>the volume's type: an empty directory on the node, created when the Pod starts, <b>deleted with the Pod</b>. <code>{}</code> = all defaults</td><td></td><td>A restart of one container keeps the data; a new Pod starts empty and syncs again.</td></tr>
+      <tr><td>--- </td><td>separates two objects in one YAML file</td><td></td><td></td></tr>
+      <tr><td>Service svc-sidecar · selector: app: sidecar</td><td>a stable address for Pods with the label <code>app=sidecar</code></td><td></td><td></td></tr>
+      <tr><td>ports[].port: 80</td><td>the Service's port. No <code>targetPort</code>: it defaults to the same number, 80, where nginx listens</td><td></td><td></td></tr>
+      <tr><td>type: LoadBalancer</td><td>also ask the platform for an address outside the cluster</td><td>ClusterIP</td><td>Reachable only from inside the cluster.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> Three things in this file have aged.
+    <b>1. The registry.</b> <code>k8s.gcr.io</code> has been frozen since April 2023; its images are served by <code>registry.k8s.io</code>. The old tag <code>git-sync:v3.1.6</code> is still listed there, but gets no fixes.
+    Current images are <code>registry.k8s.io/git-sync/git-sync:v4.x</code> (v4.8.0 at the time of writing).
+    <b>2. The settings.</b> git-sync v4 renamed them: <code>GITSYNC_REPO</code>, <code>GITSYNC_REF</code> (replaces BRANCH; default: the repo's default branch), <code>GITSYNC_DEPTH</code> (default now 1),
+    <code>GITSYNC_LINK</code> (replaces DEST), <code>GITSYNC_ROOT</code> (the work folder: <code>/git</code> in the v4 image, not <code>/tmp/git</code>), <code>GITSYNC_PERIOD</code> (how often to check, default 10 s). v4 still accepts the old names.
+    <b>3. The pattern.</b> The sidecar is a regular container; today you would make it a native sidecar. The book's repo has also changed since the book: its <code>sidecarpod.yml</code> now says "do not edit" and points to two newer variants; the lab keeps the file as the book prints it.</div>
+
+  <p class="code-label">sidecarpod-native.yml (this course's: the same Pod, written for today. <span class="s-spec">Orange</span> = changed. The Service part of the file stays as it is)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: git-sync
+  <span class="k">labels</span>:
+    <span class="k">app</span>: sidecar
+<span class="k">spec</span>:
+<span class="s-spec">  initContainers:                  # the sidecar moves here …
+  - name: ctr-sync
+    image: registry.k8s.io/git-sync/git-sync:v4.8.0
+    restartPolicy: Always          # … and this line makes it a sidecar: it starts first and keeps running</span>
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html
+      <span class="k">mountPath</span>: /tmp/git
+    <span class="k">env</span>:
+<span class="s-spec">    - name: GITSYNC_REPO
+      value: https://github.com/nigelpoulton/ps-sidecar.git
+    - name: GITSYNC_REF
+      value: master
+    - name: GITSYNC_DEPTH
+      value: "1"
+    - name: GITSYNC_LINK
+      value: "html"
+    - name: GITSYNC_ROOT
+      value: /tmp/git</span>
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: ctr-web
+<span class="s-spec">    image: nginx:1.28-alpine</span>
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html
+      <span class="k">mountPath</span>: /usr/share/nginx/
+  <span class="k">volumes</span>:
+  - <span class="k">name</span>: html
+    <span class="k">emptyDir</span>: {}</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>initContainers[].restartPolicy: Always</td><td>turns this init container into a sidecar: the kubelet starts it, does <b>not</b> wait for it to finish, starts the app containers, and restarts it whenever it exits. <code>Always</code> is the value that means "sidecar"</td><td>not set: a normal init container</td><td>The Pod hangs at <code>Init:0/1</code> forever: git-sync never exits, so a normal init container never "completes".</td></tr>
+      <tr><td>GITSYNC_ROOT: /tmp/git</td><td>keeps git-sync's work folder where the volume is mounted</td><td><code>/git</code> in the v4 image</td><td>git-sync writes to <code>/git</code>, outside the volume; nginx sees nothing.</td></tr>
+      <tr><td>nginx:1.28-alpine</td><td>a pinned tag, and the small Alpine variant</td><td></td><td></td></tr>
+    </table>
+  </div>
+  <p class="muted small">"Started" is not "has synced": the kubelet starts <code>ctr-web</code> as soon as the sidecar's process runs. To make the app wait for the first sync, give the sidecar a <code>startupProbe</code> (probes: Module 07).
+    This file has not been run on a cluster yet.</p>
+
+  <h3>Run it</h3>
+  <ol>
+    <li><b>Fork</b> <code>https://github.com/nigelpoulton/ps-sidecar</code> on GitHub (needs a GitHub account). Without a fork you can still do steps 2 to 4 with the original address; step 5 needs your own copy.</li>
+    <li>In the YAML file, change the repo value to the URL of <b>your</b> fork. Save.</li>
+    <li>Deploy:
+      <pre class="code"><span class="pr">$ </span>kubectl apply -f sidecarpod.yml
+<span class="out">pod/git-sync created
+service/svc-sidecar created</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">NAME       READY   STATUS    RESTARTS   AGE
+git-sync   2/2     Running   0          25s</span>
+<span class="pr">$ </span>kubectl get svc svc-sidecar
+<span class="out">NAME          TYPE           CLUSTER-IP     EXTERNAL-IP   PORT(S)        AGE
+svc-sidecar   LoadBalancer   10.96.201.14   &lt;pending&gt;     80:31544/TCP   25s</span></pre></li>
+    <li>Open the page. It shows <b>This is version 1.0</b>.
+      <div class="book-vs"><b>The book; here</b> The book: copy the <code>EXTERNAL-IP</code> into a browser; on Docker Desktop it is <code>localhost</code>.
+        On kind the column stays <code>&lt;pending&gt;</code> unless cloud-provider-kind is running (then it shows an IP you can open). Without it, forward a local port to the Service:
+        <pre class="code"><span class="pr">$ </span>kubectl port-forward svc/svc-sidecar 8080:80        <span class="cm"># keep it running; open http://localhost:8080</span>
+<span class="out">Forwarding from 127.0.0.1:8080 -> 80</span></pre>
+        <code>port-forward svc/&lt;name&gt; LOCAL:REMOTE</code> opens LOCAL on your machine and tunnels it through the API server to one Pod behind the Service. Ctrl-C ends it.</div></li>
+    <li>In <b>your fork</b>, edit <code>index.html</code>: change the <code>&lt;h1&gt;</code> line, commit. Refresh the page: your text is there.
+      Nobody restarted a container. The sidecar noticed the new commit, pulled it into the volume, and nginx served the new file.</li>
+  </ol>
+  <pre class="code"><span class="pr">$ </span>kubectl logs git-sync -c ctr-sync --tail=3      <span class="cm"># the sidecar's own log: one line per sync</span>
+<span class="pr">$ </span>kubectl describe pod git-sync                   <span class="cm"># two blocks under "Containers:", one volume "html" of type EmptyDir</span></pre>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The Service never comes (the init scene's step 4)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f initpod.yml          <span class="cm"># and do NOT apply initsvc.yml</span>
+<span class="pr">$ </span>kubectl get pod initpod
+<span class="out">NAME      READY   STATUS     RESTARTS   AGE
+initpod   0/1     Init:0/1   0          4m12s</span></pre>
+    No error, no restart, no event after "Started container init-ctr". The Pod looks calm and does nothing: the most common way an init container hurts.
+    <b>Find it:</b> <code>kubectl logs initpod -c init-ctr</code> shows what it is waiting for. <b>Fix:</b> <code>kubectl apply -f initsvc.yml</code>; within a second or two the Pod moves on.
+  </div>
+  <div class="tryit">
+    <strong>B. An init container that fails</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f initfail.yml          <span class="cm"># a copy of initpod.yml, Pod name initfail, command: ['sh', '-c', 'nslokup k8sbook']  (a typo)</span>
+<span class="pr">$ </span>kubectl get pod initfail --watch
+<span class="out">NAME       READY   STATUS                  RESTARTS      AGE
+initfail   0/1     Init:Error              1 (3s ago)    5s
+initfail   0/1     Init:CrashLoopBackOff   1 (2s ago)    6s</span>
+<span class="pr">$ </span>kubectl logs initfail -c init-ctr
+<span class="out">sh: nslokup: not found</span></pre>
+    This init container does not wait: it exits with code 127 at once. The kubelet runs it again and again, with a growing pause. The app never starts.
+    <b>Fix:</b> a Pod's containers cannot be edited in place. <code>kubectl delete pod initfail</code>, correct the command in the file, apply again.
+    <span class="muted small">Example output. The lab's <code>initfail.yml</code> has the typo marked as a TODO.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pod initpod git-sync
+<span class="pr">$ </span>kubectl delete svc k8sbook svc-sidecar</pre>
+    The book's own clean-up (it also deletes <code>hello-pod</code>, the Pod of the next lesson). You may also want to delete your fork on GitHub.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page. Each number is a step of <a href="#init-flow">the scene in section 2</a>; the sidecar Pod of <a href="#sidecar-flow">section 3</a> is drawn next to it.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>One job per container</b> (single responsibility). Same Pod only for tightly coupled parts that must share network, volumes or memory; otherwise separate Pods.</li>
+      <li><b>Init containers</b> (<code>spec.initContainers</code>): run before the app, one at a time, each to completion (exit 0). They can run again, so make them idempotent. Use them to wait for a dependency or do one-time setup.</li>
+      <li>While they run: STATUS <code>Init:&lt;completed&gt;/&lt;total&gt;</code>, phase <code>Pending</code>, the app containers do not exist yet. Then <code>PodInitializing</code>, then <code>Running</code>.</li>
+      <li><b>Sidecars</b> run next to the app for the Pod's whole life: sync content, scrape logs, proxy traffic (service meshes).</li>
+      <li>The book writes sidecars as regular containers. <b>Today:</b> a native sidecar is an init container with <code>restartPolicy: Always</code> (stable since 1.33): starts before the app, stops after it, does not block Jobs.</li>
+      <li><code>command</code> replaces the image's ENTRYPOINT, <code>args</code> its CMD. <code>env</code> values are strings. An <code>emptyDir</code> volume is shared by the Pod's containers and dies with the Pod.</li>
+      <li>Debug with <code>kubectl logs &lt;pod&gt; -c &lt;container&gt;</code>: it works for init containers and sidecars too.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-02_multi_container_pods/</code></strong>
+    You complete the book's <code>initpod.yml</code>, watch it hang at <code>Init:0/1</code>, and release it with <code>initsvc.yml</code>. You fix an init container that crashes.
+    Then you run the git-sync sidecar, first the book's way and then as a native sidecar. <code>check.py</code> reads the live cluster and prints ✓ for each part.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 2 (pages 22–23) and chapter 4 (pages 39, 45–47, 56–60)</strong>
+    This lesson covers: Pods and containers, multi-container use cases and the service-mesh figure (chapter 2); the shared IP-and-volume figure, the co-location rule, "Multi-container Pods",
+    init containers, sidecars, and the two hands-on examples with <code>initpod.yml</code>, <code>initsvc.yml</code> and <code>sidecarpod.yml</code> (chapter 4); the glossary entries Init container, Service mesh and Sidecar.
+    Added here, beyond the book: native sidecars, the STATUS table, <code>command</code> versus <code>args</code>, the contents of <code>initsvc.yml</code> and of the Service in <code>sidecarpod.yml</code>, the init container's logs, the failing init container, <code>port-forward</code>.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 2, ch 4 and Terminology; its sample files as published in the book's public repository ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/init-containers/">kubernetes.io: Init Containers</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/">kubernetes.io: Sidecar Containers</a> (stable since v1.33) ·
+      <a href="https://kubernetes.io/blog/2025/04/23/kubernetes-v1-33-release/">kubernetes.io: Kubernetes v1.33 release</a> ·
+      <a href="https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/">kubernetes.io: Define a Command and Arguments for a Container</a> ·
+      <a href="https://kubernetes.io/blog/2023/03/10/image-registry-redirect/">kubernetes.io: k8s.gcr.io redirect to registry.k8s.io</a> ·
+      <a href="https://github.com/kubernetes/git-sync">github.com/kubernetes/git-sync</a> (README and <code>v3-to-v4.md</code>) ·
+      <a href="https://istio.io/latest/blog/2024/ambient-reaches-ga/">istio.io: ambient mode reaches GA</a> ·
+      <a href="https://openservicemesh.io/">openservicemesh.io</a> (archived).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-01-pod-theory.html"><small>◀ Back</small>02-01 · Pods: the unit of scheduling</a>
+    <a class="next" href="02-03-pod-manifests.html"><small>Next ▶</small>02-03 · Pod manifests</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+  const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+
+  /* ── 2. initpod: the app waits for its init container (K8sLab.scene). The book's initpod.yml + initsvc.yml. ── */
+  {
+    const nums = (init, app, phase, ready) => ({ init, app, phase, ready });
+    const GET = (status, age, ready = "0/1") => `${S("sys", "$ kubectl get pods")}
+NAME      READY   STATUS            RESTARTS   AGE
+initpod   ${ready}     ${status}   0          ${age}`;
+    const DETAIL = [
+      `${S("sys", "# initpod.yml")}
+${S("spec", `spec:
+  initContainers:
+  - name: init-ctr
+    image: busybox:1.28.4
+    command: ['sh', '-c', 'until nslookup k8sbook; do … sleep 1; done']
+  containers:
+  - name: web-ctr
+    image: nigelpoulton/web-app:1.0`)}
+${S("sys", "$ kubectl apply -f initpod.yml")}
+pod/initpod created`,
+      `${GET("Init:0/1       ", "6s")}
+
+${S("sys", "on the node")}
+  init-ctr   ${S("ok", "Running")}
+  web-ctr    ${S("sys", "not created  (Waiting: PodInitializing)")}`,
+      `${S("sys", "$ kubectl logs initpod -c init-ctr")}
+Server:    10.96.0.10
+Address 1: 10.96.0.10 kube-dns.kube-system.svc.cluster.local
+
+nslookup: can't resolve 'k8sbook'
+waiting for k8sbook service
+${S("sys", "… the same lines again, every second")}`,
+      `${GET(S("bad", "Init:0/1") + "       ", "4m12s")}
+
+${S("sys", "$ kubectl describe pod initpod")}
+Status:           ${S("bad", "Pending")}
+${S("sys", "Events: … Started container init-ctr   (and nothing after it)")}`,
+      `${S("sys", "# initsvc.yml")}
+${S("spec", `kind: Service
+metadata:
+  name: k8sbook
+spec:
+  selector: { app: initializer }
+  ports: [{ port: 80, targetPort: 8080 }]`)}
+${S("sys", "$ kubectl apply -f initsvc.yml")}
+service/k8sbook created`,
+      `${S("sys", "$ kubectl logs initpod -c init-ctr --tail=3")}
+Name:      k8sbook
+Address 1: ${S("svc", "10.96.117.25")} k8sbook.default.svc.cluster.local
+${S("ok", "Service found!")}
+
+${S("sys", "init-ctr")}   State: Terminated   Reason: ${S("ok", "Completed")}   Exit Code: ${S("ok", "0")}`,
+      `${S("sys", "$ kubectl get pods --watch")}
+NAME      READY   STATUS            RESTARTS   AGE
+initpod   0/1     Init:0/1          0          15s
+initpod   0/1     ${S("ok", "PodInitializing")}   0          3m39s
+
+${S("sys", "kubelet → containerd")}
+  ${S("wl", "PullImage · CreateContainer · StartContainer   web-ctr")}`,
+      `${S("sys", "$ kubectl get pods --watch")}
+NAME      READY   STATUS            RESTARTS   AGE
+initpod   0/1     Init:0/1          0          15s
+initpod   0/1     PodInitializing   0          3m39s
+initpod   ${S("ok", "1/1     Running")}           0          3m57s`,
+    ];
+
+    K8sLab.scene($("init-scene"), {
+      id: "init", label: "kubectl applies the Pod initpod. On the worker node its init container asks cluster DNS for the Service k8sbook; the app container starts only after the Service exists",
+      size: { w: 624, h: 600 }, narrow: { layout: "column", gap: 94 },
+      groups: [
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api"], narrow: { label: "Control plane" } },
+        { id: "ksys", label: "Namespace kube-system", members: ["dns"], narrow: { label: "kube-system" } },
+        { id: "w1", label: "Worker node", members: ["kubelet", "podf"] },
+        { id: "podf", label: "Pod initpod", kind: "workload", members: ["init", "web"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 50, y: 110, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "api", x: 190, y: 110, kind: "plumbing", icon: "apiserver", label: "API server", sub: "stores objects", labelAt: "above" },
+        { id: "svc", x: 300, y: 205, kind: "svcnet", icon: "service", label: "Service", sub: "k8sbook", labelAt: "right" },
+        { id: "dns", x: 520, y: 110, kind: "plumbing", icon: "dns", label: "CoreDNS", sub: "cluster DNS", labelAt: "above" },
+        { id: "kubelet", x: 110, y: 440, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "starts containers" },
+        { id: "init", x: 330, y: 370, kind: "workload", icon: "container", label: "init-ctr", sub: "init container", labelAt: "right" },
+        { id: "web", x: 330, y: 520, kind: "workload", icon: "container", label: "web-ctr", sub: "app container", labelAt: "right" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-svc", from: "api", to: "svc", dashed: true, arrow: false },
+        { id: "api-dns", from: "api", to: "dns", labelOffset: [0, -13] },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "kubelet-init", from: "kubelet", to: "init" },
+        { id: "kubelet-web", from: "kubelet", to: "web" },
+        { id: "init-dns", from: "init", to: "dns", both: true, labelAt: 0.45, labelOffset: [44, 0] },
+        { id: "init-web", from: "init", to: "web", dashed: true, labelOffset: [-30, 0] },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event" },
+        cri: { kind: "workload", label: "container work: create, start" },
+        q: { kind: "svcnet", label: "DNS: a question for the name k8sbook, and the answer" },
+        status: { kind: "actual", label: "status: what really happened" },
+      },
+      metrics: [
+        { id: "init", label: "Init done" },
+        { id: "app", label: "App ctr" },
+        { id: "phase", label: "Pod phase" },
+        { id: "ready", label: "READY", kind: "actual" },
+      ],
+      detailTitle: "What you type and what you see", detailClass: "wire",
+      state: { nodes: { svc: { hidden: true }, init: { hidden: true }, web: { hidden: true } } },
+      steps: [
+        { name: "Apply", title: "You apply initpod.yml",
+          body: ["One Pod, two containers, in two different lists: <code>init-ctr</code> under <code>initContainers</code>, <code>web-ctr</code> under <code>containers</code>.", "The API server stores the Pod, the scheduler picks a worker, that worker's kubelet sees it.", "So far it is like any Pod."],
+          metrics: nums("0/1", "–", "Pending", "0/1"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "kubelet"], flows: [{ wire: "k-api", packet: "spec", count: 2, period: 2.2 }, { wire: "api-kubelet", packet: "watch", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Init first", title: "The kubelet starts only the init container",
+          body: ["The kubelet reads the two lists and starts with <code>initContainers</code>. It starts <code>init-ctr</code> and <b>waits for it to finish</b>.", "<code>web-ctr</code> is not started, not created, its image perhaps not even pulled.", "<code>kubectl get pods</code> shows STATUS <b>Init:0/1</b>: zero of one init containers have completed."],
+          changes: [["+", "container <code>init-ctr</code>, running"], ["~", "STATUS → Init:0/1"]],
+          metrics: nums("0/1", "waiting", "Pending", "0/1"), detail: DETAIL[1],
+          state: { focus: ["kubelet", "init"], nodes: { init: { hidden: false, badge: "Running", badgeTone: "actual" } },
+            flows: [{ wire: "kubelet-init", packet: "cri", count: 2, period: 1.8 }] } },
+        { name: "Lookup", title: "The init container asks DNS for a name that does not exist",
+          body: ["Its command is a loop: <code>nslookup k8sbook</code>. The question goes to the cluster's DNS server, CoreDNS.", "CoreDNS knows a name for every <b>Service</b>. There is no Service <code>k8sbook</code>, so the answer is \"can't resolve\".", "The loop prints <code>waiting for k8sbook service</code>, sleeps one second, and asks again."],
+          tip: { label: "Good to know", html: "This is a healthy init container doing its job: waiting. It is <b>Running</b>, not failing, so nothing is restarted." },
+          changes: [["~", "one failed lookup per second"]],
+          metrics: nums("0/1", "waiting", "Pending", "0/1"), detail: DETAIL[2],
+          state: { focus: ["init", "dns"], nodes: { init: { hidden: false, badge: "nslookup k8sbook", badgeTone: "svcnet" }, dns: { badge: "no such name", badgeTone: "plumbing" } },
+            wires: { "init-dns": { label: "k8sbook?" } },
+            flows: [{ wire: "init-dns", packet: "q", count: 2, period: 2 }, { wire: "-init-dns", packet: "q", count: 1, period: 2, phase: 0.5 }] } },
+        { name: "Stuck", tag: "problem", title: "Break it: minutes pass and the app never starts",
+          body: ["Nobody creates the Service. The Pod stays at <b>Init:0/1</b>, phase <b>Pending</b>, READY 0/1.", "There is no error message, no restart, no new event. The app container does not exist, so it has no logs either.", "A Pod stuck in <code>Init:</code> always means: look at the <b>init container</b>, not at your app."],
+          tip: { label: "How to see it", html: "<code>kubectl logs initpod -c init-ctr</code> shows what it is waiting for. <code>kubectl describe pod initpod</code> shows <code>Status: Pending</code>." },
+          changes: [["!", "Pod Pending for minutes, app not started"]],
+          metrics: nums({ value: "0/1", tone: "fail" }, { value: "waiting", tone: "fail" }, { value: "Pending", tone: "fail" }, "0/1"), detail: DETAIL[3],
+          state: { focus: ["init", "web", "dns", "kubelet"], groups: { podf: { tone: "fail", label: "Pod initpod · Init:0/1" } },
+            nodes: { init: { hidden: false, tone: "fail", badge: "still waiting", badgeTone: "fail" }, web: { hidden: false, badge: "not created", badgeTone: "plumbing" }, dns: { badge: "no such name", badgeTone: "plumbing" } },
+            wires: { "init-dns": { label: "k8sbook?", tone: "fail" }, "init-web": { label: "blocked", tone: "fail" }, "kubelet-web": { hidden: true } },
+            flows: [{ wire: "init-dns", packet: "q", count: 2, period: 2 }] } },
+        { name: "Service", tag: "fix", title: "Fix: create the Service it waits for",
+          body: ["You apply <code>initsvc.yml</code>. The API server stores a Service named <b>k8sbook</b>.", "CoreDNS watches the API server for Services. Within a moment it answers for the new name.", "You did not touch the Pod. You changed the world around it."],
+          changes: [["+", "Service <code>k8sbook</code>"], ["+", "DNS name <code>k8sbook.default.svc.cluster.local</code>"]],
+          metrics: nums("0/1", "waiting", "Pending", "0/1"), detail: DETAIL[4],
+          state: { focus: ["kubectl", "api", "svc", "dns"], nodes: { svc: { hidden: false, badge: "new", badgeTone: "svcnet" }, init: { hidden: false }, web: { hidden: false, badge: "not created", badgeTone: "plumbing" }, dns: { badge: "+ k8sbook", badgeTone: "svcnet" } },
+            wires: { "api-dns": { label: "watch: Services" }, "kubelet-web": { hidden: true } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "spec", once: true, period: 1.2 }, { wire: "api-dns", packet: "watch", once: true, delay: 1.4, period: 1.6 }] } },
+        { name: "Found", title: "The lookup succeeds: the init container completes",
+          body: ["The next <code>nslookup k8sbook</code> gets an answer: the Service's IP.", "The loop ends, the shell prints <code>Service found!</code> and exits with <b>code 0</b>.", "For an init container, exit code 0 means <b>Completed</b>. Its state is now Terminated, and that is good."],
+          changes: [["~", "init-ctr Running → Terminated (Completed, exit 0)"], ["~", "Init done 0/1 → 1/1"]],
+          metrics: nums("1/1", "waiting", "Pending", "0/1"), detail: DETAIL[5],
+          state: { focus: ["init", "dns", "svc"], nodes: { svc: { hidden: false }, init: { hidden: false, badge: "Completed · exit 0", badgeTone: "actual" }, web: { hidden: false, badge: "not created", badgeTone: "plumbing" } },
+            wires: { "init-dns": { label: "10.96.117.25" }, "kubelet-web": { hidden: true } },
+            cycle: 5, flows: [{ wire: "init-dns", packet: "q", once: true, period: 1.2 }, { wire: "-init-dns", packet: "q", once: true, delay: 1.3, period: 1.2 }] } },
+        { name: "App starts", title: "Now, and only now, the app container",
+          body: ["All init containers have completed, so the kubelet moves on to the <code>containers</code> list.", "STATUS changes to <b>PodInitializing</b> while the image of <code>web-ctr</code> is pulled and the container is created.", "The phase is still Pending: Pending lasts until the app containers have been created."],
+          changes: [["~", "STATUS Init:0/1 → PodInitializing"], ["+", "container <code>web-ctr</code>, starting"]],
+          metrics: nums("1/1", "starting", "Pending", "0/1"), detail: DETAIL[6],
+          state: { focus: ["kubelet", "web", "init"], nodes: { svc: { hidden: false }, init: { hidden: false, badge: "Completed", badgeTone: "actual" }, web: { hidden: false, badge: "starting", badgeTone: "workload" } },
+            wires: { "init-web": { label: "then" } },
+            flows: [{ wire: "kubelet-web", packet: "cri", count: 2, period: 1.8 }] } },
+        { name: "Running", tag: "idea", title: "Running 1/1: the init container is history",
+          body: ["<code>web-ctr</code> is up: READY <b>1/1</b>, STATUS <b>Running</b>. READY counts app containers only.", "The init container is not started again while this Pod lives, even if the Service is deleted later. It checked once, at the start.", "A bonus in this example: the Service selects the label <code>app=initializer</code>, so it now leads to this very Pod, port 80 → 8080."],
+          changes: [["~", "phase Pending → Running"], ["~", "READY 0/1 → 1/1"]],
+          metrics: nums("1/1", "running", "Running", "1/1"), detail: DETAIL[7],
+          state: { groups: { podf: { lit: true, label: "Pod initpod · Running" } },
+            nodes: { svc: { hidden: false, badge: "→ initpod:8080", badgeTone: "svcnet" }, init: { hidden: false, badge: "Completed", badgeTone: "actual" }, web: { hidden: false, badge: "Running", badgeTone: "actual" } },
+            wires: { "init-web": { label: "then" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }] } },
+      ],
+    });
+  }
+
+  /* ── 3. git-sync: a sidecar keeps a shared volume up to date (K8sLab.scene). The book's sidecarpod.yml; steps 5–6 = native sidecars (today). ── */
+  {
+    const nums = (order, ready, page) => ({ order, ready, page });
+    const DETAIL = [
+      `${S("sys", "# sidecarpod.yml  (the book's)")}
+${S("spec", `spec:
+  containers:
+  - name: ctr-web      # main app, listed first
+    image: nginx
+  - name: ctr-sync     # the sidecar
+    image: k8s.gcr.io/git-sync:v3.1.6
+  volumes:
+  - name: html
+    emptyDir: {}`)}`,
+      `${S("sys", "ctr-sync, in the shared volume (mounted at /tmp/git)")}
+  git clone --depth 1  …/ps-sidecar.git
+  /tmp/git/${S("wl", "html")}  →  the checked-out commit   ${S("sys", "(a symlink)")}
+
+${S("sys", "ctr-web sees the same volume at /usr/share/nginx/")}
+  /usr/share/nginx/${S("wl", "html")}/index.html`,
+      `${S("sys", "browser → Service svc-sidecar:80 → Pod git-sync:80")}
+GET /
+${S("ok", "200 OK")}
+&lt;h1&gt;${S("ok", "This is version 1.0")}&lt;/h1&gt;
+
+${S("sys", "nginx knows nothing about Git. It serves a folder.")}`,
+      `${S("sys", "you, on GitHub (your fork): edit index.html, commit")}
+${S("spec", "&lt;h1&gt;This is version 1.1&lt;/h1&gt;")}
+
+${S("sys", "ctr-sync, a moment later")}
+  new commit found → fetch → switch the html symlink
+${S("sys", "browser, refresh")}
+&lt;h1&gt;${S("ok", "This is version 1.1")}&lt;/h1&gt;       ${S("sys", "RESTARTS 0")}`,
+      `${S("sys", "regular containers: no start order between them")}
+  ctr-web    ${S("ok", "Running")}     ${S("sys", "nginx is up")}
+  ctr-sync   ${S("bad", "ContainerCreating")}   ${S("sys", "its image is still being pulled")}
+
+${S("sys", "browser → GET /")}
+${S("bad", "404 Not Found")}      ${S("sys", "the volume is still empty")}`,
+      `${S("sys", "# sidecarpod-native.yml  (today)")}
+${S("spec", `spec:
+  initContainers:
+  - name: ctr-sync
+    image: registry.k8s.io/git-sync/git-sync:v4.8.0
+    restartPolicy: Always      # = a native sidecar
+  containers:
+  - name: ctr-web
+    image: nginx:1.28-alpine`)}
+${S("sys", "start: ctr-sync, then ctr-web.   stop: ctr-web, then ctr-sync")}`,
+    ];
+
+    K8sLab.scene($("sidecar-scene"), {
+      id: "sidecar", label: "The Pod git-sync on a worker node: the sidecar ctr-sync pulls a Git repository into a shared volume, the web container ctr-web serves it; a browser reaches it through the Service svc-sidecar",
+      size: { w: 624, h: 590 }, narrow: { layout: "column", gap: 94 },
+      groups: [
+        { id: "w1", label: "Worker node", members: ["podf"] },
+        { id: "podf", label: "Pod git-sync", kind: "workload", members: ["sync", "vol", "web"] },
+      ],
+      nodes: [
+        { id: "git", x: 130, y: 520, kind: "extnet", icon: "cloud", label: "Git repo", sub: "your fork, on GitHub", labelAt: "right" },
+        { id: "sync", x: 130, y: 370, kind: "workload", icon: "container", label: "ctr-sync", sub: "sidecar: git-sync", labelAt: "above" },
+        { id: "vol", x: 310, y: 370, kind: "plumbing", icon: "volume", shape: "cylinder", label: "volume html", sub: "emptyDir" },
+        { id: "web", x: 490, y: 370, kind: "workload", icon: "container", label: "ctr-web", sub: "main app: nginx" },
+        { id: "svc", x: 490, y: 200, kind: "svcnet", icon: "service", label: "Service", sub: "svc-sidecar :80", labelAt: "left" },
+        { id: "user", x: 490, y: 70, kind: "extnet", icon: "client", label: "Browser", sub: "you", labelAt: "left" },
+      ],
+      wires: [
+        { id: "sync-git", from: "sync", to: "git", both: true, labelOffset: [40, 0] },
+        { id: "sync-vol", from: "sync", to: "vol", labelOffset: [0, -13] },
+        { id: "vol-web", from: "vol", to: "web", labelOffset: [0, -13] },
+        { id: "user-svc", from: "user", to: "svc", both: true },
+        { id: "svc-web", from: "svc", to: "web", both: true, labelOffset: [34, 0] },
+      ],
+      packets: {
+        git: { kind: "extnet", label: "traffic to and from outside the cluster" },
+        file: { kind: "plumbing", label: "files in the shared volume" },
+        req: { kind: "svcnet", label: "a request through the Service" },
+        res: { kind: "actual", label: "the page that comes back" },
+      },
+      metrics: [
+        { id: "order", label: "Start order" },
+        { id: "ready", label: "READY", kind: "actual" },
+        { id: "page", label: "Page shows" },
+      ],
+      detailTitle: "What happens inside", detailClass: "wire",
+      steps: [
+        { name: "Start", title: "Two regular containers start, one after the other",
+          body: ["The book's file lists both under <code>containers</code>: <code>ctr-web</code> (nginx) first, <code>ctr-sync</code> (git-sync) second.", "Both mount the same volume, an empty <code>emptyDir</code> named <code>html</code>.", "The kubelet starts them in list order, without waiting for the first one to be \"done\": neither ever is."],
+          metrics: nums("web, sync", "2/2", "–"), detail: DETAIL[0],
+          state: { focus: ["sync", "vol", "web"], nodes: { vol: { badge: "empty", badgeTone: "plumbing" }, sync: { badge: "Running", badgeTone: "actual" }, web: { badge: "Running", badgeTone: "actual" } } } },
+        { name: "Sync", title: "The sidecar fills the volume",
+          body: ["<code>ctr-sync</code> clones the repository named in <code>GIT_SYNC_REPO</code> into the volume and publishes it as a folder called <code>html</code>.", "The same volume is mounted in <code>ctr-web</code> at <code>/usr/share/nginx/</code>, so the folder appears there as <code>/usr/share/nginx/html</code>: exactly where nginx looks for pages.", "Two containers, two images, two jobs, one shared directory."],
+          changes: [["+", "<code>html/index.html</code> in the volume"]],
+          metrics: nums("web, sync", "2/2", "–"), detail: DETAIL[1],
+          state: { focus: ["git", "sync", "vol"], nodes: { vol: { badge: "html/ · v1.0", badgeTone: "workload" } }, wires: { "sync-git": { label: "git fetch" }, "sync-vol": { label: "writes" } },
+            flows: [{ wire: "sync-git", packet: "git", count: 1, period: 2.4 }, { wire: "-sync-git", packet: "git", count: 2, period: 2.4, phase: 0.5 }, { wire: "sync-vol", packet: "file", count: 2, period: 2 }] } },
+        { name: "Serve", title: "The app serves what the sidecar fetched",
+          body: ["A request comes in through the Service <code>svc-sidecar</code> and reaches nginx on port 80.", "nginx reads <code>index.html</code> from the volume and answers: <b>This is version 1.0</b>.", "The web server has no Git code, no credentials, no sync logic. The sidecar has no web server."],
+          changes: [["~", "Page shows – → v1.0"]],
+          metrics: nums("web, sync", "2/2", "v1.0"), detail: DETAIL[2],
+          state: { focus: ["user", "svc", "web", "vol"], nodes: { vol: { badge: "html/ · v1.0", badgeTone: "workload" } }, wires: { "vol-web": { label: "reads" } },
+            flows: [{ path: ["user-svc", "svc-web"], packet: "req", count: 2, period: 2.6 }, { path: ["svc-web", "user-svc"], reverse: true, packet: "res", count: 2, period: 2.6, phase: 0.5 }, { wire: "vol-web", packet: "file", count: 1, period: 2.6 }] } },
+        { name: "Update", tag: "idea", title: "You change the repo: the page changes, nothing restarts",
+          body: ["You edit <code>index.html</code> in your fork and commit.", "The sidecar keeps checking the repository. It sees the new commit, fetches it, and switches the <code>html</code> folder to it in one step.", "Refresh the browser: the new text. <b>RESTARTS is still 0</b>. This is what a sidecar is for: a job that goes on for the Pod's whole life."],
+          changes: [["~", "volume v1.0 → v1.1"], ["~", "Page shows v1.0 → v1.1"]],
+          metrics: nums("web, sync", "2/2", "v1.1"), detail: DETAIL[3],
+          state: { nodes: { git: { badge: "new commit", badgeTone: "extnet" }, vol: { badge: "html/ · v1.1", badgeTone: "workload" } }, wires: { "sync-git": { label: "git fetch" }, "sync-vol": { label: "writes" }, "vol-web": { label: "reads" } },
+            flows: [{ wire: "-sync-git", packet: "git", count: 2, period: 2.4 }, { wire: "sync-vol", packet: "file", count: 2, period: 2.4, phase: 0.3 }, { wire: "vol-web", packet: "file", count: 1, period: 2.4, phase: 0.6 }, { path: ["svc-web", "user-svc"], reverse: true, packet: "res", count: 1, period: 2.4, phase: 0.8 }] } },
+        { name: "Too early", tag: "problem", title: "Break it: the app is up before its sidecar",
+          body: ["Regular containers give you <b>no start order you can rely on</b>. On a fresh node nginx is running while the git-sync image is still being pulled.", "For that time the volume is empty, and nginx answers <b>404</b>. If the repo is unreachable, it stays that way.", "The same weakness shows at shutdown (both are stopped at once, so a proxy sidecar may die before the app's last request) and in Jobs (the sidecar never exits, so the Job never completes)."],
+          changes: [["!", "ctr-web serves before ctr-sync has synced: 404"]],
+          metrics: nums({ value: "web first", tone: "fail" }, "1/2", { value: "404", tone: "fail" }), detail: DETAIL[4],
+          state: { focus: ["user", "svc", "web", "vol", "sync"], groups: { podf: { tone: "fail", label: "Pod git-sync · app before sidecar" } },
+            nodes: { sync: { badge: "ContainerCreating", badgeTone: "plumbing" }, vol: { badge: "empty", badgeTone: "fail" }, web: { tone: "fail", badge: "404", badgeTone: "fail" } },
+            wires: { "vol-web": { label: "nothing to read", tone: "fail" } },
+            flows: [{ path: ["user-svc", "svc-web"], packet: "req", count: 2, period: 2.6 }] } },
+        { name: "Native", tag: "fix", title: "Fix (today): a native sidecar starts first and stops last",
+          body: ["Move <code>ctr-sync</code> to <code>initContainers</code> and give it <code>restartPolicy: Always</code>. That makes it a <b>native sidecar</b> (stable since Kubernetes 1.33).", "The kubelet starts it <b>before</b> the app containers, does not wait for it to exit, keeps it running, and stops it <b>after</b> the app containers.", "With a startup probe on the sidecar, \"started\" can mean \"first sync done\", and nginx never sees an empty volume."],
+          tip: { label: "The book; today", html: "The book calls this \"an early alpha feature\" and uses regular containers. Both ways run on today's clusters; this one is the recommended one." },
+          changes: [["~", "start order: sync, then web"], ["~", "Page shows 404 → v1.1"]],
+          metrics: nums("sync → web", "2/2", "v1.1"), detail: DETAIL[5],
+          state: { groups: { podf: { lit: true, label: "Pod git-sync · native sidecar" } },
+            nodes: { sync: { badge: "1 · starts first", badgeTone: "actual" }, vol: { badge: "html/ · v1.1", badgeTone: "workload" }, web: { badge: "2 · then the app", badgeTone: "actual" } },
+            wires: { "sync-vol": { label: "writes" }, "vol-web": { label: "reads" } },
+            flows: [{ wire: "-sync-git", packet: "git", count: 1, period: 2.6 }, { wire: "sync-vol", packet: "file", count: 2, period: 2.2 }, { wire: "vol-web", packet: "file", count: 1, period: 2.2, phase: 0.5 }, { path: ["svc-web", "user-svc"], reverse: true, packet: "res", count: 1, period: 2.6 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 02-02-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-02");
+
+  /* ── 6. Init:n/m: a "👁 See it" explainer (K8sLab.explain, figure kind "ladder") ──
+     m = init containers in the Pod, n = how many have completed. The start is the init scene's step 2: Init:0/1. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("init-formula"), {
+      says: `The app containers of a Pod are started only after <b>every</b> init container has run and exited with code 0. Until then, kubectl shows how far the Pod has come.`,
+      readAloud: [
+        ["The status reads: Init,", { say: "the completed init containers", key: "n" }, "out of", { say: "all init containers", key: "m" }],
+        [{ say: "The app containers start", key: "go" }, "when", { say: "completed", key: "n" }, "equals", { say: "init containers", key: "m" }],
+      ],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("workload", "init containers"), name: "init containers in the Pod", say: "init containers", key: "m", means: "The entries under <code>spec.initContainers</code> (native sidecars not counted here).", example: "1" },
+        { symbol: P("actual", "completed"), name: "completed init containers", say: "completed", key: "n", means: "Init containers that ran and exited with code 0. They run one at a time, in list order.", example: "0" },
+        { symbol: "Init:n/m", name: "the STATUS column", say: "Init, n out of m", means: "What <code>kubectl get pods</code> prints while init containers run.", example: "Init:0/1" },
+        { symbol: P("actual", "app containers start"), name: "the gate", say: "the app containers start", key: "go", means: "Yes or no. No = the containers under <code>spec.containers</code> are not even created.", example: "no" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> <code>Init:0/1</code> is not an error. It says "the first init container has not finished yet". It becomes a problem only when it stays.`,
+      parts: [
+        { key: "m", fig: "m", means: "Fixed when the Pod is created.", depends: "your Pod spec" },
+        { key: "n", fig: "n", means: "Grows by one each time an init container exits with code 0.", depends: "what each init container is waiting for or doing" },
+        { key: "go", fig: "go", means: "The gate in front of your app.", depends: "completed = init containers" },
+      ],
+      buildTitle: "How the rule is built",
+      buildSteps: [
+        { math: `${P("workload", "init containers")} = 1`, caption: "initpod has one: init-ctr.", step: 0, key: "m" },
+        { math: `${P("actual", "completed")} = 0`, caption: "It is still looping: the Service k8sbook does not exist.", step: 1, key: "n" },
+        { math: `still to finish = 1 − 0 = 1`, caption: "kubectl prints Init:0/1.", step: 2 },
+        { math: `${P("actual", "app containers start")} = (0 = 1) = no`, caption: "web-ctr is not created.", step: 3, key: "go" },
+      ],
+      figure: { kind: "ladder", label: "From the number of init containers and the number that completed to the gate in front of the app containers", digits: 0,
+        data: () => ({ m: 1, n: 0 }),
+        rows: [
+          { key: "m", label: "init containers", kind: "workload", unit: "c", calc: (d) => d.m, full: (d) => Math.max(3, d.m) },
+          { key: "n", label: "completed", kind: "actual", unit: "c", calc: (d) => d.n },
+          { key: "left", label: "still to finish", kind: "plumbing", unit: "c", calc: (d) => d.m - d.n, how: (d, v, t) => `${t(d.m)} − ${t(d.n)}` },
+          { key: "go", label: "app starts?", kind: "actual", total: true, calc: (d) => (d.n >= d.m ? 1 : 0), full: () => 1, format: (value) => (value >= 0.5 ? "yes" : "no"),
+            how: (d, v, t) => `${t(d.n)} ${d.n >= d.m ? "=" : "&lt;"} ${t(d.m)}` },
+        ],
+        results: [{ token: "n", label: "completed", kind: "actual" }, { token: "left", label: "still to finish", kind: "plumbing" }] },
+      steps: [
+        { stage: "m", title: "Init containers", html: `The Pod has <b>{m}</b> init container(s).` },
+        { stage: "n", title: "Completed", html: `<b class="s-actual">{n}</b> of them has exited with code 0.` },
+        { stage: "left", title: "Still to finish", html: `{m} − {n} = <b>{left}</b>. kubectl shows STATUS <code>Init:{n}/{m}</code>.` },
+        { stage: "go", title: "App starts?", html: `Is {n} equal to {m}? <b>{go.text}</b>. Only a "yes" lets the kubelet create the app containers.` },
+      ],
+      whatIf: [
+        { label: "The Service is created", set: { n: 1 }, step: 3, html: `The lookup succeeds, init-ctr exits 0: completed rises to {n} (before: {n.before}). Still to finish: <b>{left}</b>. App starts: <b>{go.text}</b>. STATUS moves to PodInitializing, then Running.` },
+        { label: "3 init containers, 2 done", set: { m: 3, n: 2 }, step: 3, html: `STATUS <code>Init:{n}/{m}</code>. Still to finish: <b>{left}</b>. App starts: <b>{go.text}</b>. They run strictly one after the other; the third is running now.` },
+        { label: "3 init containers, the first fails", set: { m: 3, n: 0 }, step: 3, html: `Completed stays {n}; still to finish: <b>{left}</b>. The second and third never get their turn, and the app starts: <b>{go.text}</b>. STATUS shows <code>Init:Error</code> or <code>Init:CrashLoopBackOff</code>.` },
+        { label: "No init containers", set: { m: 0, n: 0 }, step: 3, html: `Nothing to wait for: {n} = {m}. App starts: <b>{go.text}</b>, at once. This is the usual Pod.` },
+      ],
+      whatIfReset: "Back to Init:0/1",
+      whatIfHint: "Pick one. The bars and the answer change. The start is the scene's step 2: one init container, still running.",
+      why: [
+        `<b>Why strictly in order?</b> So that each one can rely on the previous: first fetch the files, then fix their permissions, then run the migration.`,
+        `<b>Why must they exit?</b> "Completed" is the only signal the kubelet has that the preparation is done. A helper that should keep running is a sidecar, not an init container.`,
+      ],
+      again: [
+        { href: "#init-4", label: "Scene, step 4", note: "stuck at Init:0/1." },
+        { href: "#init-6", label: "Scene, step 6", note: "the init container completes." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

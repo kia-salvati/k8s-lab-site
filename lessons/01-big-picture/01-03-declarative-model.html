@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01-03 · Desired state, observed state, reconciliation</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    .three .an-box > b:first-child { font-size: 13px; }
+    .three .big { font: 700 1.5rem var(--mono); color: var(--c); margin: 2px 0; }
+    .nest .an-box { margin-top: 8px; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }   /* a rule written in words: smaller than a math formula */
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .vs h4 { margin-top: 0; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="01-01-primer.html">01-01 Primer</a>
+  <a href="01-02-architecture.html">01-02 Architecture</a>
+  <a href="01-03-declarative-model.html">01-03 Declarative model</a>
+  <a href="01-04-cluster-kind.html">01-04 kind cluster</a>
+  <a href="01-05-cluster-cloud.html">01-05 Cloud clusters</a>
+  <a href="01-06-kubectl-kubeconfig.html">01-06 kubectl</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 01 · Lesson 03 · ~40 min</span>
+  <h1>Desired state, observed state, reconciliation</h1>
+  <p class="lede">You never tell Kubernetes <b>how</b> to run your app. You write down <b>what you want</b>, hand it over, and a loop inside the cluster
+    keeps making reality match. That one idea gives you self-healing, scaling, rollouts and rollbacks.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the YAML you write (spec)</span>
+    <span class="chip c-actual">observed state: what is really there (status)</span>
+    <span class="chip c-controller">reconciliation: the controller's loop</span>
+    <span class="chip c-workload">your workload: containers, Pods</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server, etcd</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 2, second half ("Packaging apps for Kubernetes", "The declarative model and desired state", pages 18–21 and the chapter summary),
+    and chapter 6, "It's all about the state" (pages 74–76). Pods (<a href="../02-workloads/02-01-pod-theory.html">02-01</a>), Deployments (<a href="../02-workloads/02-06-deployment-theory.html">02-06</a>) and Services (<a href="../03-networking/03-01-service-theory.html">03-01</a>) each get their own lessons.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="three-words">1. See it: three words</h2>
+  <div class="card three" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-spec a" style="--i:0"><b>Desired state</b><p class="big">10</p><p>What you <b>want</b>. You write it in a YAML file: which image, how many replicas, which ports.</p></div>
+      <div class="an-box c-actual a" style="--i:1"><b>Observed state</b><p class="big">8</p><p>What you <b>have</b>. The cluster's most up-to-date view of itself: what is really running right now.</p></div>
+      <div class="an-box c-controller a" style="--i:2"><b>Reconciliation</b><p class="big">+2</p><p>The work of making observed match desired, and <b>keeping</b> it that way. Done by a controller, in a loop.</p></div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="callout">
+    <strong>Three names for one thing</strong>
+    <b>Observed state</b>, <b>actual state</b> and <b>current state</b> mean the same: the latest view of the cluster. The book uses all three; so do the docs. This course says <b>observed</b>
+    (and colors it green).
+  </div>
+  <p>This way of working is the <b>declarative model</b>: you <i>declare</i> the end state and leave the "how" to Kubernetes.</p>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="loop">2. See it: the loop at work</h2>
+  <p>The book's six steps, then its two examples (a node fails; you change the image), then one thing the book does not show: what happens when someone changes the cluster by hand.</p>
+  <div class="card">
+    <div id="reconcile-scene"></div>
+    <p class="muted small">The file is the one from <a href="01-02-architecture.html#apply-flow">the previous lesson's scene</a>: 10 replicas of <code>nigelpoulton/k8sbook:1.0</code>.
+      There you watched <b>who</b> does each job (scheduler, kubelet, runtime). Here you watch the <b>numbers</b>: desired, observed, and the difference.
+      <b>The book; here:</b> the book's example has a node "running two of the replicas"; here that is worker 3, and the other two workers hold four each.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>You post once</h4><p>Steps 1 to 3 are yours. Everything after that happens without you: the book calls it "sit back and let Kubernetes work".</p></div>
+    <div class="card"><h4>The loop has no end</h4><p>Step 6 is not "done". The controller keeps comparing, forever. That is why a failure at 3 a.m. (step 7) is fixed at 3 a.m. (step 8).</p></div>
+    <div class="card"><h4>Desired state lives in the cluster</h4><p>The controller compares against what is stored in <b>etcd</b>, not against your file. Change the cluster by hand and your file is out of date (steps 10 and 11).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="rule">3. The loop as one rule</h2>
+  <p>Every controller does the same small sum, again and again. For a ReplicaSet (the controller that counts Pods) it is:</p>
+  <div class="formula wrap" id="diff-formula">
+    <span class="eq"><span class="s-controller" data-sym="diff">difference</span> = <span class="s-spec" data-sym="desired">desired</span> − <span class="s-actual" data-sym="observed">observed</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields" style="min-width: 0">
+      <tr><th>Difference</th><th>The controller</th><th>You see</th></tr>
+      <tr><td>above 0</td><td>creates that many Pods</td><td>first deploy, scale up, self-healing</td></tr>
+      <tr><td>below 0</td><td>deletes that many Pods</td><td>scale down, stray extra Pods removed</td></tr>
+      <tr><td>0</td><td>does nothing, keeps watching</td><td>a quiet, healthy app</td></tr>
+    </table>
+  </div>
+  <p class="muted small">It makes no difference <b>why</b> the numbers differ: a crash, a dead node, an autoscaler, or you. The controller only sees the gap. That is the book's point in chapter 6:
+    "the exact same reconciliation process enables self-healing, scaling, rollouts, and rollbacks".</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="why">4. Real-world why: declarative vs imperative</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Deploy scripts: "SSH to server 3, pull the image, stop the old container, start the new one, check the port…". Every script is tied to one platform,
+      and if a server dies an hour later, the script is not there to notice.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>Describe the <b>end state</b> once. A program that never sleeps compares it with reality and fixes the gap. The description is short,
+      the same on every cloud, and still true after a failure.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p><b>Everywhere in Kubernetes.</b> Deployments, Services, storage, even nodes: every object has a desired half and an observed half, and some controller reconciles them.
+      Terraform and GitOps tools (Argo CD, Flux) use the same idea.</p></div>
+  </div>
+
+  <div class="pair vs">
+    <div class="card comp c-fail" style="--c: var(--text-dim)">
+      <h4>Imperative: you list the steps</h4>
+      <p class="code-label">cake.sh</p>
+      <pre class="code">drive to the store
+buy eggs, milk, flour, cocoa powder…
+drive home
+preheat the oven
+mix the ingredients, pour into a tin
+if fan oven: bake 30 minutes
+else:        bake 40 minutes
+set a timer; take it out; oven off
+let it cool; add frosting</pre>
+      <p class="code-label">deploy.sh (one runtime, one server)</p>
+      <pre class="code"><span class="pr">$ </span>ssh server3
+<span class="pr">$ </span>ctr image pull docker.io/acme/web:2.0    <span class="cm"># containerd</span>
+<span class="pr">$ </span>ctr run -d docker.io/acme/web:2.0 web-1
+<span class="cm"># CRI-O machine? other commands: crictl pull …, crictl runp …, crictl create …</span>
+<span class="cm"># …now the same for web-2 … web-5, then health checks, then the old ones</span></pre>
+      <p>Long. Tied to the platform: the book's example is that the commands for containerd differ from those for CRI-O. One slip half-way leaves a half-done state.
+        And it holds <b>no desired state</b>, so nothing can heal: the script ran, the script is gone.</p>
+    </div>
+    <div class="card comp c-spec">
+      <h4>Declarative: you describe the end</h4>
+      <p class="code-label">the order</p>
+      <pre class="code">A chocolate cake for ten people.</pre>
+      <p class="code-label">app.yml (any cluster, any cloud)</p>
+      <pre class="code"><span class="k">kind</span>: Deployment
+<span class="k">metadata</span>: { <span class="k">name</span>: front-end }
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 5            <span class="cm"># five of these</span>
+  …
+      <span class="k">image</span>: acme/web:2.0
+      <span class="k">ports</span>: [{ <span class="k">containerPort</span>: 80 }]</pre>
+      <p>Short. The same file works on any Kubernetes cluster, whatever runtime the nodes use. It <b>is</b> the desired state, so a controller can check reality against it at any time.
+        To update: change one line and post the file again.</p>
+    </div>
+  </div>
+  <div class="callout why">
+    <strong>Kubernetes supports both, and strongly prefers declarative. Why?</strong>
+    The book gives four reasons. <b>Version control</b>: a YAML file lives in Git, with history, review and undo. <b>Self-healing</b>: there is a desired state to heal toward.
+    <b>Autoscaling</b>: an autoscaler only has to change one number; the loop does the rest. <b>Rolling updates</b>: change the image line; the controller swaps old Pods for new ones
+    and health-checks each step. Doing that imperatively means writing "complex scripts to manage, monitor and health-check the entire update".
+  </div>
+  <p class="muted small">The cake is the book's analogy (chapter 6). The book's concrete example is section 8's file: five front-end Pods on port 80 and two back-end Pods on port 27017, in one YAML file.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="packaging">5. What you hand over: app → container → Pod → Deployment</h2>
+  <p>Kubernetes runs containers, virtual machines, WebAssembly apps and more. One rule holds for all of them: <b>it must be wrapped in a Pod</b>.</p>
+  <div class="card nest" data-anim>
+    <div class="an-box c-controller a" style="--i:0">
+      <b>Deployment</b>
+      <p>a higher-level controller: adds self-healing, scaling, rolling updates and rollbacks</p>
+      <div class="an-box c-workload a" style="--i:1">
+        <b>Pod</b>
+        <p>the wrapper that lets the container run on Kubernetes: an IP address, volumes, a node to live on</p>
+        <div class="an-box c-workload a" style="--i:2">
+          <b>Container</b>
+          <p>wraps the app and brings everything it depends on (from an image)</p>
+          <div class="an-box a" style="--i:3"><b>App</b><p>your code, in any language</p></div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">Each layer of wrapping adds something. In YAML it is the same nesting: the Deployment's <code>spec.template</code> is a Pod, and the Pod's <code>spec.containers</code> lists the containers
+      (<a href="#app-yml">section 8</a>). The book draws this as its Figure 2.7.</p>
+  </div>
+
+  <div class="flow">
+    <div class="box"><b>Write</b><small>the app</small></div><span class="arrow">→</span>
+    <div class="box" style="--c: var(--workload)"><b>Containerize</b><small>build an image</small></div><span class="arrow">→</span>
+    <div class="box" style="--c: var(--workload)"><b>Push</b><small>to a registry</small></div><span class="arrow">→</span>
+    <div class="box" style="--c: var(--workload)"><b>Wrap in a Pod</b><small>Kubernetes can run it</small></div><span class="arrow">→</span>
+    <div class="box" style="--c: var(--controller)"><b>Wrap in a Deployment</b><small>Kubernetes manages it</small></div><span class="arrow">→</span>
+    <div class="box" style="--c: var(--spec)"><b>Post the YAML</b><small>desired state</small></div>
+  </div>
+  <div class="callout">
+    <strong>The two rules to keep from this section</strong>
+    <b>1.</b> Apps must be wrapped in Pods to run on Kubernetes. <b>2.</b> Pods are normally wrapped in higher-level controllers (Deployment, StatefulSet, DaemonSet…) for the advanced features.
+    You <i>can</i> give Kubernetes a bare Pod and it will run it. But nothing holds a desired count for it, so nothing replaces it when it dies.
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The courier analogy (the book's)</h4><p>A courier ships books, clothes or food, as long as you use <b>their packaging and labels</b>. You hand the parcel over; they choose the trucks and planes,
+      the hand-offs and the final delivery. They also track it and let you change the address. <b>Pod = the approved packaging.</b> Wrap the app, hand it over, and Kubernetes does the logistics:
+      picks a node, joins the network, attaches volumes, and lets you query and change it.</p></div>
+    <div class="card"><h4>…and the extras</h4><p>Couriers sell add-ons: insurance, signed proof of delivery, express service. <b>Controllers = the add-ons.</b> A Deployment adds health and scaling;
+      other controllers add other services. You choose the wrapper by the service you need.</p></div>
+    <div class="card"><h4>VMs and Wasm in a Pod?</h4><p>Yes. The <b>KubeVirt</b> add-on runs a virtual machine inside a Pod. WebAssembly apps run through special runtimes (Module 06).
+      To the scheduler and the controllers they are all just Pods. That is the point of the wrapper.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="spec-status">6. Where the two states live: <code>spec</code> and <code>status</code></h2>
+  <p>Ask the cluster for any object and you see both halves in one document. <b>You</b> write <code>spec</code>. <b>The cluster</b> writes <code>status</code>.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get deployment front-end -o yaml
+<span class="out">apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: front-end
+  generation: 2                  </span><span class="cm"># goes up by 1 each time the spec changes</span><span class="out">
+</span><span class="s-spec">spec:
+  replicas: 5                    </span><span class="cm"># desired</span><span class="s-spec">
+  …</span><span class="out">
+</span><span class="s-actual">status:
+  observedGeneration: 2          </span><span class="cm"># the controller has seen spec number 2</span><span class="s-actual">
+  replicas: 5                    </span><span class="cm"># Pods that exist</span><span class="s-actual">
+  updatedReplicas: 5             </span><span class="cm"># …made from the newest template</span><span class="s-actual">
+  readyReplicas: 4               </span><span class="cm"># …that pass their health checks: observed</span><span class="s-actual">
+  availableReplicas: 4
+  unavailableReplicas: 1
+  conditions:
+  - type: Available
+    status: "True"
+  - type: Progressing
+    status: "True"</span></pre>
+  <p class="muted small">Example output, shortened. Here one Pod is still starting: desired 5, observed ready 4.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>Who writes it</th><th>What it tells you</th></tr>
+      <tr><td>spec</td><td>you (through kubectl), or another controller</td><td>The desired state. The "record of intent" stored in etcd.</td></tr>
+      <tr><td>status</td><td>the object's controller, and for Pods the kubelet</td><td>The observed state. You cannot set it with <code>kubectl apply</code>: the API server ignores a status you send.</td></tr>
+      <tr><td>metadata.generation</td><td>the API server</td><td>A counter of spec changes. Status changes do not move it.</td></tr>
+      <tr><td>status.observedGeneration</td><td>the controller</td><td>The last generation the controller acted on. Lower than <code>generation</code> = the controller has not caught up yet (or is not running).</td></tr>
+      <tr><td>READY 4/5</td><td>kubectl, from the two halves</td><td><code>status.readyReplicas</code> / <code>spec.replicas</code>: observed over desired, in one column.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book stops at "desired vs observed". The <code>spec</code> / <code>status</code> split, <code>generation</code> and <code>observedGeneration</code> are added here: they are how you <b>read</b> the two states on a real cluster.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="pair">
+    <div class="card comp c-controller" id="controller">
+      <h4>Controller <code>a reconciliation loop</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A control plane process that runs as a background watch loop: it watches the cluster through the API server and makes changes until observed state matches desired state.</dd>
+        <dt>Why built</dt><dd>So that "keep 3 replicas running" is a standing order, not a one-time command. A script runs once; a loop runs forever.</dd>
+        <dt>Where</dt><dd>Most run inside the <a href="01-02-architecture.html#controller-manager">controller manager</a> on the control plane: Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, Node… Add-ons bring their own.</dd>
+        <dt>How</dt><dd>Watch → compare → act → repeat. It acts only by writing <b>objects</b> through the API server (a ReplicaSet controller writes Pod objects). Scheduling, pulling images, starting containers,
+          attaching networks and starting the app's processes are then done by the scheduler, the kubelet and the runtime.</dd>
+        <dt>Not for</dt><dd>One-off jobs you want to run exactly once and forget, or anything outside its own kind of object. Each controller cares about one kind.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-spec" id="desired-state">
+      <h4>Desired state <code>spec</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>What the cluster and your apps should look like. The book's glossary example: "five replicas of xyz container listening on port 8080/tcp".</dd>
+        <dt>Why built</dt><dd>Reconciliation needs a target. No desired state, no self-healing.</dd>
+        <dt>Where</dt><dd>You write it in a YAML manifest (usually kept in Git). Once posted, the copy that counts is the object's <code>spec</code> in etcd.</dd>
+        <dt>How</dt><dd>It usually says which <b>images</b>, how many <b>replicas</b>, which network <b>ports</b>. You post it with <code>kubectl apply</code>, the most common way to hand YAML to Kubernetes.</dd>
+        <dt>Not for</dt><dd>Steps, order or timing. You cannot write "first start A, wait 10 s, then B" as desired state. (Readiness checks and init containers solve that need: Module 02 and 07.)</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>How fast is "reconcile"?</h4><p>A deleted Pod: replaced within about a second, because the controller is told by a watch event. A dead <b>node</b>: much slower, on purpose.
+      The control plane waits 50 s before it calls the node NotReady, then 5 minutes before it evicts the Pods (<a href="#break-it">break-it C</a>).</p></div>
+    <div class="card"><h4>Is it ever "finished"?</h4><p>No. Desired state is not reached once; it is <b>held</b>. Kubernetes is "eventually consistent": after any change, give the loops a moment and the two states meet again.</p></div>
+    <div class="card"><h4>Is <code>kubectl scale</code> imperative?</h4><p>The <b>command</b> is: you say "do this now". But all it does is change <code>spec.replicas</code>. The controller still does the work, declaratively.
+      What you lose is the file: Git no longer knows what the cluster wants.</p></div>
+    <div class="card"><h4>What if the desired state is impossible?</h4><p>The loop keeps trying. Ask for 10 replicas on nodes with room for 8: you get 8 Running and 2 Pending, forever, until something changes
+      (<a href="01-02-architecture.html#apply-10">the previous lesson's step 10</a>). Observed state tells you; nothing "fails" loudly.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What the declarative model is NOT</strong>
+    Not instant: "created" means recorded, not running. Not a transaction: a file with five objects can end up half-applied if the third is invalid. Not a backup: delete the object and the loop deletes your Pods just as loyally.
+    Not magic drift protection: any <code>kubectl edit</code> or <code>scale</code> rewrites the desired state, and the controller follows it.
+    And not a ban on imperative commands: they are fine for learning and emergencies. Just put the result back into the file.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: declare it, then watch the loop</h2>
+  <div class="book-vs"><b>The book; here</b> The book's chapters 2 and 6 describe this example in words: "five front-end Pods listening externally on port 80, and two back-end Pods listening internally on port 27017",
+    in one YAML file, with no file shown. Here is that file. "Externally" and "internally" are the job of two <b>Service</b> objects, which arrive in Module 03; this file holds the two Deployments.
+    The lab's copy uses the tiny <code>pause</code> image that every kind node already has, so nothing is downloaded.</div>
+
+  <h3 id="app-yml">The file, field by field</h3>
+  <p class="code-label">app.yml (two objects in one file)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: front-end
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 5
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: front-end
+  <span class="k">template</span>:                     <span class="cm"># from here down: a Pod</span>
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: front-end
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:                <span class="cm"># from here down: the containers</span>
+      - <span class="k">name</span>: web
+        <span class="k">image</span>: nginx:1.29
+        <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 80
+---
+<span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: back-end
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 2
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: back-end
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: back-end
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: db
+        <span class="k">image</span>: mongo:8
+        <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 27017</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>---</td><td>separates two YAML documents in one file: one object each</td><td></td><td>Without it the file is one YAML document with every key twice. kubectl's YAML reader keeps one value per key (in practice the last) and says nothing: you get one Deployment.</td></tr>
+      <tr><td>apiVersion, kind</td><td>which API group and version, which kind of object</td><td>none</td><td>kubectl cannot tell what the file is.</td></tr>
+      <tr><td>metadata.name</td><td>the object's name: with kind and Namespace, its identity. Posting the same name again = an <b>update</b></td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>spec.replicas</td><td>the desired number of Pods: the number the loop holds</td><td>1</td><td>One Pod.</td></tr>
+      <tr><td>spec.selector.matchLabels</td><td>how the controller <b>recognizes its Pods</b> when it counts the observed state: by label</td><td>none</td><td>Rejected. Must match the template's labels (<a href="#break-it">break-it B</a>).</td></tr>
+      <tr><td>spec.template</td><td>the Pod to stamp out, <code>replicas</code> times</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>template.metadata.labels</td><td>the labels every Pod gets</td><td>none</td><td>The selector finds nothing: rejected.</td></tr>
+      <tr><td>containers[].name</td><td>the container's name inside the Pod (used by <code>kubectl logs -c</code>, <code>kubectl set image</code>)</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>containers[].image</td><td>which image the runtime pulls and starts</td><td>none</td><td>Rejected. Change this line and apply = a rolling update.</td></tr>
+      <tr><td>ports[].containerPort</td><td>documents the port the app listens on</td><td>none</td><td>Nothing: it is informational. A Service names the port that traffic really uses.</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><code>nginx:1.29</code> and <code>mongo:8</code> are example images that listen on those two ports. A real database wants a StatefulSet, not a Deployment (Module 04). The three things the book says desired state "usually includes"
+    are all here: <b>images</b>, <b>replicas</b>, <b>ports</b>.</p>
+
+  <h3>Post it, and read both states</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f app.yml
+<span class="out">deployment.apps/front-end created
+deployment.apps/back-end created</span>
+<span class="pr">$ </span>kubectl get deployments
+<span class="out">NAME        READY   UP-TO-DATE   AVAILABLE   AGE
+back-end    2/2     2            2           20s
+front-end   5/5     5            5           20s</span></pre>
+  <p class="muted small">Example output.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apply</td><td>"make the cluster's objects look like this file": creates what is missing, updates what differs, leaves the rest</td><td></td><td>Run it twice: the second time prints <code>unchanged</code>. Safe to repeat: that is what makes it declarative.</td></tr>
+      <tr><td>-f app.yml</td><td>the file (or folder, or URL) to read</td><td>none</td><td><code>-f .</code> applies every YAML file in the folder.</td></tr>
+      <tr><td>created</td><td>the object is stored: a record of intent</td><td></td><td>Not "running". Watch READY for that.</td></tr>
+      <tr><td>READY 5/5</td><td>observed ready / desired</td><td></td><td>The whole lesson in one column.</td></tr>
+      <tr><td>UP-TO-DATE</td><td>Pods made from the newest template</td><td></td><td>Lower than desired during a rolling update.</td></tr>
+      <tr><td>AVAILABLE</td><td>Pods that are Ready long enough to count</td><td></td><td></td></tr>
+    </table>
+  </div>
+
+  <h3>Watch the loop close a gap</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=front-end --watch      <span class="cm"># terminal 1: leave it running</span>
+<span class="pr">$ </span>kubectl delete pod &lt;one front-end Pod&gt;         <span class="cm"># terminal 2</span>
+<span class="out">front-end-6c9f7d5b8d-x2kqp   1/1   Terminating         0   3m
+front-end-6c9f7d5b8d-7hd4w   0/1   Pending             0   0s
+front-end-6c9f7d5b8d-7hd4w   0/1   ContainerCreating   0   0s
+front-end-6c9f7d5b8d-7hd4w   1/1   Running             0   2s</span></pre>
+  <p class="muted small">Example output of terminal 1, shortened. Observed dropped to 4; a new Pod with a <b>new name</b> appeared in the same second. You did not ask for it.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl label pod &lt;one front-end Pod&gt; app-       <span class="cm"># the minus removes the label "app"</span>
+<span class="pr">$ </span>kubectl get pods --show-labels                 <span class="cm"># 6 Pods now: 5 with app=front-end, 1 without</span></pre>
+  <p>The Pod still runs, but the controller no longer <b>recognizes</b> it: it counts by label. Observed 4, desired 5, so it makes one more. The orphan is yours now; nothing manages it.
+    Delete it: <code>kubectl delete pod &lt;name&gt;</code>. (This trick takes a misbehaving Pod out of service for debugging without killing it.)</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>-l app=front-end</td><td>only objects with this label (the same test the controller uses)</td><td>all Pods</td><td>You also see the back-end Pods.</td></tr>
+      <tr><td>--watch</td><td>keep the request open and print every change (the same mechanism controllers use)</td><td>print once</td><td>You see a snapshot, not the loop. Stop it with Ctrl+C.</td></tr>
+      <tr><td>label … app-</td><td><code>key-</code> removes a label; <code>key=value</code> sets one</td><td></td><td></td></tr>
+    </table>
+  </div>
+
+  <h3>Change the desired state: two ways</h3>
+  <div class="pair">
+    <div class="card comp c-spec">
+      <h4>Declarative</h4>
+      <pre class="code"><span class="cm"># edit app.yml: replicas: 5 → 8, save</span>
+<span class="pr">$ </span>kubectl diff -f app.yml
+<span class="out">-  replicas: 5
++  replicas: 8</span>
+<span class="pr">$ </span>kubectl apply -f app.yml
+<span class="out">deployment.apps/front-end configured
+deployment.apps/back-end unchanged</span></pre>
+      <p>The file and the cluster agree. <code>git commit</code> records who changed what, and why.</p>
+    </div>
+    <div class="card comp" style="--c: var(--text-dim)">
+      <h4>Imperative</h4>
+      <pre class="code"><span class="pr">$ </span>kubectl scale deployment front-end --replicas=8
+<span class="out">deployment.apps/front-end scaled</span>
+<span class="pr">$ </span>kubectl set image deployment/front-end web=nginx:1.30
+<span class="pr">$ </span>kubectl edit deployment front-end</pre>
+      <p>Quick, and the same controller does the work. But the file still says 5 and <code>nginx:1.29</code>. The next <code>apply</code> silently puts those back.</p>
+    </div>
+  </div>
+  <p class="muted small">Example output, shortened (<code>diff</code> prints more context lines).</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Command</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl diff -f FILE</td><td>asks the API server what <code>apply</code> <b>would</b> change, and prints it like <code>diff -u</code>. Changes nothing</td><td>Exit code 0 = no difference, 1 = differences. The honest way to ask "does the cluster still match my file?"</td></tr>
+      <tr><td>kubectl scale … --replicas=N</td><td>writes <code>spec.replicas</code></td><td>Works on Deployments, ReplicaSets, StatefulSets.</td></tr>
+      <tr><td>kubectl set image KIND/NAME CONTAINER=IMAGE</td><td>writes one container's <code>image</code> in the Pod template</td><td><code>web</code> is the container's <code>name</code> from the file.</td></tr>
+      <tr><td>kubectl edit KIND NAME</td><td>opens the live object in your editor; saving posts it</td><td>You edit the cluster's copy, not your file.</td></tr>
+      <tr><td>kubectl create -f FILE</td><td>creates; fails with <code>AlreadyExists</code> if the object is there</td><td>Imperative: "do this", not "make it so". Use <code>apply</code>.</td></tr>
+      <tr><td>kubectl delete -f FILE</td><td>deletes every object the file names</td><td>The controllers then delete the Pods: the desired state is now "nothing".</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Drift: the cluster and the file disagree (the scene's steps 10 and 11)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl scale deployment front-end --replicas=2      <span class="cm"># "just for a minute"</span>
+<span class="pr">$ </span>kubectl get deployment front-end                     <span class="cm"># READY 2/2: the controller obeyed</span>
+<span class="pr">$ </span>kubectl diff -f app.yml                              <span class="cm"># shows -replicas: 2  +replicas: 5</span></pre>
+    Nothing is red. The controller is happy: desired 2, observed 2. Only <b>you</b> know the file says 5. <b>Fix:</b> <code>kubectl apply -f app.yml</code> → <code>configured</code>, READY 5/5.
+    The lasting fix is a habit: change the file, then apply. Teams automate that habit with GitOps (Module 07).
+  </div>
+  <div class="tryit">
+    <strong>B. A desired state the API server refuses</strong>
+    <p>In a copy of the file, change the front-end template's label to <code>app: frontend</code> (no hyphen) and apply it.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f app-broken.yml
+<span class="out">The Deployment "front-end" is invalid: spec.template.metadata.labels: Invalid value:
+  map[string]string{"app":"frontend"}: `selector` does not match template `labels`</span></pre>
+    A Deployment whose selector cannot see its own Pods would create Pods forever (observed always 0). The API server blocks it at the door: nothing is stored, the running app is untouched.
+    <b>Fix:</b> make the two labels equal. <span class="muted small">Example output; the exact wording can differ between versions.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A node dies (the scene's steps 7 and 8), with the real timing</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get pods -o wide                 <span class="cm"># note which Pods are on k8s-lab-worker2</span>
+<span class="pr">$ </span>podman stop k8s-lab-worker2              <span class="cm"># docker stop … if kind uses Docker</span>
+<span class="pr">$ </span>kubectl get nodes,deployments --watch</pre>
+    <ol>
+      <li><b>0 s:</b> nothing. The control plane only notices missing heartbeats.</li>
+      <li><b>after about 50 s:</b> the node is <code>NotReady</code>. Its Pods are marked not Ready: <code>front-end 3/5</code>. Observed has dropped, but the Pods still <i>exist</i> as objects, so the ReplicaSet controller's count is still 5.</li>
+      <li><b>about 5 minutes later:</b> the Pods on the dead node are evicted (deleted). Now the count is 3, the difference is 2, and two new Pods start on the other worker: <code>5/5</code>.</li>
+    </ol>
+    <b>Fix:</b> none needed for the app: it healed itself. Bring the node back: <code>podman start k8s-lab-worker2</code>.
+    <p class="muted small"><b>The book; today.</b> The book says a controller "will see the difference and schedule 2 new replicas" and gives no timing. The wait is deliberate: a node that is only slow or cut off for a moment
+      should not cause a stampede of new Pods. 50 s is the controller manager's <code>--node-monitor-grace-period</code> (40 s up to Kubernetes 1.31). 5 minutes is the default toleration every Pod gets for a not-ready or unreachable node
+      (<code>tolerationSeconds: 300</code>). Both are explained in <a href="01-02-architecture.html#failures">the previous lesson</a>.</p>
+  </div>
+  <p><b>Clean up:</b> <code>kubectl delete -f app.yml</code>. You delete the desired state; the controllers remove the Pods.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page. Screenshot it or print it. Each number is a step of <a href="#loop">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Desired state</b> = what you want (YAML: images, replicas, ports; the object's <code>spec</code>). <b>Observed state</b> = what you have (= actual = current; the object's <code>status</code>). <b>Reconciliation</b> = keeping them equal.</li>
+      <li>The six steps: describe in YAML → post to the API server (<code>kubectl apply</code>) → stored in the cluster store as a <b>record of intent</b> → a controller notices the difference → it reconciles → it keeps watching.</li>
+      <li>A <b>controller</b> is a background watch loop: difference = desired − observed; create, delete or do nothing. The same loop gives self-healing, scaling, rollouts and rollbacks.</li>
+      <li><b>Declarative</b> = describe the end state (short, platform-agnostic, versionable). <b>Imperative</b> = list the commands (long, platform-specific, no self-healing). Kubernetes supports both and prefers declarative.</li>
+      <li>Packaging: app → container → <b>Pod</b> (required to run on Kubernetes) → <b>Deployment</b> (self-healing, scaling, updates). Containers, VMs and Wasm apps all need the Pod wrapper.</li>
+      <li>10 wanted, a node with 2 dies → observed 8 → 2 new Pods. Change the image line → old Pods are replaced by new ones. One line of YAML, no script.</li>
+      <li>The controller follows the cluster's copy of the desired state. Change it by hand and your file is stale: <code>kubectl diff -f</code>, then <code>kubectl apply -f</code>.</li>
+    </ul>
+    <p class="small muted" style="margin: 8px 0 0">This also closes the book's chapter 2. Its summary in one breath: control plane nodes run the API server, scheduler, cluster store and controllers; worker nodes run the kubelet, a runtime and kube-proxy
+      (<a href="01-02-architecture.html">lesson 01-02</a>); Kubernetes prefers the declarative model, and controllers reconcile observed with desired state (this lesson); Pods let workloads run,
+      Deployments add self-healing, scaling and rollouts, Services add stable networking (Modules 02 and 03).</p>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/01-03_declarative_model/</code></strong>
+    You fill the gaps in <code>app.yml</code> (five front-end Pods, two back-end Pods), apply it, and read desired and observed state from the live objects. Then you make the loop work: delete a Pod, un-label a Pod,
+    scale by hand and let <code>kubectl diff</code> catch the drift, post a spec the API server refuses, and stop a node. <code>check.py</code> compares the cluster with what the file should say.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 2 (pages 18–21, 26–27) and chapter 6 (pages 74–76)</strong>
+    This lesson covers: packaging apps for Kubernetes (the courier analogy, object nesting, the two rules), the declarative model and desired state (the three principles, the six steps, the two examples),
+    imperative vs declarative (the cake analogy, the five-plus-two example), controllers and reconciliation, and the chapter 2 summary. The glossary terms <i>controller</i>, <i>desired state</i>, <i>observed state</i> and <i>reconciliation loop</i> are defined here.
+    <b>Book slip:</b> the glossary's "Moist controllers" means "Most controllers".
+    Added here, beyond the book: the difference rule with its explainer, <code>spec</code> / <code>status</code> / <code>generation</code>, <code>kubectl diff</code>, the imperative commands table, drift (steps 10 and 11), the un-label trick, the real timing of a node failure, KubeVirt, and the YAML file itself.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 2 and ch 6 ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/controller/">kubernetes.io: Controllers</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/">kubernetes.io: Objects in Kubernetes</a> (spec and status) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/object-management/">kubernetes.io: Object management</a> (imperative commands, declarative configuration) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_diff/">kubernetes.io: kubectl diff</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/">kubernetes.io: Deployments</a> (status fields, selector rules) ·
+      <a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/">kubernetes.io: kube-controller-manager flags</a> (node-monitor-grace-period) ·
+      <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">kubernetes.io: Taints and Tolerations</a> (the 300 s toleration) ·
+      <a href="https://kubevirt.io/">kubevirt.io</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="01-02-architecture.html"><small>◀ Back</small>01-02 · Architecture</a>
+    <a class="next" href="01-04-cluster-kind.html"><small>Next ▶</small>01-04 · A cluster on your machine: kind</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="01-03-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 2. the reconcile loop: a stepped system scene (K8sLab.scene) ──
+     Numbers: the book's example. 10 replicas wanted; the node that runs 2 of them fails; observed 8; the controller adds 2.
+     Chosen here: 3 workers holding 4 + 4 + 2 Pods, so "a node running two of the replicas" is worker 3. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const pods = (n, text) => ({ queue: n, queueText: text || `${n} Pods` });
+    const numbers = (desired, observed, diff, image) => ({ desired, observed, diff, image });
+
+    const YAML = (replicas, image, mark) => `${S("sys", "# deploy.yml")}
+${S("spec", `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-deploy
+spec:
+  replicas: ${replicas}`)}${mark === "replicas" ? S("sys", "  # ← held by the loop") : ""}
+${S("spec", `  selector:
+    matchLabels: { app: hello-world }
+  template:
+    metadata:
+      labels: { app: hello-world }
+    spec:
+      containers:
+      - name: hello-pod
+        image: nigelpoulton/k8sbook:${image}`)}${mark === "image" ? S("sys", "   # ← was 1.0") : ""}`;
+
+    const DETAIL = [
+      YAML(10, "1.0", "replicas"),
+      `${S("sys", "$ kubectl apply -f deploy.yml")}
+
+${S("sys", "kubectl → API server (HTTPS)")}
+${S("spec", "POST /apis/apps/v1/namespaces/default/deployments")}
+
+${S("sys", "authentication")}   who are you?          ${S("ok", "✓")}
+${S("sys", "authorization")}    may you create this?  ${S("ok", "✓")}`,
+      `${S("sys", "etcd, the cluster store")}
+${S("spec", `spec:                       # desired
+  replicas: 10`)}
+${S("ok", `status: {}                  # observed: nothing yet`)}
+
+${S("sys", "API server → kubectl")}
+deployment.apps/hello-deploy created`,
+      `${S("ctl", "controller: compare")}
+  desired    ${S("spec", "10")}
+  observed   ${S("ok", " 0")}
+  ${S("ctl", "difference  +10")}   → create 10 Pods`,
+      `${S("ctl", "controller → API server")}
+${S("spec", "POST …/pods")}   × 10
+
+${S("sys", "then, for every Pod (lesson 01-02):")}
+  scheduler   picks a node
+  kubelet     sees its Pods
+  runtime     pulls the image, starts the container
+  network     the Pod gets an IP
+  app         the process starts`,
+      `${S("sys", "$ kubectl get deployment hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE
+hello-deploy   ${S("ok", "10")}/${S("spec", "10")}   10           10
+
+${S("ctl", "controller: compare")}
+  desired ${S("spec", "10")}   observed ${S("ok", "10")}   ${S("ctl", "difference 0")}
+  → nothing to do. Compare again. And again.`,
+      `${S("sys", "$ kubectl get nodes")}
+worker-1   Ready
+worker-2   Ready
+worker-3   ${S("bad", "NotReady")}
+
+${S("sys", "$ kubectl get deployment hello-deploy")}
+hello-deploy   ${S("bad", "8")}/${S("spec", "10")}
+
+${S("ctl", "controller: compare")}
+  desired ${S("spec", "10")}   observed ${S("bad", "8")}   ${S("ctl", "difference +2")}`,
+      `${S("ctl", "controller → API server")}
+${S("spec", "POST …/pods")}   × 2      ${S("sys", "# new names, new IPs")}
+
+${S("sys", "scheduler")}  worker-3 is out → worker-1, worker-2
+
+${S("sys", "$ kubectl get deployment hello-deploy")}
+hello-deploy   ${S("ok", "10")}/${S("spec", "10")}`,
+      `${YAML(10, "2.0", "image")}
+
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy configured`,
+      `${S("sys", "$ kubectl scale deployment hello-deploy --replicas=3")}
+deployment.apps/hello-deploy scaled
+
+${S("sys", "etcd")}      ${S("bad", "spec.replicas: 3")}
+${S("sys", "your file")} ${S("spec", "replicas: 10")}        ${S("bad", "← they disagree")}
+
+${S("ctl", "controller")}  desired 3, observed 10, difference −7
+            → deletes 7 Pods. Correctly.`,
+      `${S("sys", "$ kubectl diff -f deploy.yml")}
+${S("bad", "-  replicas: 3")}
+${S("ok", "+  replicas: 10")}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy configured
+
+${S("ctl", "controller")}  desired 10, observed 3, difference +7
+hello-deploy   ${S("ok", "10")}/${S("spec", "10")}`,
+    ];
+
+    const toApi = { path: ["y-k", "k-api"], packet: "spec", count: 2, period: 2.6 };
+    const report = [{ wire: "-api-w1", packet: "status", count: 1, period: 2.8 }, { wire: "-api-w2", packet: "status", count: 1, period: 2.8, phase: 0.5 }];
+    K8sLab.scene($("reconcile-scene"), {
+      id: "reconcile", label: "A YAML file goes through kubectl to the API server and etcd; a controller compares desired with observed state and creates or deletes Pods on three worker nodes",
+      size: { w: 624, h: 600 }, narrow: { layout: "column", gap: 90 },
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "worker1", "worker2", "worker3"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "etcd", "ctl"], narrow: { label: "Control plane" } },
+        { id: "worker1", label: "Worker 1", members: ["w1"] },
+        { id: "worker2", label: "Worker 2", members: ["w2"] },
+        { id: "worker3", label: "Worker 3", members: ["w3"] },
+      ],
+      nodes: [
+        { id: "yaml", x: 52, y: 170, kind: "spec", icon: "doc", label: "deploy.yml", sub: "your file", labelAt: "above" },
+        { id: "kubectl", x: 52, y: 320, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "api", x: 300, y: 320, kind: "plumbing", icon: "apiserver", label: "API server", sub: "the front door" },
+        { id: "etcd", x: 300, y: 170, kind: "plumbing", icon: "etcd", shape: "cylinder", label: "etcd", sub: "cluster store", labelAt: "above", badgeAt: [0, -80] },
+        { id: "ctl", x: 450, y: 170, kind: "controller", icon: "loop", label: "Controller", sub: "a watch loop", labelAt: "above", badgeAt: [0, 48] },
+        { id: "w1", x: 212, y: 500, kind: "workload", icon: "pod", label: "Pods", sub: "kubelet runs them", queue: { kind: "workload", cols: 5, rows: 1 } },
+        { id: "w2", x: 362, y: 500, kind: "workload", icon: "pod", label: "Pods", sub: "kubelet runs them", queue: { kind: "workload", cols: 5, rows: 1 } },
+        { id: "w3", x: 512, y: 500, kind: "workload", icon: "pod", label: "Pods", sub: "kubelet runs them", queue: { kind: "workload", cols: 5, rows: 1 } },
+      ],
+      wires: [
+        { id: "y-k", from: "yaml", to: "kubectl" },
+        { id: "k-api", from: "kubectl", to: "api", both: true, labelOffset: [0, -14] },
+        { id: "api-etcd", from: "api", to: "etcd", both: true, labelOffset: [34, 0] },
+        { id: "api-ctl", from: "api", to: "ctl", both: true },
+        { id: "loop", from: "ctl", to: "ctl", loop: "right" },
+        { id: "api-w1", from: "api", to: "w1", both: true },
+        { id: "api-w2", from: "api", to: "w2", both: true },
+        { id: "api-w3", from: "api", to: "w3", both: true },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "desired state: an object is written" },
+        watch: { kind: "controller", label: "the controller watches and compares" },
+        status: { kind: "actual", label: "observed state: status reports" },
+      },
+      legend: [{ kind: "workload", label: "a running Pod" }],
+      metrics: [
+        { id: "desired", label: "Desired", unit: "Pods", kind: "spec" },
+        { id: "observed", label: "Observed", unit: "Pods", kind: "actual" },
+        { id: "diff", label: "Difference", unit: "Pods", kind: "controller", format: (v) => (typeof v === "number" && v > 0 ? `+${v}` : String(v).replace("-", "−")) },
+        { id: "image", label: "Image tag" },
+      ],
+      detailTitle: "What is written and compared", detailClass: "wire",
+      state: { nodes: { w1: pods(0, "no Pods"), w2: pods(0, "no Pods"), w3: pods(0, "no Pods") } },
+      steps: [
+        { name: "Describe", title: "You describe the desired state",
+          body: ["You write a <b>manifest</b>: a YAML file that says what the app should look like. Usually: which <b>image</b>, how many <b>replicas</b>, which <b>ports</b>.", "Here: 10 replicas of one container. No word about which node, in what order, or how."],
+          tip: "Keep the file in Git. It is the only description of your app that a person can read, review and roll back.",
+          metrics: numbers("–", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["yaml", "kubectl"], flows: [{ wire: "y-k", packet: "spec", count: 1, period: 2.4 }] } },
+        { name: "Post", title: "You post it to the API server",
+          body: ["<code>kubectl apply -f deploy.yml</code> sends the file to the API server. kubectl is the most common way to post YAML to Kubernetes.", "The API server <b>authenticates</b> you (who is this?) and <b>authorizes</b> the request (may they?)."],
+          metrics: numbers("–", "–", "–", "–"), detail: DETAIL[1],
+          state: { focus: ["yaml", "kubectl", "api"], nodes: { api: { badge: "authn → authz", badgeTone: "actual" } }, wires: { "k-api": { label: "HTTPS" } }, flows: [toApi] } },
+        { name: "Record", title: "Stored as a record of intent",
+          body: ["The API server saves the object in the cluster store (etcd). The book calls it a <b>record of intent</b>.", "From this moment the cluster has a desired state: 10. The observed state is still 0. <b>They do not match.</b>"],
+          changes: [["+", "Deployment <code>hello-deploy</code> in etcd"], ["~", "Desired – → 10 Pods"]],
+          metrics: numbers(10, 0, 10, "1.0"), detail: DETAIL[2],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { etcd: { badge: "spec: 10 replicas", badgeTone: "spec" } }, wires: { "api-etcd": { label: "write" } },
+            cycle: 6, flows: [{ wire: "api-etcd", packet: "spec", once: true, period: 1.2 }, { wire: "-k-api", packet: "status", once: true, delay: 1.4, period: 1.4 }] } },
+        { name: "Notice", title: "A controller notices the difference",
+          body: ["A controller is a background loop that <b>watches</b> the API server. It is told about the new object at once.", "It compares: desired 10, observed 0. Difference: 10."],
+          metrics: numbers(10, 0, 10, "1.0"), detail: DETAIL[3],
+          state: { focus: ["api", "etcd", "ctl"], nodes: { ctl: { badge: "10 − 0 = +10", badgeTone: "controller" }, etcd: { badge: "spec: 10 replicas", badgeTone: "spec" } },
+            flows: [{ wire: "api-ctl", packet: "watch", count: 2, period: 2.2 }, { wire: "loop", packet: "watch", count: 1, period: 2 }] } },
+        { name: "Reconcile", title: "It reconciles: makes the changes",
+          body: ["The controller creates 10 Pod objects. Then the rest of the cluster does its part: <b>schedule</b> the Pods, <b>pull</b> the image, <b>start</b> the containers, <b>attach</b> them to the network, start the app's processes.", "Who does which of those jobs is <a href=\"01-02-architecture.html#apply-6\">lesson 01-02, steps 6 to 8</a>."],
+          changes: [["+", "10 Pods: 4 + 4 + 2 on three workers"]],
+          metrics: numbers(10, 0, 10, "1.0"), detail: DETAIL[4],
+          state: { nodes: { ctl: { badge: "create 10 Pods", badgeTone: "controller" }, w1: pods(4, "4 starting"), w2: pods(4, "4 starting"), w3: pods(2, "2 starting") },
+            flows: [{ wire: "-api-ctl", packet: "spec", count: 3, period: 2 }, { wire: "api-w1", packet: "spec", count: 2, period: 2.2 }, { wire: "api-w2", packet: "spec", count: 2, period: 2.2, phase: 0.3 }, { wire: "api-w3", packet: "spec", count: 1, period: 2.2, phase: 0.6 }] } },
+        { name: "Watch", tag: "idea", title: "Observed = desired. The loop keeps running",
+          body: ["The nodes report back: 10 Pods Running. The observed state is written into the object's <code>status</code>.", "Difference 0: the controller does nothing. But it <b>does not exit</b>. It keeps watching in the background, ready for the next difference."],
+          changes: [["~", "Observed 0 → 10 Pods"], ["~", "Difference +10 → 0"]],
+          metrics: numbers(10, 10, 0, "1.0"), detail: DETAIL[5],
+          state: { nodes: { ctl: { badge: "10 − 10 = 0 ✓", badgeTone: "actual" }, etcd: { badge: "status: 10 ready", badgeTone: "actual" }, w1: pods(4, "4 Running"), w2: pods(4, "4 Running"), w3: pods(2, "2 Running") },
+            flows: [...report, { wire: "-api-w3", packet: "status", count: 1, period: 2.8, phase: 0.25 }, { wire: "loop", packet: "watch", count: 1, period: 2.4 }] } },
+        { name: "Node dies", tag: "problem", title: "Break it: a node with 2 replicas fails",
+          body: ["Worker 3 loses power. Nobody runs a command.", "Its two Pods are gone, so the observed state drops to <b>8</b>. It no longer matches the desired 10."],
+          tip: { label: "Real timing", html: "The control plane waits before it gives up on a silent node: about 50 s to mark it NotReady, then 5 minutes before its Pods are removed and replaced (<a href=\"#break-it\">break-it C</a>)." },
+          changes: [["!", "Worker 3: NotReady"], ["~", "Observed 10 → 8 Pods"], ["~", "Difference 0 → +2"]],
+          metrics: numbers(10, { value: 8, tone: "fail" }, { value: 2, tone: "fail" }, "1.0"), detail: DETAIL[6],
+          state: { focus: ["api", "etcd", "ctl", "w3"], groups: { worker3: { tone: "fail", label: "Worker 3 · down" } },
+            nodes: { w3: { tone: "fail", badge: "NotReady", queue: 2, queueText: "2 lost", queueKind: "fail" }, ctl: { badge: "10 − 8 = +2", badgeTone: "controller" }, w1: pods(4, "4 Running"), w2: pods(4, "4 Running") },
+            wires: { "api-w3": { cut: true, tone: "fail" } },
+            flows: [...report, { wire: "api-ctl", packet: "watch", count: 2, period: 2.2 }] } },
+        { name: "Heal", tag: "fix", title: "Fix: the controller creates 2 replacements",
+          body: ["Same loop, same sum: 10 − 8 = 2. The controller creates two new Pods; the scheduler places them on the nodes that are left.", "They are <b>new</b> Pods: new names, new IP addresses. The app is back at 10 and you were never involved. This is <b>self-healing</b>."],
+          changes: [["+", "2 new Pods on workers 1 and 2"], ["~", "Observed 8 → 10 Pods"]],
+          metrics: numbers(10, 10, 0, "1.0"), detail: DETAIL[7],
+          state: { groups: { worker3: { tone: "fail", label: "Worker 3 · down" } },
+            nodes: { w3: { tone: "fail", badge: "NotReady", queue: 0, queueText: "no Pods" }, ctl: { badge: "create 2 Pods", badgeTone: "controller" }, w1: { ...pods(5, "5 Running"), badge: "+1", badgeTone: "actual" }, w2: { ...pods(5, "5 Running"), badge: "+1", badgeTone: "actual" } },
+            wires: { "api-w3": { cut: true, tone: "fail" } },
+            cycle: 6, flows: [{ wire: "-api-ctl", packet: "spec", once: true, count: 2, spread: 0.4, period: 1.3 }, { wire: "api-w1", packet: "spec", once: true, delay: 1.5, period: 1.2 }, { wire: "api-w2", packet: "spec", once: true, delay: 1.5, period: 1.2 }, { wire: "-api-w1", packet: "status", once: true, delay: 3, period: 1.2 }, { wire: "-api-w2", packet: "status", once: true, delay: 3, period: 1.2 }] } },
+        { name: "Update", title: "An update is the same loop",
+          body: ["You change <b>one line</b> of the YAML (the image tag, 1.0 → 2.0) and post the file again.", "A controller notices that the running Pods do not match the new desired state, and replaces Pods running the old version with Pods running the new one, a few at a time.", "Done imperatively, that is a long script to manage, monitor and health-check. Here it is one line. (Rolling updates: lesson <a href=\"../02-workloads/02-08-rolling-updates.html\">02-08</a>.)"],
+          changes: [["-", "Worker 3 stayed dead and was removed from the cluster"], ["~", "Image tag 1.0 → 2.0"], ["~", "10 old Pods replaced by 10 new ones"]],
+          metrics: numbers(10, 10, 0, "2.0"), detail: DETAIL[8],
+          state: { groups: { worker3: { hidden: true } },
+            nodes: { w3: { hidden: true }, etcd: { badge: "spec: image 2.0", badgeTone: "spec" }, ctl: { badge: "old → new", badgeTone: "controller" }, w1: pods(5, "5 on 2.0"), w2: pods(5, "5 on 2.0") },
+            flows: [toApi, { wire: "api-etcd", packet: "spec", count: 1, period: 2.6, phase: 0.5 }, { wire: "api-ctl", packet: "watch", count: 1, period: 2.6, phase: 0.7 }] } },
+        { name: "By hand", tag: "problem", title: "Break it: someone changes the cluster by hand",
+          body: ["A colleague runs <code>kubectl scale --replicas=3</code> to \"save resources for a minute\". That command rewrites the desired state <b>in the cluster</b>.", "The controller does its job perfectly: desired 3, observed 10, delete 7. Nothing is red in Kubernetes.", "What broke is the truth: <b>your file says 10, the cluster says 3.</b> This is called drift."],
+          changes: [["!", "Desired in the cluster 10 → 3 (the file still says 10)"], ["-", "7 Pods deleted"]],
+          metrics: numbers({ value: 3, tone: "fail" }, 3, 0, "2.0"), detail: DETAIL[9],
+          state: { focus: ["yaml", "kubectl", "api", "etcd", "ctl"], groups: { worker3: { hidden: true } },
+            nodes: { w3: { hidden: true }, yaml: { badge: "says 10", badgeTone: "spec" }, etcd: { badge: "spec: 3 replicas", badgeTone: "fail" }, ctl: { badge: "3 − 10 = −7", badgeTone: "controller" }, w1: pods(2, "2 Running"), w2: pods(1, "1 Running") },
+            wires: { "y-k": { cut: true, tone: "fail" }, "k-api": { label: "scale --replicas=3" } },
+            flows: [{ wire: "k-api", packet: "spec", count: 1, period: 2.4 }, { wire: "api-ctl", packet: "watch", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Re-apply", tag: "fix", title: "Fix: the file wins again",
+          body: ["<code>kubectl diff -f deploy.yml</code> shows the drift. <code>kubectl apply -f deploy.yml</code> posts the file again: desired is 10, and the loop creates 7 Pods.", "The lasting fix is a rule: <b>change the file, then apply it</b>. GitOps tools enforce the rule by applying the files from Git in a loop of their own."],
+          changes: [["~", "Desired 3 → 10 Pods"], ["~", "Observed 3 → 10 Pods"]],
+          metrics: numbers(10, 10, 0, "2.0"), detail: DETAIL[10],
+          state: { groups: { worker3: { hidden: true } },
+            nodes: { w3: { hidden: true }, yaml: { badge: "says 10", badgeTone: "spec" }, etcd: { badge: "spec: 10 replicas", badgeTone: "spec" }, ctl: { badge: "10 − 10 = 0 ✓", badgeTone: "actual" }, w1: pods(5, "5 Running"), w2: pods(5, "5 Running") },
+            flows: [toApi, ...report] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 01-03-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "01-03");
+
+  /* ── 3. the difference rule: a "👁 See it" explainer (figure kind "ladder") ──
+     Start = the book's example: 10 wanted, 8 running after a node with 2 replicas failed. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("diff-formula"), {
+      says: `A controller subtracts what <b>is there</b> from what <b>should be there</b>. The sign of the answer tells it what to do: create, delete, or nothing.`,
+      readAloud: [{ say: "the difference", key: "diff" }, "equals", { say: "the desired number of Pods", key: "desired" }, "minus", { say: "the observed number of Pods", key: "observed" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("spec", "desired"), name: "desired state", say: "desired", key: "desired", means: "The number you wrote: <code>spec.replicas</code>.", example: "10" },
+        { symbol: P("actual", "observed"), name: "observed state", say: "observed", key: "observed", means: "The Pods that exist right now and carry the controller's label. Also called actual or current state.", example: "8" },
+        { symbol: P("controller", "difference"), name: "the gap", say: "difference", key: "diff", means: "How far reality is from the wish. Positive: too few. Negative: too many.", example: "10 − 8 = +2" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the controller never asks <i>why</i> the numbers differ. A crash, a dead node, an autoscaler and your own edit all look the same to it: a gap.`,
+      parts: [
+        { key: "desired", fig: "desired", means: "The target.", depends: "you (the YAML), an autoscaler, or <code>kubectl scale</code>" },
+        { key: "observed", fig: "observed", means: "Reality.", depends: "crashes, node failures, deletes, what the nodes report" },
+        { key: "diff", fig: "diff create remove", means: "What the controller must do now.", depends: "both numbers above" },
+      ],
+      buildTitle: "How the loop is built",
+      buildSteps: [
+        { math: `${P("spec", "desired")} = 10`, caption: "Read the wish from the object's spec.", step: 0, key: "desired" },
+        { math: `${P("actual", "observed")} = 8`, caption: "Count the Pods that carry the label.", step: 1, key: "observed" },
+        { math: `${P("controller", "difference")} = 10 − 8 = +2`, caption: "Subtract.", step: 2, key: "diff" },
+        { math: `+2 → create 2 Pods`, caption: "Above zero: create. Below zero: delete. Zero: nothing.", step: 3 },
+        { math: `8 + 2 = 10 = ${P("spec", "desired")}`, caption: "After acting, the states match. Then start again from the top.", step: 5 },
+      ],
+      figure: { kind: "ladder", label: "From the desired and the observed number of Pods to the difference, the Pods to create or delete, and the number afterwards", digits: 0,
+        data: () => ({ desired: 10, observed: 8 }),
+        rows: [
+          { key: "desired", label: "desired", kind: "spec", unit: "p", calc: (d) => d.desired, full: (d) => Math.max(15, d.desired, d.observed) },
+          { key: "observed", label: "observed", kind: "actual", unit: "p", calc: (d) => d.observed },
+          { key: "diff", label: "difference", kind: "controller", unit: "p", calc: (d) => d.desired - d.observed, how: (d, v, t) => `${t(d.desired)} − ${t(d.observed)}` },
+          { key: "create", label: "create Pods", kind: "workload", unit: "p", total: true, calc: (d, v) => Math.max(0, v.diff), how: (d, v) => (v.diff > 0 ? "difference above 0" : "difference not above 0") },
+          { key: "remove", label: "delete Pods", kind: "workload", unit: "p", calc: (d, v) => Math.max(0, -v.diff), how: (d, v) => (v.diff < 0 ? "difference below 0" : "difference not below 0") },
+          { key: "after", label: "afterwards", kind: "actual", unit: "p", total: true, calc: (d, v) => d.observed + v.create - v.remove, how: (d, v, t) => `${t(d.observed)} + ${t(v.create)} − ${t(v.remove)}` },
+        ],
+        results: [{ token: "diff", label: "difference", kind: "controller" }, { token: "create", label: "create", kind: "workload" }, { token: "remove", label: "delete", kind: "workload" }] },
+      steps: [
+        { stage: "desired", title: "Desired", html: `The spec says <b class="s-spec">{desired}</b> Pods.` },
+        { stage: "observed", title: "Observed", html: `The controller counts <b class="s-actual">{observed}</b> Pods with its label.` },
+        { stage: "diff", title: "Difference", html: `{desired} − {observed} = <b class="s-controller">{diff}</b>.` },
+        { stage: "create", title: "Create?", html: `Above zero means too few: create <b>{create}</b>.` },
+        { stage: "remove", title: "Delete?", html: `Below zero means too many: delete <b>{remove}</b>.` },
+        { stage: "after", title: "Afterwards", html: `{observed} + {create} − {remove} = <b class="s-actual">{after}</b>: equal to the desired {desired}. The loop starts over.` },
+      ],
+      whatIf: [
+        { label: "Everything is fine (10 running)", set: { desired: 10, observed: 10 }, step: 5, html: `Difference <b>{diff}</b>: create {create}, delete {remove}. The controller does nothing, and compares again.` },
+        { label: "You change the YAML to 15 replicas", set: { desired: 15, observed: 10 }, step: 5, html: `Desired is now {desired} (before: {desired.before}). Difference <b>{diff}</b>: create <b>{create}</b>. Scaling up is the same loop as healing.` },
+        { label: "You change the YAML to 6 replicas", set: { desired: 6, observed: 10 }, step: 5, html: `Difference <b>{diff}</b>: below zero, so delete <b>{remove}</b> Pods. Afterwards: {after}.` },
+        { label: "Someone starts 2 extra Pods with the same label", set: { desired: 10, observed: 12 }, step: 5, html: `Observed {observed}, desired {desired}: difference <b>{diff}</b>. The controller deletes <b>{remove}</b>. It holds the number in both directions.` },
+        { label: "The very first apply (nothing runs)", set: { desired: 10, observed: 0 }, step: 5, html: `Difference <b>{diff}</b>: create <b>{create}</b>. A first deploy is just the biggest gap.` },
+      ],
+      whatIfReset: "Back to the book's example: 10 wanted, 8 running",
+      whatIfHint: "Pick one. The bars and the result change. The start is the book's example: a node with 2 of the 10 replicas failed.",
+      why: [
+        `<b>Why compare states instead of reacting to events?</b> An event can be missed (the controller was restarting when the Pod died). A comparison cannot: whenever the loop runs, it sees the gap. Kubernetes people call this "level-triggered".`,
+        `<b>Why one tiny rule?</b> Because the same rule then covers every case: first deploy, crash, node loss, scale up, scale down. No special script for each.`,
+      ],
+      again: [
+        { href: "#reconcile-7", label: "Scene, step 7", note: "the book's example: 10 wanted, 8 left." },
+        { href: "#break-it", label: "Break it", note: "make the gap yourself, three ways." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

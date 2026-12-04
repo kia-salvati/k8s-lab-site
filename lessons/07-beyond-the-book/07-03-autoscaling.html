@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-03 · Autoscaling: HPA, metrics-server, VPA, Cluster Autoscaler</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The autoscalers are controllers: purple. Targets and replicas you ask for: orange. Measured use and Ready Pods: green.
+       Pods: blue. metrics-server and kubelets: gray. Client load: pink. Red only where scaling fails. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 03 · ~60 min</span>
+  <h1>Autoscaling: HPA, metrics-server, VPA, Cluster Autoscaler</h1>
+  <p class="lede">You scaled a Deployment by hand in lesson <a href="../02-workloads/02-07-deployments-scale.html">02-07</a>. Autoscalers do it for you, from measurements. Three of them work on three different things:
+    the <b>Horizontal Pod Autoscaler</b> changes how many Pods run, the <b>Vertical Pod Autoscaler</b> changes how big each Pod is, and a <b>node autoscaler</b> changes how many nodes the cluster has.</p>
+
+  <div class="colorkey">
+    <span class="chip c-controller">controllers: HPA, VPA, Cluster Autoscaler, Karpenter</span>
+    <span class="chip c-spec">desired state: targets, replicas</span>
+    <span class="chip c-actual">actual state: measured use, Ready Pods</span>
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-plumbing">plumbing: metrics-server, kubelets</span>
+    <span class="chip c-extnet">load from clients</span>
+    <span class="chip c-fail">failure: no metrics, Pending</span>
+  </div>
+  <p class="muted small">Replaces the book's chapter 6 section "A quick word on scaling" (pages 73–74), which names the three autoscalers in one page. The book mentions them; here in full. Manual scaling was <a href="../02-workloads/02-07-deployments-scale.html">lesson 02-07</a>; requests, which every autoscaler builds on, were <a href="07-02-resources-qos.html">lesson 07-02</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="scale-flow">1. See it: load goes up, Pods follow, then nodes</h2>
+  <div class="card">
+    <div id="scale-scene"></div>
+    <p class="muted small">Steps 7 to 10 are the book's example (page 74): an HPA between two and ten Pods, two Pods left Pending, a new node. The CPU numbers and the two break-its are added here. Steps 9 and 10 need a cloud: a kind cluster cannot add nodes by itself. Step 8 imagines small nodes (400m of free CPU each); <a href="#kind-room">kind nodes report your whole machine</a>, so there the six Pods fit.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>HPA: more Pods</h4><p>The book: "The Horizontal Pod Autoscaler (HPA) adds and removes Pods to meet current demand." It edits <code>replicas</code> of a Deployment or StatefulSet.</p></div>
+    <div class="card"><h4>VPA: bigger Pods</h4><p>"The Vertical Pod Autoscaler (VPA) increases and decreases the CPU and memory allocated to running Pods." It edits requests and limits.</p></div>
+    <div class="card"><h4>CA: more nodes</h4><p>"The Cluster Autoscaler (CA) adds and removes cluster nodes so you always have enough to run all scheduled Pods." It edits the cluster itself, through a cloud's API.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Load is not flat. Size for the Monday peak and you pay for idle Pods and nodes all week. Size for the average and Monday is an outage. A person watching a dashboard and typing <code>kubectl scale</code> is slow, and asleep at 3 AM.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Scaling is one more reconcile loop (<a href="../01-big-picture/01-03-declarative-model.html">01-03</a>): observe a metric, compare with a target, change the desired state. The Deployment controller, the scheduler and the kubelets do the rest, exactly as when you scale by hand.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Web and API tiers behind an HPA. Queue workers scaled on queue length. Managed clusters with a node autoscaler switched on. A VPA in recommendation mode to find honest requests.</p></div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says of the HPA "Most clusters install it by default", and of the Cluster Autoscaler "This is also installed by default and widely used."
+    More exactly: the HPA <b>controller</b> is built into every cluster (it is part of <code>kube-controller-manager</code>), but it can only work on CPU and memory if the add-on <b>metrics-server</b> is installed, and kind, kubeadm and several other clusters come without it.
+    A node autoscaler exists only where a cloud can create machines: it is an option you switch on in GKE, EKS, AKS or LKE, not a default of Kubernetes. The VPA, as the book says, "isn't installed by default".</div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="metrics-server">3. metrics-server: where the numbers come from</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>metrics-server</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A small Deployment in <code>kube-system</code>. Every 15 seconds it asks each node's kubelet how much CPU and memory every Pod uses right now, and keeps only the latest answer, in memory.</dd>
+        <dt>Why built</dt><dd>The autoscalers and <code>kubectl top</code> need one place to ask. The kubelet has the numbers (from the container's cgroup, lesson <a href="../00-containers/00-03-namespaces-cgroups.html">00-03</a>), but there are many kubelets.</dd>
+        <dt>Where</dt><dd>It serves the API group <code>metrics.k8s.io</code> through the API server's aggregation layer (lesson <a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a>).</dd>
+        <dt>How</dt><dd>HTTPS to each kubelet on port 10250. About 1 millicore and 2 MB of its own per node.</dd>
+        <dt>Not for</dt><dd>Monitoring. No history, no graphs, no alerts: that is Prometheus (<a href="07-10-observability.html">07-10</a>). Its own README: "don't use it to forward metrics to monitoring solutions".</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Install it on kind</h4>
+      <pre class="code"><span class="pr">$ </span>kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+<span class="pr">$ </span>kubectl patch -n kube-system deployment metrics-server --type=json \
+    -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+<span class="pr">$ </span>kubectl -n kube-system rollout status deployment/metrics-server
+<span class="pr">$ </span>kubectl top nodes
+<span class="out">NAME                    CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)
+k8s-lab-control-plane   182m         1%       912Mi           5%
+k8s-lab-worker          41m          0%       310Mi           1%
+k8s-lab-worker2         38m          0%       295Mi           1%</span></pre>
+      <p class="muted small">Example output. The percentages are of each kind node's "capacity", which is the whole host.</p>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>components.yaml</td><td>ServiceAccount, RBAC, Deployment, Service and the <code>APIService</code> <code>v1beta1.metrics.k8s.io</code></td><td>Version 0.9.x supports Kubernetes 1.34 and newer. There is also a Helm chart (<a href="07-08-helm.html">07-08</a>).</td></tr>
+      <tr><td>--kubelet-insecure-tls</td><td>do not verify the kubelet's serving certificate</td><td><b>Needed on kind and plain kubeadm clusters:</b> their kubelets use self-signed serving certificates that the cluster CA never signed, so verification fails and the Pod never becomes Ready (<code>x509: cannot validate certificate</code> in its log). The README: "For testing purposes only." In production, give kubelets CA-signed serving certificates instead.</td></tr>
+      <tr><td>kubectl patch --type=json … "add" … "/args/-"</td><td>appends one argument to the container's <code>args</code> list</td><td><code>-</code> = the end of the list. The Deployment rolls out a new Pod.</td></tr>
+      <tr><td>kubectl top nodes · kubectl top pods [--containers]</td><td>current use, from <code>metrics.k8s.io</code></td><td>Without metrics-server: <code>error: Metrics API not available</code>. New Pods show up after about a minute.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="hpa">4. The Horizontal Pod Autoscaler</h2>
+  <p class="code-label">hpa.yml: keep the average CPU use of the Deployment web at 50 % of its request</p>
+  <pre class="code"><span class="k">apiVersion</span>: autoscaling/v2
+<span class="k">kind</span>: HorizontalPodAutoscaler
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web
+<span class="k">spec</span>:
+  <span class="k">scaleTargetRef</span>:
+    <span class="k">apiVersion</span>: apps/v1
+    <span class="k">kind</span>: Deployment
+    <span class="k">name</span>: web
+  <span class="k">minReplicas</span>: 2
+  <span class="k">maxReplicas</span>: 10
+  <span class="k">metrics</span>:
+  - <span class="k">type</span>: Resource
+    <span class="k">resource</span>:
+      <span class="k">name</span>: cpu
+      <span class="k">target</span>:
+        <span class="k">type</span>: Utilization
+        <span class="k">averageUtilization</span>: 50</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>apiVersion: autoscaling/v2</td><td>the stable HPA API</td><td>required</td><td><code>autoscaling/v1</code> still exists and knows only one CPU percentage.</td></tr>
+      <tr><td>scaleTargetRef</td><td>the object whose <code>scale</code> subresource the HPA writes: a Deployment, StatefulSet, ReplicaSet, or a custom resource that has one</td><td>required</td><td>Not a DaemonSet: it "can't be scaled". A wrong name: condition <code>AbleToScale: False</code>.</td></tr>
+      <tr><td>minReplicas</td><td>never fewer</td><td>1</td><td>2 or more keeps you alive through a node failure.</td></tr>
+      <tr><td>maxReplicas</td><td>never more</td><td>required</td><td>Your safety belt against a runaway metric and a runaway bill.</td></tr>
+      <tr><td>metrics[].type: Resource</td><td>CPU or memory of the Pods, from metrics-server</td><td></td><td>Other types below.</td></tr>
+      <tr><td>target.type: Utilization · averageUtilization</td><td>use as a <b>percentage of the containers' requests</b>, averaged over all Pods</td><td></td><td>No CPU request on a container = no percentage = the HPA does nothing for that metric. 50 % does not mean "half a CPU".</td></tr>
+      <tr><td>target.type: AverageValue · averageValue</td><td>an absolute amount per Pod, such as <code>200m</code></td><td></td><td>Works without requests.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The one-line form: <code>kubectl autoscale deployment web --cpu=50% --min=2 --max=10</code> (older kubectl: <code>--cpu-percent=50</code>). The book's example, "autoscale the number of application Pods between two and ten", is <code>--min=2 --max=10</code>.</p>
+
+  <h3 id="formula">The algorithm</h3>
+  <div class="formula wrap rule" id="hpa-rule">
+    <span class="eq"><span class="s-spec" data-sym="want">desired</span> = ceil( <span class="s-actual" data-sym="cur">current replicas</span> × <span class="s-actual" data-sym="use">current metric</span> ÷ <span class="s-spec" data-sym="target">target</span> ) &nbsp;·&nbsp; unless the ratio is within <span class="s-plumbing" data-sym="tol">±10 %</span> of 1 &nbsp;·&nbsp; kept between <span class="s-spec" data-sym="clamp">min and max</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Detail</th><th>What the controller does</th></tr>
+      <tr><td>How often</td><td>every 15 seconds (<code>--horizontal-pod-autoscaler-sync-period</code> of kube-controller-manager)</td></tr>
+      <tr><td>Tolerance</td><td>a ratio between 0.9 and 1.1 changes nothing: "0.1 by default". Newer clusters let you set <code>tolerance</code> per direction under <code>behavior</code>.</td></tr>
+      <tr><td>Pods without metrics</td><td>assumed to use 100 % of the target when scaling down, 0 % when scaling up: both dampen the change</td></tr>
+      <tr><td>Pods not Ready yet</td><td>set aside, and counted as 0 % for a scale-up. A just-started Pod's CPU is ignored for a while (startup spikes).</td></tr>
+      <tr><td>Several metrics</td><td>a desired count is computed for each; "the largest of the desired replica counts is chosen"</td></tr>
+      <tr><td>The result</td><td>written to the target's <code>scale</code> subresource. From there on it is an ordinary scale: lesson <a href="../02-workloads/02-07-deployments-scale.html">02-07</a>.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="behavior">Behavior: how fast, in each direction</h3>
+  <pre class="code"><span class="k">behavior</span>:                        <span class="cm"># these are the defaults, written out</span>
+  <span class="k">scaleUp</span>:
+    <span class="k">stabilizationWindowSeconds</span>: 0
+    <span class="k">selectPolicy</span>: Max
+    <span class="k">policies</span>:
+    - { type: Percent, value: 100, periodSeconds: 15 }   <span class="cm"># at most double…</span>
+    - { type: Pods,    value: 4,   periodSeconds: 15 }   <span class="cm"># …or add 4 Pods, per 15 s: the larger</span>
+  <span class="k">scaleDown</span>:
+    <span class="k">stabilizationWindowSeconds</span>: 300
+    <span class="k">policies</span>:
+    - { type: Percent, value: 100, periodSeconds: 15 }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>stabilizationWindowSeconds</td><td>look back this long and take the <b>most careful</b> recommendation of the window: for scale-down the highest count, for scale-up the lowest</td><td>down 300, up 0</td><td>Why your Pods stay for 5 minutes after the load is gone. It stops flapping: a metric that dips for 30 seconds does not cost you Pods you need again a minute later.</td></tr>
+      <tr><td>policies[]</td><td>the most change allowed per <code>periodSeconds</code>, as <code>Pods</code> or <code>Percent</code></td><td>see above</td><td><code>periodSeconds</code> at most 1800.</td></tr>
+      <tr><td>selectPolicy</td><td>with several policies: <code>Max</code> = the one allowing the most change, <code>Min</code> = the least, <code>Disabled</code> = never scale in this direction</td><td>Max</td><td><code>scaleDown: { selectPolicy: Disabled }</code> = grow only.</td></tr>
+    </table>
+  </div>
+  <h3 id="metric-types">More than CPU</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>metrics[].type</th><th>What it measures</th><th>Comes from</th></tr>
+      <tr><td>Resource</td><td>CPU or memory of the whole Pod</td><td>metrics-server (<code>metrics.k8s.io</code>)</td></tr>
+      <tr><td>ContainerResource</td><td>CPU or memory of one named container, so a sidecar does not blur the picture</td><td>metrics-server</td></tr>
+      <tr><td>Pods</td><td>a custom number per Pod, averaged: requests per second</td><td>a metrics adapter (<code>custom.metrics.k8s.io</code>), usually fed by Prometheus</td></tr>
+      <tr><td>Object</td><td>a number about one other object: requests per second on an Ingress</td><td>a metrics adapter</td></tr>
+      <tr><td>External</td><td>a number from outside the cluster: messages in a cloud queue</td><td><code>external.metrics.k8s.io</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small">CPU is a good signal for CPU-bound web tiers and a poor one for most other things. Memory is usually a bad signal: apps rarely give memory back, so the HPA never scales in. <b>KEDA</b>, a CNCF project, builds on the HPA: it feeds it from dozens of sources (queues, databases, cron) and can scale to zero.</p>
+  <div class="grid">
+    <div class="card"><h4>Leave <code>replicas</code> out of your YAML</h4><p>With an HPA, the HPA owns <code>spec.replicas</code>. If your manifest still says <code>replicas: 2</code>, every <code>kubectl apply</code> resets the count to 2 in the middle of a peak. The documentation: "it is recommended that the value of <code>spec.replicas</code>… be removed".</p></div>
+    <div class="card"><h4>It needs readiness</h4><p>New Pods only help once they are Ready (lesson <a href="07-01-probes-lifecycle.html">07-01</a>). A slow start means the HPA reacts to a peak that is already over. Size <code>minReplicas</code> for the load you cannot wait for.</p></div>
+    <div class="card"><h4>It needs honest requests</h4><p>"50 %" is 50 % of the request. A request ten times too large means the HPA never scales; one ten times too small means it always runs at max.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="vpa">5. The Vertical Pod Autoscaler</h2>
+  <div class="grid">
+    <div class="card comp c-controller">
+      <h4>VPA</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An add-on (a CRD, <code>autoscaling.k8s.io/v1</code>, plus three components) that watches real usage and recommends, or sets, CPU and memory <b>requests</b>.</dd>
+        <dt>Why built</dt><dd>Nobody guesses requests right, and the right value drifts as the app changes.</dd>
+        <dt>Where</dt><dd>Workloads you cannot scale out: a single database Pod, a singleton controller. And everywhere in <code>Off</code> mode, as an advisor.</dd>
+        <dt>How</dt><dd><b>Recommender</b> computes values from history. <b>Updater</b> evicts or resizes Pods that are far off. <b>Admission controller</b> (a webhook) rewrites the requests of new Pods.</dd>
+        <dt>Not for</dt><dd>The same metric an HPA already scales on. Fast reactions: it works on hours of history.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>A VPA that only advises</h4>
+      <pre class="code"><span class="k">apiVersion</span>: autoscaling.k8s.io/v1
+<span class="k">kind</span>: VerticalPodAutoscaler
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web
+<span class="k">spec</span>:
+  <span class="k">targetRef</span>: { apiVersion: apps/v1, kind: Deployment, name: web }
+  <span class="k">updatePolicy</span>:
+    <span class="k">updateMode</span>: "Off"
+  <span class="k">resourcePolicy</span>:
+    <span class="k">containerPolicies</span>:
+    - <span class="k">containerName</span>: "*"
+      <span class="k">minAllowed</span>: { cpu: 50m, memory: 64Mi }
+      <span class="k">maxAllowed</span>: { cpu: "2", memory: 2Gi }</pre>
+      <p class="muted small">Read the advice: <code>kubectl describe vpa web</code> → Recommendation: Lower Bound, <b>Target</b>, Upper Bound.</p>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th><code>updateMode</code></th><th>What the VPA does</th><th>Disruption</th></tr>
+      <tr><td><code>Off</code></td><td>writes recommendations into its status. Changes nothing</td><td>none</td></tr>
+      <tr><td><code>Initial</code></td><td>sets requests when a Pod is created; never touches a running Pod</td><td>none by itself</td></tr>
+      <tr><td><code>Recreate</code></td><td>evicts Pods whose requests are far from the recommendation; the new Pod gets the new values</td><td>a restart, possibly on another node: the book's "disruptive"</td></tr>
+      <tr><td><code>InPlaceOrRecreate</code></td><td>resizes the running Pod in place (lesson <a href="07-02-resources-qos.html">07-02</a>); evicts only if that is not possible</td><td>usually none</td></tr>
+      <tr><td><code>Auto</code></td><td>the old default name; today an alias of <code>Recreate</code></td><td>deprecated since VPA 1.4.0</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book: "Current implementations delete the existing Pod and replace it with a new one every time it scales the Pods resources… However, work is underway to enable in place updates to live Pods."
+    Today: in-place Pod resize is stable since Kubernetes 1.35 (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#resize">02-04</a>, <a href="07-02-resources-qos.html#resize">07-02</a>), and the VPA has the mode <code>InPlaceOrRecreate</code> that uses it. The VPA is still not installed by default.</div>
+  <p><b>HPA and VPA together.</b> Never on the same metric. An HPA on CPU percent and a VPA changing the CPU request would chase each other: the VPA raises the request, the percentage drops, the HPA removes Pods, use per Pod rises, and round again.
+    Safe combinations: HPA on a custom metric + VPA on CPU and memory; or HPA on CPU + VPA limited to memory with <code>controlledResources: ["memory"]</code>; or the VPA in <code>Off</code> mode.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="nodes">6. Node autoscaling: Cluster Autoscaler and Karpenter</h2>
+  <div class="grid">
+    <div class="card"><h4>The trigger is a Pending Pod</h4><p>A node autoscaler does not watch CPU graphs. It watches for Pods the scheduler could not place, and asks: would a new node help? It reasons from <b>requests</b>, like the scheduler, never from real usage.</p></div>
+    <div class="card"><h4>The way back</h4><p>A node whose Pods would all fit elsewhere is drained and deleted. The book: "Kubernetes has to evict all Pods on the node and replace them with new Pods on the surviving nodes." PodDisruptionBudgets (<a href="07-13-node-maintenance.html">07-13</a>) and graceful shutdown (<a href="07-01-probes-lifecycle.html">07-01</a>) decide how gentle that is.</p></div>
+    <div class="card" id="kind-room"><h4>Not on kind, and kind nodes are not small</h4><p>Adding a node means creating a machine, so it needs a cloud API. A kind cluster's nodes are fixed when it is created.
+      <b>Step 8 of the scene uses imagined numbers</b> (two small workers with 400m of free CPU each). Real kind nodes are containers that share your machine: each one reports the machine's <b>whole</b> CPU count as allocatable (<code>kubectl describe node</code>, the <code>Allocatable</code> block; lesson <a href="../01-big-picture/01-02-architecture.html#kind-cpu">01-02</a>). Six Pods of 200m fit easily, so on kind the scene ends at step 7 with 6 Running Pods.
+      To see <code>Pending</code> on kind, request more than a third of one node per Pod (2 fit on each worker, a 3rd does not) and scale to 6 by hand; the lab's break-it D does this. Then they stay Pending for good: nothing adds a node.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Cluster Autoscaler</th><th>Karpenter</th></tr>
+      <tr><td>Works with</td><td>node groups you defined beforehand (a cloud's VM group with one machine type); it changes each group's size</td><td>single machines: it picks type, size and zone for the Pods that are waiting, from the rules of a <code>NodePool</code></td></tr>
+      <tr><td>Clouds</td><td>many, including small ones; behind the "autoscaling" switch of GKE, AKS and LKE node pools</td><td>AWS and Azure; EKS Auto Mode is built on it</td></tr>
+      <tr><td>Also does</td><td>scale-down of underused nodes</td><td>consolidation onto cheaper nodes, node expiry and replacement</td></tr>
+    </table>
+  </div>
+  <h3 id="book-example">The book's example, and its vocabulary</h3>
+  <div class="grid">
+    <div class="card"><h4>HPA + CA</h4><p>"Demand increases, and the HPA asks… to increase the number of Pods from two to four. This works, but demand continues rising, and the HPA asks… for another two Pods. However, the scheduler can't find a node with sufficient resources this time and marks the two new Pods as pending. The CA notices the pending Pods and dynamically adds a new cluster node." That is the scene's steps 7 to 9. <span class="muted small">(The book says the HPA "asks the scheduler"; precisely, it changes the Deployment's replica count, and the scheduler then meets the new Pods.)</span></p></div>
+    <div class="card"><h4>Multi-dimensional autoscaling</h4><p>The book: "jargon for combining multiple scaling methods: scaling Pods and nodes, or scaling apps horizontally (adding more Pods) and vertically (adding more resources to existing Pods)."</p></div>
+    <div class="card"><h4>Across clusters</h4><p>"Community projects like karmada take things further by allowing you to scale apps across multiple clusters." Karmada is a CNCF project: one control plane that spreads workloads over many clusters.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How fast does an HPA react?</h4><p>Count the chain: metrics-server's 15 s, the HPA's 15 s, image pull, startup, the readiness probe. One to two minutes is normal. A new node adds minutes more. Autoscaling follows trends; it does not catch spikes.</p></div>
+    <div class="card"><h4>Why did it not scale down?</h4><p>The 300-second stabilization window; or the ratio is inside the 10 % tolerance; or <code>minReplicas</code>; or some Pods have no metrics and are counted at 100 %.</p></div>
+    <div class="card"><h4>Where do I see what it thinks?</h4><p><code>kubectl get hpa</code> (TARGETS, REPLICAS) and <code>kubectl describe hpa web</code>: the conditions <code>AbleToScale</code>, <code>ScalingActive</code>, <code>ScalingLimited</code>, and events like <code>SuccessfulRescale</code>.</p></div>
+    <div class="card"><h4>Can an HPA scale to zero?</h4><p>Not on CPU: with no Pods there is nothing to measure. Only for object and external metrics, behind a feature gate. KEDA is the usual answer.</p></div>
+    <div class="card"><h4>Does it work for StatefulSets?</h4><p>Yes, mechanically. Whether your database copes with members coming and going is another question (<a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>).</p></div>
+    <div class="card"><h4>What does it not fix?</h4><p>A slow database behind the Pods. More Pods then mean more connections to the thing that is already struggling.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What autoscaling is NOT</strong>
+    Not instant. Not capacity planning: <code>maxReplicas</code>, quotas and the node autoscaler's limits are still your decisions. Not a cure for missing requests: all three autoscalers reason from them. And the HPA is not load balancing: it changes how many Pods exist; the Service spreads the traffic.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: an HPA under load</h2>
+  <p>The app is the documentation's own walkthrough: a tiny web server that burns CPU on every request. metrics-server must be installed first (section 3).</p>
+  <pre class="code"><span class="pr">$ </span>kubectl create deployment web --image=registry.k8s.io/hpa-example --port=80
+<span class="pr">$ </span>kubectl set resources deployment web --requests=cpu=200m --limits=cpu=500m
+<span class="pr">$ </span>kubectl expose deployment web --port=80
+<span class="pr">$ </span>kubectl apply -f hpa.yml
+<span class="pr">$ </span>kubectl get hpa web
+<span class="out">NAME   REFERENCE        TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+web    Deployment/web   cpu: 1%/50%   2         10        2          70s</span>
+<span class="pr">$ </span>kubectl run load --image=busybox --restart=Never -- sh -c 'while sleep 0.01; do wget -q -O- http://web; done'
+<span class="pr">$ </span>kubectl get hpa web -w
+<span class="out">NAME   REFERENCE        TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+web    Deployment/web   cpu: 1%/50%     2         10        2          2m
+web    Deployment/web   cpu: 126%/50%   2         10        2          3m
+web    Deployment/web   cpu: 126%/50%   2         10        6          3m15s
+web    Deployment/web   cpu: 42%/50%    2         10        6          4m30s</span>
+<span class="pr">$ </span>kubectl describe hpa web | sed -n '/Conditions/,$p'
+<span class="out">Conditions:
+  Type            Status  Reason              Message
+  ----            ------  ------              -------
+  AbleToScale     True    ReadyForNewScale    recommended size matches current size
+  ScalingActive   True    ValidMetricFound    the HPA was able to successfully calculate a replica count from cpu resource utilization (percentage of request)
+  ScalingLimited  False   DesiredWithinRange  the desired count is within the acceptable range
+Events:
+  Normal  SuccessfulRescale  2m   horizontal-pod-autoscaler  New size: 6; reason: cpu resource utilization (percentage of request) above target</span>
+<span class="pr">$ </span>kubectl delete pod load        <span class="cm"># and watch: about 5 minutes later REPLICAS goes back to 2</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>create deployment … --port=80</td><td>one Pod of the demo image</td><td>No <code>--replicas</code>: the HPA will own that number.</td></tr>
+      <tr><td>set resources … --requests=cpu=200m</td><td>adds the CPU request the HPA needs for its percentage</td><td>Changes the Pod template, so it triggers a rollout.</td></tr>
+      <tr><td>TARGETS <code>cpu: 126%/50%</code></td><td>current average use / target</td><td>Older kubectl prints <code>126%/50%</code> without the name.</td></tr>
+      <tr><td>2 → 6</td><td>ceil(2 × 126 ÷ 50) = ceil(5.04) = 6. One step may double (4) or add 4 Pods (6), whichever is more: 6 is allowed at once</td><td>The scale-up policy of section 4. Then the same load on 6 Pods: 42 %. The ratio 0.84 is outside the tolerance, so the HPA does compute: ceil(6 × 0.84) = ceil(5.04) = 6, which is what already runs. Nothing changes.</td></tr>
+      <tr><td>describe hpa … Conditions</td><td>the three conditions and the reasons</td><td><code>ScalingLimited: True</code> = it wanted more than max or less than min.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output; your percentages depend on your machine. The image <code>registry.k8s.io/hpa-example</code> is the one from kubernetes.io's "HorizontalPodAutoscaler Walkthrough" (there the Deployment is called <code>php-apache</code>).</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. No metrics-server</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get hpa web
+<span class="out">NAME   REFERENCE        TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+web    Deployment/web   cpu: &lt;unknown&gt;/50%   2         10        2          5m</span>
+<span class="pr">$ </span>kubectl describe hpa web | grep -E 'ScalingActive|FailedGet'
+<span class="out">  ScalingActive  False   FailedGetResourceMetric  the HPA was unable to compute the replica count: failed to get cpu utilization: unable to get metrics for resource cpu: unable to fetch metrics from resource metrics API: the server could not find the requested resource (get pods.metrics.k8s.io)</span>
+<span class="pr">$ </span>kubectl get apiservice v1beta1.metrics.k8s.io
+<span class="out">Error from server (NotFound): apiservices.apiregistration.k8s.io "v1beta1.metrics.k8s.io" not found</span></pre>
+    The HPA is accepted and does nothing. This is a fresh kind cluster. <b>Fix:</b> install metrics-server with <code>--kubelet-insecure-tls</code> (section 3). If the APIService exists but says <code>False (MissingEndpoints)</code>, the metrics-server Pod is not Ready: read its log.
+  </div>
+  <div class="tryit">
+    <strong>B. No CPU request</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl describe hpa web | grep ScalingActive
+<span class="out">  ScalingActive  False   FailedGetResourceMetric  the HPA was unable to compute the replica count: failed to get cpu utilization: missing request for cpu in container web of Pod web-7d9f8c6b5-abcde</span></pre>
+    A percentage needs something to be a percentage of. <b>Fix:</b> <code>kubectl set resources deployment web --requests=cpu=200m</code>, or a LimitRange with a default request (<a href="07-02-resources-qos.html">07-02</a>).
+  </div>
+  <div class="tryit">
+    <strong>C. <code>replicas</code> in the manifest fights the HPA</strong>
+    Under load, with 6 Pods running, apply a Deployment file that says <code>replicas: 2</code>: four Pods are deleted at once, and the HPA needs a minute to bring them back. <b>Fix:</b> delete the <code>replicas</code> line from the file.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete hpa web; kubectl delete deployment web; kubectl delete service web; kubectl delete pod load --ignore-not-found</pre>
+    metrics-server may stay: lessons <a href="07-10-observability.html">07-10</a> and <a href="../08-capstone/08-03-capstone-ingress-tls-scale.html">08-03</a> use it. Remove it with <code>kubectl delete -f</code> and the same URL.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the measurement, the formula, and the three things that can grow. Each number is a step of <a href="#scale-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>HPA</b> changes the number of Pods, <b>VPA</b> the size of Pods, a <b>node autoscaler</b> (Cluster Autoscaler, Karpenter) the number of nodes. Combining them is "multi-dimensional autoscaling".</li>
+      <li>The HPA controller is built in; its CPU and memory numbers come from the add-on <b>metrics-server</b>. kind has none: install it with <code>--kubelet-insecure-tls</code>.</li>
+      <li><code>desired = ceil(current × metric ÷ target)</code>, every 15 s, ignored within ±10 %, kept between <code>minReplicas</code> and <code>maxReplicas</code>.</li>
+      <li>Utilization is a percentage of the <b>request</b>. No request = <code>&lt;unknown&gt;</code>.</li>
+      <li>Scale-up is immediate (at most double or +4 per 15 s); scale-down waits a 300 s stabilization window. <code>behavior</code> changes both.</li>
+      <li>VPA modes: <code>Off</code>, <code>Initial</code>, <code>Recreate</code>, <code>InPlaceOrRecreate</code>. Never on the same metric as an HPA.</li>
+      <li>Node autoscalers react to <b>Pending</b> Pods and reason from requests. Cloud only.</li>
+      <li>Remove <code>replicas</code> from manifests that an HPA manages.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-03_autoscaling/</code></strong>
+    metrics-server must be installed first: the lab's first step installs it on kind with the <code>--kubelet-insecure-tls</code> patch. You then fill in <code>hpa.yml</code>, put load on the documentation's demo app, watch the replicas climb, and wait out the scale-down window.
+    Break-its: an HPA without metrics (<code>&lt;unknown&gt;</code>), a container without a CPU request, <code>replicas</code> in the manifest. <code>check.py</code> reads the metrics APIService, the Deployment and the HPA's status and conditions.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 6: "A quick word on scaling" (pages 73–74)</strong>
+    From the book: the three autoscalers and what each adds and removes, the VPA's limitations, karmada, the HPA + CA example from two to ten Pods, scale-down with evictions, and "multi-dimensional autoscaling".
+    The book mentions all of this in one page; here in full: metrics-server and its install on kind, the HPA manifest and algorithm, tolerance, behavior and stabilization, metric types, VPA components and modes, Cluster Autoscaler against Karpenter, KEDA.
+    Changed since the book and labeled in place: "installed by default" (the HPA needs metrics-server; node autoscalers are a cloud option), and in-place resize for the VPA.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 73–74 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/">kubernetes.io: Horizontal Pod Autoscaling</a> ("the default interval is 15 seconds"; the formula; "0.1 by default"; missing metrics "100% of the desired value in case of a scale down, and 0% in case of a scale up"; "the largest of the desired replica counts is chosen"; the default <code>behavior</code>; stabilization 300 / 0; "recommended that the value of <code>spec.replicas</code>… be removed"; "does not apply to objects that can't be scaled") ·
+      <a href="https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale-walkthrough/">kubernetes.io: HorizontalPodAutoscaler Walkthrough</a> (<code>registry.k8s.io/hpa-example</code>, the load loop) ·
+      <a href="https://github.com/kubernetes-sigs/metrics-server">metrics-server README</a> ("collecting metrics every 15 seconds"; "1 mili core of CPU and 2 MB of memory for each node"; "don't use it to forward metrics to monitoring solutions"; "Kubelet certificate needs to be signed by cluster Certificate Authority (or disable certificate validation by passing <code>--kubelet-insecure-tls</code>)"; "For testing purposes only"; 0.9.x for Kubernetes 1.34+) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/autoscaling/vertical-pod-autoscale/">kubernetes.io: Vertical Pod Autoscaling</a> ("must be installed separately"; recommender, updater, admission controller; the update modes; <code>Auto</code> "deprecated since VPA version 1.4.0") ·
+      <a href="https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler">VPA README</a> (not together with an HPA on CPU or memory) ·
+      <a href="https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/">kubernetes.io: Node Autoscaling</a> (provisioning from unschedulable Pods and requests; consolidation; Cluster Autoscaler's node groups; Karpenter's NodePools, AWS and Azure) ·
+      <a href="https://keda.sh/">KEDA</a> · <a href="https://karmada.io/">Karmada</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-02-resources-qos.html"><small>◀ Back</small>07-02 · Requests, limits and QoS classes</a>
+    <a class="next" href="07-04-jobs-cronjobs.html"><small>Next ▶</small>07-04 · Jobs and CronJobs</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-03-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: load → Pods → metrics-server → HPA → Deployment, then Pending Pods and a new node (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (cpu, want, have, pend) => ({ cpu, want, have, pend });
+    const bad = (value) => ({ value, tone: "fail" });
+    const run = (n) => [{ n, kind: "actual" }];
+    const DETAIL = [
+      `${S("sys", "$ kubectl get hpa web")}
+NAME   REFERENCE        TARGETS        MINPODS   MAXPODS   REPLICAS
+web    Deployment/web   cpu: ${S("ok", "40%")}/${S("spec", "50%")}   2         10        2
+${S("sys", "each Pod: request 200m, uses 80m → 40 %")}
+${S("sys", "ratio 40 ÷ 50 = 0.8 → ceil(2 × 0.8) = 2: nothing to do")}`,
+      `${S("sys", "$ kubectl top pods -l app=web")}
+NAME                   CPU(cores)   MEMORY(bytes)
+web-7d9f8c6b5-4tq2m    ${S("ok", "182m")}         21Mi
+web-7d9f8c6b5-x8f9z    ${S("ok", "178m")}         20Mi
+${S("sys", "average 180m of a 200m request = 90 %")}`,
+      `${S("sys", "HPA controller, every 15 s:")}
+ratio    = ${S("ok", "90")} ÷ ${S("spec", "50")} = 1.8        ${S("sys", "# outside the 0.9 … 1.1 tolerance: act")}
+desired  = ceil(${S("ok", "2")} × 1.8) = ceil(3.6) = ${S("spec", "4")}
+           2 ≤ 4 ≤ 10                 ${S("sys", "# inside min … max")}
+           4 ≤ 2 × 2 or 2 + 4         ${S("sys", "# inside the scale-up policy")}`,
+      `Normal  SuccessfulRescale  horizontal-pod-autoscaler  New size: 4; reason: cpu resource utilization (percentage of request) above target
+web    Deployment/web   cpu: ${S("ok", "45%")}/${S("spec", "50%")}   2   10   ${S("ok", "4")}
+${S("sys", "the same load on 4 Pods: 360m ÷ 4 = 90m = 45 % each. ratio 0.90: on the edge of the tolerance, stop")}`,
+      `web    Deployment/web   cpu: ${S("bad", "&lt;unknown&gt;")}/50%   2   10   2
+ScalingActive  ${S("bad", "False")}  FailedGetResourceMetric
+  unable to fetch metrics from resource metrics API:
+  ${S("bad", "the server could not find the requested resource (get pods.metrics.k8s.io)")}
+${S("sys", "$ kubectl top pods")}
+${S("bad", "error: Metrics API not available")}`,
+      `${S("sys", "$ kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml")}
+${S("sys", "$ kubectl patch -n kube-system deployment metrics-server --type=json -p \\")}
+${S("sys", `  '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"`)}${S("spec", "--kubelet-insecure-tls")}${S("sys", `"}]'`)}
+${S("sys", "$ kubectl get apiservice v1beta1.metrics.k8s.io")}
+v1beta1.metrics.k8s.io   kube-system/metrics-server   ${S("ok", "True")}`,
+      `web    Deployment/web   cpu: ${S("ok", "75%")}/${S("spec", "50%")}   2   10   4
+desired = ceil(4 × 75 ÷ 50) = ceil(6.0) = ${S("spec", "6")}
+Normal  SuccessfulRescale  New size: 6
+${S("sys", "the Deployment creates 2 more Pods")}`,
+      `web-7d9f8c6b5-k2m7c   0/1   ${S("bad", "Pending")}   0   40s
+web-7d9f8c6b5-p9v4d   0/1   ${S("bad", "Pending")}   0   40s
+Warning  FailedScheduling  default-scheduler  0/3 nodes are available:
+  1 node(s) had untolerated taint(s), ${S("bad", "2 Insufficient cpu")}.
+${S("sys", "the 4 running Pods stay above target; the HPA can do no more")}`,
+      `Normal  TriggeredScaleUp  cluster-autoscaler  pod triggered scale-up: [{pool-1 2->3 (max: 5)}]
+${S("sys", "… the cloud creates a VM, it boots, its kubelet joins …")}
+new-node   ${S("ok", "Ready")}   &lt;none&gt;   45s
+web-7d9f8c6b5-k2m7c   1/1   ${S("ok", "Running")}   new-node
+web-7d9f8c6b5-p9v4d   1/1   ${S("ok", "Running")}   new-node`,
+      `web    Deployment/web   cpu: ${S("ok", "15%")}/${S("spec", "50%")}   2   10   6
+desired = ceil(6 × 15 ÷ 50) = ceil(1.8) = 2
+${S("sys", "scale-down stabilization: the highest wish of the last 300 s still says 6 … wait")}
+Normal  SuccessfulRescale  New size: 2; reason: All metrics below target
+${S("sys", "later: the node autoscaler finds a node it can empty, drains it, deletes it")}`,
+    ];
+    K8sLab.scene($("scale-scene"), {
+      id: "scale", label: "Load from outside reaches the Pods of the Deployment web on the worker nodes; metrics-server reads their CPU use; the HPA controller on the control plane changes the Deployment's replicas; a node autoscaler adds a new node for Pods that do not fit",
+      size: { w: 630, h: 540 }, narrow: { layout: "column", gap: 100, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "ms", "deploy", "w1", "ca", "w3"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["hpa"] },
+        { id: "w1", label: "Worker nodes", members: ["pods"] },
+        { id: "w3", label: "New node", members: ["pods2"] },
+      ],
+      nodes: [
+        { id: "load", x: 70, y: 44, kind: "extnet", icon: "client", label: "Load", sub: "client requests", labelAt: "right" },
+        { id: "hpa", x: 70, y: 250, kind: "controller", icon: "loop", label: "HPA controller", sub: "every 15 s", labelAt: "above" },
+        { id: "ms", x: 215, y: 250, kind: "plumbing", icon: "search", label: "metrics-server", sub: "add-on" },
+        { id: "deploy", x: 215, y: 450, kind: "spec", icon: "deployment", label: "Deployment web", sub: "replicas" },
+        { id: "pods", x: 365, y: 250, kind: "workload", icon: "pod", label: "Pods web", sub: "request 200m each", queue: { kind: "actual", cols: 4, rows: 2 } },
+        { id: "ca", x: 455, y: 450, kind: "controller", icon: "cloud", label: "Node autoscaler", sub: "cloud only" },
+        { id: "pods2", x: 550, y: 250, kind: "workload", icon: "pod", label: "Pods web", sub: "the 2 that waited", labelAt: "above", queue: { kind: "actual", cols: 2, rows: 1 } },
+      ],
+      wires: [
+        { id: "l-p", from: "load", to: "pods", labelAt: 0.4, labelOffset: [30, -8] },
+        { id: "p-ms", from: "pods", to: "ms", labelOffset: [0, -12] },
+        { id: "ms-hpa", from: "ms", to: "hpa", labelOffset: [0, -12] },
+        { id: "hpa-d", from: "hpa", to: "deploy", labelAt: 0.5, labelOffset: [-34, 6] },
+        { id: "d-p", from: "deploy", to: "pods", labelAt: 0.5, labelOffset: [38, 6] },
+        { id: "ca-p2", from: "ca", to: "pods2", labelAt: 0.35, labelOffset: [-40, 0] },
+      ],
+      packets: {
+        req: { kind: "extnet", label: "client load" },
+        m: { kind: "actual", label: "measured CPU use" },
+        want: { kind: "spec", label: "new desired replicas" },
+        act: { kind: "controller", label: "a controller acting" },
+        no: { kind: "fail", label: "no metrics, no room" },
+      },
+      legend: [{ kind: "actual", label: "Ready Pod" }, { kind: "fail", label: "Pending Pod", shape: "hollow" }],
+      metrics: [
+        { id: "cpu", label: "CPU / target" },
+        { id: "want", label: "Desired", kind: "spec" },
+        { id: "have", label: "Ready Pods", kind: "actual" },
+        { id: "pend", label: "Pending" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { pods2: { hidden: true }, ca: { hidden: true } } },
+      steps: [
+        { name: "Steady", title: "Quiet: the loop measures and does nothing",
+          body: ["The Deployment <code>web</code> runs 2 Pods. Each requests 200m of CPU and uses 80m: 40 % of its request.", "<b>metrics-server</b> asks every kubelet every 15 seconds. The <b>HPA controller</b> reads the average every 15 seconds.", "The target is 50 %. 40 % is below it, but with 2 Pods (the minimum) there is nothing to remove."],
+          changes: [["+", "HPA <code>web</code>: target 50 % CPU, min 2, max 10"]],
+          metrics: nums("40% / 50%", 2, 2, 0), detail: DETAIL[0],
+          state: { nodes: { pods: { queue: run(2), queueText: "2 Ready" } }, wires: { "p-ms": { label: "CPU use", narrow: { label: "" } }, "ms-hpa": { label: "average", narrow: { label: "" } } },
+            flows: [{ wire: "l-p", packet: "req", count: 1, period: 3 }, { path: ["p-ms", "ms-hpa"], packet: "m", count: 1, period: 3 }] } },
+        { name: "Load", title: "Demand rises",
+          body: ["More clients. Each Pod now burns 180m: 90 % of its request.", "Nothing is broken yet, but there is little headroom left before the CPU limit throttles (lesson 07-02).", "The number reaches the HPA within about 30 seconds: one metrics-server scrape plus one HPA loop."],
+          changes: [["~", "average CPU 40 % → 90 % of the request"]],
+          metrics: nums("90% / 50%", 2, 2, 0), detail: DETAIL[1],
+          state: { focus: ["load", "pods", "ms", "hpa"], nodes: { pods: { queue: run(2), queueText: "2 Ready", badge: "90 % of request" } },
+            flows: [{ wire: "l-p", packet: "req", count: 4, period: 2 }, { path: ["p-ms", "ms-hpa"], packet: "m", count: 2, period: 2.4 }] } },
+        { name: "Compute", title: "The HPA does one multiplication",
+          body: ["<code>desired = ceil(current × metric ÷ target)</code> = ceil(2 × 90 ÷ 50) = ceil(3.6) = <b>4</b>.", "The ratio 1.8 is far outside the ±10 % tolerance, 4 is between min and max, and doubling is allowed in one step.", "The explainer in section 4 lets you change every number."],
+          changes: [["~", "desired replicas 2 → 4"]],
+          metrics: nums("90% / 50%", 4, 2, 0), detail: DETAIL[2],
+          state: { focus: ["ms", "hpa", "deploy"], nodes: { pods: { queue: run(2), queueText: "2 Ready" }, hpa: { badge: "ceil(3.6) = 4", badgeTone: "spec" } },
+            wires: { "hpa-d": { label: "replicas: 4", narrow: { label: "" } } },
+            flows: [{ wire: "ms-hpa", packet: "m", count: 1, period: 2.4 }, { wire: "hpa-d", packet: "want", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Scale out", title: "Four Pods share the load",
+          body: ["The HPA writes <code>replicas: 4</code> into the Deployment's <code>scale</code> subresource. Everything after that is lesson 02-07: ReplicaSet, scheduler, kubelet.", "Once the new Pods are Ready the same load (2 × 180m = 360m) is spread over 4: 90m = 45 % each.", "The ratio 0.90 is on the edge of the tolerance (0.9 to 1.1 counts as on target), and ceil(4 × 0.90) = 4 anyway. The loop rests."],
+          changes: [["~", "Ready Pods 2 → 4"], ["~", "average CPU 90 % → 45 %"]],
+          metrics: nums("45% / 50%", 4, 4, 0), detail: DETAIL[3],
+          state: { nodes: { pods: { queue: run(4), queueText: "4 Ready", badge: "45 % of request", badgeTone: "actual" } }, wires: { "d-p": { label: "+2 Pods", narrow: { label: "" } } },
+            flows: [{ wire: "l-p", packet: "req", count: 4, period: 2 }, { wire: "d-p", packet: "act", once: true, period: 1.5 }, { path: ["p-ms", "ms-hpa"], packet: "m", count: 1, period: 3 }], cycle: 6 } },
+        { name: "No metrics", tag: "problem", title: "Break it: an HPA with nothing to read",
+          body: ["The same HPA on a fresh kind cluster. Nobody installed metrics-server: it is an add-on, not part of Kubernetes.", "<code>kubectl get hpa</code> shows <code>&lt;unknown&gt;/50%</code>. The condition <code>ScalingActive</code> is False.", "The load rises and the HPA sits there. No error when it was created."],
+          changes: [["!", "<code>TARGETS cpu: &lt;unknown&gt;/50%</code>"], ["!", "2 Pods at their CPU limit"]],
+          metrics: nums(bad("unknown"), 2, 2, 0), detail: DETAIL[4],
+          state: { focus: ["load", "pods", "ms", "hpa"], nodes: { pods: { queue: run(2), queueText: "2 Ready", badge: "overloaded", badgeTone: "fail" }, ms: { tone: "fail", badge: "not installed", badgeTone: "fail" }, hpa: { badge: "ScalingActive: False", badgeTone: "fail" } },
+            wires: { "p-ms": { tone: "fail", cut: true }, "ms-hpa": { tone: "fail", cut: true } },
+            flows: [{ wire: "l-p", packet: "req", count: 4, period: 2 }] } },
+        { name: "Install", tag: "fix", title: "Fix: install metrics-server (with the kind flag)",
+          body: ["One <code>kubectl apply</code> of its <code>components.yaml</code>.", "On kind (and plain kubeadm) add <code>--kubelet-insecure-tls</code>: the kubelets' serving certificates are self-signed, and metrics-server refuses to talk to them otherwise.", "A minute later <code>kubectl top pods</code> works and the HPA has numbers."],
+          changes: [["+", "Deployment <code>metrics-server</code> in <code>kube-system</code>"], ["~", "<code>&lt;unknown&gt;</code> → 90 %"]],
+          metrics: nums("90% / 50%", 4, 2, 0), detail: DETAIL[5],
+          state: { focus: ["pods", "ms", "hpa", "deploy"], nodes: { pods: { queue: run(2), queueText: "2 Ready" }, ms: { badge: "Ready", badgeTone: "actual" }, hpa: { badge: "ScalingActive: True", badgeTone: "actual" } },
+            flows: [{ path: ["p-ms", "ms-hpa", "hpa-d"], packet: "m", count: 1, period: 3.2 }] } },
+        { name: "More load", title: "Demand keeps rising: the HPA asks for 6",
+          body: ["The book's example. The 4 Pods climb to 75 %.", "ceil(4 × 75 ÷ 50) = 6. The HPA sets <code>replicas: 6</code>; the Deployment creates two more Pods.", "Whether there is room for them is not the HPA's business."],
+          changes: [["~", "desired replicas 4 → 6"]],
+          metrics: nums("75% / 50%", 6, 4, 0), detail: DETAIL[6],
+          state: { nodes: { pods: { queue: run(4), queueText: "4 Ready", badge: "75 % of request" }, hpa: { badge: "ceil(6.0) = 6", badgeTone: "spec" } }, wires: { "hpa-d": { label: "replicas: 6", narrow: { label: "" } } },
+            flows: [{ wire: "l-p", packet: "req", count: 5, period: 2 }, { path: ["p-ms", "ms-hpa", "hpa-d"], packet: "m", count: 1, period: 3.2 }] } },
+        { name: "Pending", tag: "problem", title: "The nodes are full: two Pods Pending",
+          body: ["<b>Imagined numbers:</b> picture two small cloud workers with room for 400m of CPU requests each, so 2 of these Pods per node. The scheduler finds no node with 200m of unrequested CPU left. The two new Pods stay <code>Pending</code>: \"Insufficient cpu\".", "The four running Pods stay overloaded. Without a node autoscaler this is the end of the story.", "<b>On kind</b> you do not get here with these numbers: every kind node reports your whole machine's CPU count, so six 200m Pods fit. <a href=\"#kind-room\">How to see it anyway</a>."],
+          changes: [["!", "2 Pods <code>Pending</code>: <code>FailedScheduling</code>"]],
+          metrics: nums("75% / 50%", 6, 4, bad(2)), detail: DETAIL[7],
+          state: { focus: ["deploy", "pods", "hpa"], groups: { w1: { tone: "fail", label: "Worker nodes · full (imagined)", narrow: { label: "Workers · full (imagined)" } } },
+            nodes: { pods: { queue: [{ n: 4, kind: "actual" }, { n: 2, kind: "fail", hollow: true }], queueText: "4 Ready + 2 Pending", badge: "Insufficient cpu", badgeTone: "fail" } },
+            wires: { "d-p": { tone: "fail", label: "no room", labelOffset: [0, 20], narrow: { label: "" } } },
+            flows: [{ wire: "l-p", packet: "req", count: 5, period: 2 }, { wire: "d-p", packet: "no", count: 1, period: 2.5 }] } },
+        { name: "Add node", tag: "fix", title: "Fix (cloud): the node autoscaler adds a node",
+          body: ["The book: \"The CA notices the pending Pods and dynamically adds a new cluster node.\"", "It asks the cloud for one more machine of a type the Pods would fit on. The machine boots, its kubelet registers, the scheduler binds the two Pods.", "This takes minutes, not seconds. Cluster Autoscaler grows a node group; Karpenter picks a machine type itself."],
+          changes: [["+", "one node"], ["~", "Pending 2 → 0, Ready Pods 4 → 6"]],
+          metrics: nums("50% / 50%", 6, 6, 0), detail: DETAIL[8],
+          state: { nodes: { pods: { queue: run(4), queueText: "4 Ready" }, ca: { hidden: false, badge: "saw 2 Pending", badgeTone: "controller" }, pods2: { hidden: false, queue: run(2), queueText: "2 Ready" } },
+            wires: { "ca-p2": { label: "new node", narrow: { label: "" } } },
+            flows: [{ wire: "l-p", packet: "req", count: 5, period: 2 }, { wire: "ca-p2", packet: "act", once: true, period: 1.6 }], cycle: 6 } },
+        { name: "Scale in", title: "Demand falls: Pods first, nodes later",
+          body: ["At night the 6 Pods idle at 15 %. The formula says 2.", "The HPA waits: for scale-down it takes the <b>highest</b> recommendation of the last 300 seconds, so a short dip costs nothing.", "Then it sets 2. Later the node autoscaler sees a node whose Pods fit elsewhere, drains it and deletes it."],
+          changes: [["~", "desired replicas 6 → 2, after 300 s"], ["-", "one node, drained first"]],
+          metrics: nums("45% / 50%", 2, 2, 0), detail: DETAIL[9],
+          state: { nodes: { pods: { queue: run(2), queueText: "2 Ready" }, ca: { hidden: false, badge: "removes a node", badgeTone: "controller" }, hpa: { badge: "waited 300 s", badgeTone: "spec" } },
+            wires: { "hpa-d": { label: "replicas: 2", narrow: { label: "" } } },
+            flows: [{ wire: "l-p", packet: "req", count: 1, period: 3 }, { wire: "hpa-d", packet: "want", once: true, period: 1.5 }], cycle: 6 } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-03");
+
+  /* ── 4. the HPA formula: a "👁 See it" explainer (figure kind "ladder") ── start = the scene's step 3: 2 Pods at 90 % with a 50 % target */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const TOLERANCE = 0.1;
+    const inTolerance = (ratio) => Math.abs(ratio - 1) <= TOLERANCE + 1e-9;
+    const pct = (value) => `${K8sLab.num(value, 0)} %`;
+    K8sLab.explain($("hpa-rule"), {
+      says: `The HPA scales the number of Pods by the same factor by which the metric misses its target, and rounds <b>up</b>. Small misses (under 10 %) are ignored, and the result never leaves the range min … max.`,
+      readAloud: [{ say: "desired replicas", key: "want" }, "equals the ceiling of", { say: "current replicas", key: "cur" }, "times", { say: "the current metric", key: "use" }, "divided by", { say: "the target;", key: "target" }, "unless the ratio is within", { say: "ten percent", key: "tol" }, "of one; and kept between", { say: "min and max", key: "clamp" }],
+      symbolsTitle: "Symbols",
+      symbols: [
+        { symbol: P("actual", "current replicas"), name: "Pods now", key: "cur", means: "The Ready Pods of the target that have metrics.", example: "2" },
+        { symbol: P("actual", "current metric"), name: "measured", key: "use", means: "Average CPU use as a percentage of the request.", example: "90 %" },
+        { symbol: P("spec", "target"), name: "<code>averageUtilization</code>", key: "target", means: "What you asked the average to be.", example: "50 %" },
+        { symbol: "ceil", name: "ceiling", say: "the ceiling of", means: "Round up to the next whole number. Rounding up errs on the side of capacity.", example: "ceil(3.6) = 4" },
+        { symbol: P("plumbing", "±10 %"), name: "tolerance", key: "tol", means: "A ratio between 0.9 and 1.1 counts as \"on target\".", example: "0.95: do nothing" },
+        { symbol: P("spec", "min, max"), name: "<code>minReplicas</code>, <code>maxReplicas</code>", key: "clamp", means: "The result is pulled back into this range.", example: "2 … 10" },
+        { symbol: P("spec", "desired"), name: "the new <code>replicas</code>", key: "want", means: "Written to the Deployment.", example: "4" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> it is a proportion. Twice the target with the same Pods needs twice the Pods.`,
+      parts: [
+        { key: "cur", fig: "cur", means: "Where we are.", depends: "the Deployment's Ready Pods" },
+        { key: "use", fig: "use", means: "What is measured.", depends: "the load and the Pods' requests" },
+        { key: "target", fig: "target", means: "What you want.", depends: "your HPA" },
+        { key: "tol", fig: "ratio", means: "Close enough?", depends: "the ratio metric ÷ target" },
+        { key: "want", fig: "raw want", means: "The proportion, rounded up.", depends: "all of the above" },
+        { key: "clamp", fig: "final", means: "The last word.", depends: "minReplicas, maxReplicas" },
+      ],
+      buildTitle: "How the number is built",
+      buildSteps: [
+        { math: `ratio = ${P("actual", "90")} ÷ ${P("spec", "50")} = 1.8`, caption: "The Pods are 1.8 times as busy as you want.", step: 3 },
+        { math: `1.8 is not within 0.9 … 1.1`, caption: "Too far off to ignore.", step: 3, key: "tol" },
+        { math: `${P("actual", "2")} × 1.8 = 3.6 → ceil = ${P("spec", "4")}`, caption: "1.8 times the Pods, rounded up.", step: 5, key: "want" },
+        { math: `2 ≤ 4 ≤ 10 → ${P("spec", "4")}`, caption: "Inside min … max: 4 it is.", step: 6, key: "clamp" },
+      ],
+      figure: { kind: "ladder", label: "From the current replicas, the measured CPU percentage and the target to the ratio, the raw product, the rounded-up desired count and the final count between min and max", digits: 2,
+        data: () => ({ cur: 2, use: 90, target: 50, min: 2, max: 10 }),
+        rows: [
+          { key: "cur", label: "current Pods", kind: "actual", unit: "pods", digits: 0, calc: (d) => d.cur },
+          { key: "use", label: "CPU now", kind: "actual", unit: "pct", digits: 0, calc: (d) => d.use, format: pct },
+          { key: "target", label: "target", kind: "spec", unit: "pct", digits: 0, calc: (d) => d.target, format: pct },
+          { key: "ratio", label: "ratio", kind: "plumbing", calc: (d) => d.use / d.target, full: () => 4, how: (d, v, t) => `${t(d.use)} ÷ ${t(d.target)}`,
+            format: (value) => `${K8sLab.num(value, 2)}${inTolerance(value) ? " (within ±10 %)" : ""}` },
+          { key: "raw", label: "Pods × ratio", kind: "plumbing", unit: "pods", calc: (d, v) => d.cur * v.ratio, how: (d, v, t) => `${t(d.cur)} × ${K8sLab.num(v.ratio, 2)}` },
+          { key: "want", label: "rounded up", kind: "spec", unit: "pods", digits: 0, calc: (d, v) => (inTolerance(v.ratio) ? d.cur : Math.ceil(v.raw - 1e-9)),
+            how: (d, v) => (inTolerance(v.ratio) ? "within tolerance: keep" : `ceil(${K8sLab.num(v.raw, 2)})`) },
+          { key: "final", label: "min … max", kind: "spec", unit: "pods", digits: 0, total: true, calc: (d, v) => Math.min(d.max, Math.max(d.min, v.want)),
+            how: (d, v, t) => `${t(d.min)} ≤ ${t(v.want)} ≤ ${t(d.max)} ?`, format: (value, d, v) => `${value} Pods${value !== v.want ? (v.want > d.max ? " (capped by max)" : " (held by min)") : ""}` },
+        ],
+        results: [{ token: "ratio", label: "ratio", kind: "plumbing" }, { token: "final", label: "replicas", kind: "spec" }] },
+      steps: [
+        { stage: "cur", title: "Where we are", html: `<b>{cur|0}</b> Pods are running.` },
+        { stage: "use", title: "The measurement", html: `They use <b>{use.text}</b> of their CPU request, on average.` },
+        { stage: "target", title: "The target", html: `You asked for <b>{target.text}</b>.` },
+        { stage: "ratio", title: "How far off?", html: `{use|0} ÷ {target|0} = <b>{ratio.text}</b>.` },
+        { stage: "raw", title: "The proportion", html: `{cur|0} Pods × the ratio = <b>{raw}</b> Pods.` },
+        { stage: "want", title: "Round up", html: `Whole Pods only: <b>{want|0}</b>.` },
+        { stage: "final", title: "Min and max", html: `Between {min|0} and {max|0}: <b>{final.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "CPU 54 %: a little over", set: { use: 54 }, step: 6, html: `Ratio {ratio.text}. Inside the tolerance, so nothing happens: <b>{final.text}</b> (before: {final.text.before}).` },
+        { label: "CPU 56 %: just outside", set: { use: 56 }, step: 6, html: `Ratio {ratio.text}: now it acts. 2 × 1.12 = {raw}, rounded up: <b>{final.text}</b>. Rounding up makes small clusters jumpy.` },
+        { label: "CPU 200 %: a flood", set: { use: 200 }, step: 6, html: `Ratio {ratio.text}: <b>{final.text}</b>. (The scale-up policy lets one step at most double or add 4, so it gets there in two steps.)` },
+        { label: "The same flood, max 6", set: { use: 200, max: 6 }, step: 6, html: `The formula wants {want|0}. <code>maxReplicas</code> says no: <b>{final.text}</b>. The HPA reports <code>ScalingLimited: True</code>, and the Pods stay overloaded.` },
+        { label: "Night: 6 Pods at 15 %", set: { cur: 6, use: 15 }, step: 6, html: `6 × {ratio.text} = {raw}, rounded up: <b>{final.text}</b>. It will wait the 300 s window before doing it.` },
+        { label: "Idle: 6 Pods at 5 %", set: { cur: 6, use: 5 }, step: 6, html: `The formula wants {want|0}. <code>minReplicas</code> holds it: <b>{final.text}</b>.` },
+        { label: "Target 80 % instead of 50 %", set: { target: 80 }, step: 6, html: `Ratio {ratio.text}: <b>{final.text}</b> (before: {final.text.before}). A higher target = fewer Pods, less headroom for the next spike.` },
+        { label: "Request doubled to 400m, same real use", set: { use: 45 }, step: 6, html: `The same 180m is now only 45 % of the request: ratio {ratio.text}, <b>{final.text}</b>. The HPA follows the percentage, and the percentage follows your request.` },
+      ],
+      whatIfReset: "Back to 2 Pods at 90 %",
+      whatIfHint: "Change the load, the target or the limits and watch the replicas.",
+      why: [
+        `<b>Why a simple proportion?</b> For a stateless service, load per Pod is roughly total load ÷ Pods. Doubling the Pods halves the load on each. The formula just solves for the Pod count that puts the average on the target.`,
+        `<b>Why a tolerance?</b> Measurements wobble. Without it the HPA would add and remove a Pod every 15 seconds.`,
+        `<b>Why is scale-down slow and scale-up fast?</b> Too many Pods cost a little money. Too few cost an outage.`,
+      ],
+      again: [
+        { href: "#scale-3", label: "Scene, step 3", note: "the same numbers in the loop." },
+        { href: "#behavior", label: "Behavior", note: "how fast the result may be reached." },
+        { href: "../01-big-picture/01-03-declarative-model.html", label: "01-03: reconcile", note: "the HPA is one more loop of this kind." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03-05 · Gateway API: the successor to Ingress (today)</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: pink = traffic from outside, orange = the objects you write (GatewayClass, Gateway, HTTPRoute), purple = the controller, amber = Services. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+    .roles > div { border: 1.5px solid var(--spec); border-radius: 9px; padding: 9px 11px; background: var(--bg-raised); }
+    .roles b.kind { display: block; font: 600 13.5px var(--mono); color: var(--spec); }
+    .roles i { display: block; font-style: normal; font-size: 12.5px; color: var(--text-dim); margin: 2px 0 5px; }
+    .roles p { margin: 0; font-size: 14px; }
+    .roles .arrow { font: 12px var(--mono); color: var(--text-dim); margin-top: 6px; display: block; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="03-01-service-theory.html">03-01 Services</a>
+  <a href="03-02-services-hands-on.html">03-02 Expose</a>
+  <a href="03-03-ingress-theory.html">03-03 Ingress</a>
+  <a href="03-04-ingress-hands-on.html">03-04 Routing</a>
+  <a href="03-05-gateway-api.html">03-05 Gateway API</a>
+  <a href="03-06-service-discovery.html">03-06 Discovery</a>
+  <a href="03-07-dns-troubleshooting.html">03-07 DNS</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 03 · Lesson 05 · ~50 min</span>
+  <h1>Gateway API: the successor to Ingress (today)</h1>
+  <p class="lede">Ingress put everything in one object and left the rest to annotations. <b>Gateway API</b> splits the job into three objects for three kinds of people:
+    a <b>GatewayClass</b> (who implements it), a <b>Gateway</b> (where traffic enters), and <b>HTTPRoutes</b> (where each request goes). You rewrite the book's four Ingress rules in it.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: GatewayClass, Gateway, HTTPRoute</span>
+    <span class="chip c-controller">control loop: the Gateway controller</span>
+    <span class="chip c-extnet">traffic from outside: client, the Gateway's proxy</span>
+    <span class="chip c-svcnet">Services (ClusterIP)</span>
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small"><b>Not in the book.</b> The 2024 Edition teaches Ingress only (chapter 8) and expects service meshes to take over part of it. Since then the Kubernetes project made Gateway API the recommended way in and froze the Ingress API.
+    This lesson is the course's addition for today's clusters. It reuses the book's apps and rules from <a href="03-04-ingress-hands-on.html">lesson 03-04</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="gateway-flow">1. See it: three objects, three owners, one request</h2>
+  <div class="card">
+    <div id="gateway-scene"></div>
+    <p class="muted small">Apps, Services and hostnames are the book's (<code>svc-shield</code>, <code>svc-hydra</code>, <code>shield.mcu.com</code>). The Gateway <code>mcu-gw</code>, the routes and the Namespace <code>team-b</code> are this lesson's. The controller here is <code>cloud-provider-kind</code>; on another cluster it is whatever implementation is installed.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Routes attach, Gateways allow</h4><p>An HTTPRoute points up at a Gateway (<code>parentRefs</code>). The Gateway's listener decides which routes may attach (<code>allowedRoutes</code>). Both sides must agree: a two-way handshake.</p></div>
+    <div class="card"><h4>Status tells you what happened</h4><p>Every object reports back: GatewayClass <code>Accepted</code>, Gateway <code>Programmed</code>, HTTPRoute <code>Accepted</code> and <code>ResolvedRefs</code>, each with a reason. With Ingress you guessed from an empty ADDRESS.</p></div>
+    <div class="card"><h4>Features are fields, not annotations</h4><p>Path rewrites, header matching, redirects, traffic weights: written in the API itself, the same on every implementation that supports them.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Ingress could say "host, path, Service". Everything else (rewrites, timeouts, canaries, auth, TCP) went into <b>annotations</b> that only one controller understood.
+      And one Ingress object mixed the platform team's concerns (which load balancer, which ports, which certificates) with the app team's (which path goes to my Service).</p></div>
+    <div class="card"><h4>Why it was built</h4><p>The Kubernetes documentation names four design principles. <b>Role-oriented:</b> its kinds are modeled after the roles that manage service networking. <b>Portable:</b> one specification, many implementations.
+      <b>Expressive:</b> header-based matching, traffic weighting and more, "that were only possible in Ingress by using custom annotations". <b>Extensible:</b> custom resources can be linked at several layers.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>On new clusters and in every migration away from ingress-nginx (retired March 2026): the project's own advice is to move to Gateway API. Cloud providers, Envoy Gateway, Istio, Cilium, Traefik, NGINX Gateway Fabric, Kong and others implement it.
+      Service meshes use the same route objects for traffic <i>between</i> services.</p></div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book (early 2024): Ingress, GA since 1.19, may be replaced by service meshes. Today: the Ingress page says "The Kubernetes project recommends using Gateway instead of Ingress. The Ingress API has been frozen"
+    (still supported, no new features). Gateway API's core kinds have been generally available since its v1.0 (October 2023).
+    Releases since then moved more into the stable (Standard) channel: v1.5 (February 2026) added ListenerSet, TLSRoute and a CORS filter; v1.6 (August 2026) made TCPRoute and UDPRoute stable.</div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="model">3. The model: who writes what</h2>
+  <div class="roles">
+    <div><b class="kind">GatewayClass</b><i>infrastructure provider (a cloud, a platform vendor)</i><p>"Gateways of this class are implemented by that controller." Cluster-wide. You rarely write one: it comes with the implementation.</p><span class="arrow">like: IngressClass, StorageClass</span></div>
+    <div><b class="kind">Gateway</b><i>cluster operator (the platform team)</i><p>One entry point: which class, which ports and protocols (<b>listeners</b>), which hostnames and certificates, and <b>who may attach routes</b>. Creating one makes the implementation provision a proxy or load balancer.</p><span class="arrow">like: the load balancer + the controller's settings</span></div>
+    <div><b class="kind">HTTPRoute</b><i>application developer (the app team)</i><p>"Requests for this hostname and path go to my Service." Lives in the app's Namespace, next to the Service. Attaches to a Gateway by name.</p><span class="arrow">like: the rules of an Ingress</span></div>
+  </div>
+  <p class="muted small">The three roles are the Kubernetes documentation's: Infrastructure Provider, Cluster Operator, Application Developer. In a small team one person holds all three; the split still pays off, because RBAC can then give app teams the right to edit routes without touching the entry point.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Ingress world</th><th>Gateway API</th><th>What changed</th></tr>
+      <tr><td>IngressClass</td><td>GatewayClass</td><td>the same idea, with a status condition <code>Accepted</code></td></tr>
+      <tr><td>the controller's LoadBalancer Service + its config</td><td>Gateway</td><td>the entry point is an object you can create several of, each with its own listeners and address</td></tr>
+      <tr><td>Ingress rules</td><td>HTTPRoute (also GRPCRoute, TLSRoute, TCPRoute, UDPRoute)</td><td>one route object per app or team; not only HTTP</td></tr>
+      <tr><td>annotations (rewrite, redirect, weights …)</td><td><code>filters</code>, <code>matches</code>, <code>backendRefs[].weight</code></td><td>part of the API, checked by the API server</td></tr>
+      <tr><td>backends only in the same Namespace</td><td>cross-Namespace, with a <b>ReferenceGrant</b> in the target Namespace</td><td>sharing must be allowed by the owner of the target</td></tr>
+      <tr><td>empty ADDRESS = "something is wrong"</td><td><code>status.conditions</code> with a reason on every object</td><td>you can read why</td></tr>
+    </table>
+  </div>
+  <div class="callout">
+    <strong>An add-on, not built in</strong>
+    Gateway API is made of <b>CustomResourceDefinitions</b> (CRDs, lesson <a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a>): the kinds are not part of a plain Kubernetes install. You (or your implementation) install the CRDs, in a <b>channel</b>: <i>Standard</i> = the stable kinds and fields, <i>Experimental</i> = everything, including what may still change.
+    Then you install an implementation: without a controller the objects do nothing, exactly as with Ingress. On kind, <code>cloud-provider-kind</code> installs the Standard CRDs itself and brings the GatewayClass <code>cloud-provider-kind</code>.
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="yaml">4. The YAML, field by field</h2>
+  <h3 id="gatewayclass">GatewayClass</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get gatewayclass
+<span class="out">NAME                  CONTROLLER                 ACCEPTED   AGE
+cloud-provider-kind   &lt;its controller name&gt;      True       5m</span></pre>
+  <pre class="code"><span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: GatewayClass
+<span class="k">metadata</span>:
+  <span class="k">name</span>: cloud-provider-kind
+<span class="k">spec</span>:
+  <span class="k">controllerName</span>: &lt;its controller name&gt;</pre>
+  <p class="muted small">Created by the implementation, shown here to read. <code>spec.controllerName</code>: a string each controller compares with its own; it takes the classes that carry it. <code>ACCEPTED True</code>: a running controller has claimed this class. <code>Unknown</code> or missing: nobody is home.
+    A GatewayClass has no Namespace.</p>
+
+  <h3 id="gateway">Gateway</h3>
+  <p class="code-label">gateway.yml (this lesson's file)</p>
+  <pre class="code"><span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: Gateway
+<span class="k">metadata</span>:
+  <span class="k">name</span>: mcu-gw
+<span class="k">spec</span>:
+  <span class="k">gatewayClassName</span>: cloud-provider-kind
+  <span class="k">listeners</span>:
+  - <span class="k">name</span>: http
+    <span class="k">protocol</span>: HTTP
+    <span class="k">port</span>: 80
+    <span class="k">allowedRoutes</span>:
+      <span class="k">namespaces</span>:
+        <span class="k">from</span>: Same</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>apiVersion: gateway.networking.k8s.io/v1</td><td>the Gateway API group, stable version</td><td>none</td><td><code>no matches for kind "Gateway"</code> = the CRDs are not installed.</td></tr>
+      <tr><td>metadata.name / namespace</td><td>a Gateway lives in a Namespace (here <code>default</code>)</td><td>none</td><td>Platform teams often keep Gateways in their own Namespace and let app Namespaces attach.</td></tr>
+      <tr><td>spec.gatewayClassName</td><td>which implementation builds this Gateway</td><td>none: required</td><td>A class nobody implements: the Gateway is stored and never programmed. There is no "default GatewayClass".</td></tr>
+      <tr><td>listeners[].name</td><td>a name for this listener; routes can target it with <code>sectionName</code></td><td>none: required</td><td>Unique within the Gateway.</td></tr>
+      <tr><td>listeners[].protocol</td><td><code>HTTP</code>, <code>HTTPS</code>, <code>TLS</code>, <code>TCP</code>, <code>UDP</code></td><td>none: required</td><td><code>HTTPS</code> also needs <code>tls.certificateRefs</code> (a Secret with the certificate).</td></tr>
+      <tr><td>listeners[].port</td><td>the port the entry point listens on</td><td>none: required</td><td>The port clients use, not a NodePort.</td></tr>
+      <tr><td>listeners[].hostname</td><td>only requests for this hostname (or wildcard, <code>*.mcu.com</code>) use the listener</td><td>all hostnames</td><td>Routes must then have a matching hostname, or none.</td></tr>
+      <tr><td>listeners[].allowedRoutes.namespaces.from</td><td>which Namespaces may attach routes: <code>Same</code> (the Gateway's own), <code>All</code>, or <code>Selector</code> (Namespaces with given labels)</td><td><code>Same</code></td><td>A route from a Namespace that is not allowed is not accepted (scene step 9). This field is the operator's control.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f gateway.yml
+<span class="out">gateway.gateway.networking.k8s.io/mcu-gw created</span>
+<span class="pr">$ </span>kubectl get gateway mcu-gw
+<span class="out">NAME     CLASS                 ADDRESS      PROGRAMMED   AGE
+mcu-gw   cloud-provider-kind   10.89.0.11   True         20s</span></pre>
+  <p class="muted small">Example output. <code>ADDRESS</code>: where clients connect, from <code>status.addresses</code>. <code>PROGRAMMED True</code>: the implementation has built the data path (a proxy, a load balancer) for this Gateway. On kind with <code>--enable-lb-port-mapping</code> you again use a port on <code>localhost</code>.
+    Type the full word <code>gateway</code>; some clusters have other resources abbreviated <code>gw</code>.</p>
+
+  <h3 id="httproute">HTTPRoute: the book's four rules, rewritten</h3>
+  <p class="code-label">routes.yml (this lesson's file): two host-based routes</p>
+  <pre class="code"><span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: HTTPRoute
+<span class="k">metadata</span>:
+  <span class="k">name</span>: shield-host
+<span class="k">spec</span>:
+  <span class="k">parentRefs</span>:
+  - <span class="k">name</span>: mcu-gw
+  <span class="k">hostnames</span>:
+  - shield.mcu.com
+  <span class="k">rules</span>:
+  - <span class="k">backendRefs</span>:
+    - <span class="k">name</span>: svc-shield
+      <span class="k">port</span>: 8080
+---
+<span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: HTTPRoute
+<span class="k">metadata</span>:
+  <span class="k">name</span>: hydra-host
+<span class="k">spec</span>:
+  <span class="k">parentRefs</span>:
+  - <span class="k">name</span>: mcu-gw
+  <span class="k">hostnames</span>:
+  - hydra.mcu.com
+  <span class="k">rules</span>:
+  - <span class="k">backendRefs</span>:
+    - <span class="k">name</span>: svc-hydra
+      <span class="k">port</span>: 8080</pre>
+  <p class="code-label">routes.yml, continued: the two path-based rules, with the rewrite as a field</p>
+  <pre class="code"><span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: HTTPRoute
+<span class="k">metadata</span>:
+  <span class="k">name</span>: mcu-paths
+<span class="k">spec</span>:
+  <span class="k">parentRefs</span>:
+  - <span class="k">name</span>: mcu-gw
+  <span class="k">hostnames</span>:
+  - mcu.com
+  <span class="k">rules</span>:
+  - <span class="k">matches</span>:
+    - <span class="k">path</span>:
+        <span class="k">type</span>: PathPrefix
+        <span class="k">value</span>: /shield
+    <span class="k">filters</span>:
+    - <span class="k">type</span>: URLRewrite
+      <span class="k">urlRewrite</span>:
+        <span class="k">path</span>:
+          <span class="k">type</span>: ReplacePrefixMatch
+          <span class="k">replacePrefixMatch</span>: /
+    <span class="k">backendRefs</span>:
+    - <span class="k">name</span>: svc-shield
+      <span class="k">port</span>: 8080
+  - <span class="k">matches</span>:
+    - <span class="k">path</span>:
+        <span class="k">type</span>: PathPrefix
+        <span class="k">value</span>: /hydra
+    <span class="k">filters</span>:
+    - <span class="k">type</span>: URLRewrite
+      <span class="k">urlRewrite</span>:
+        <span class="k">path</span>:
+          <span class="k">type</span>: ReplacePrefixMatch
+          <span class="k">replacePrefixMatch</span>: /
+    <span class="k">backendRefs</span>:
+    - <span class="k">name</span>: svc-hydra
+      <span class="k">port</span>: 8080</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>parentRefs[].name</td><td>the Gateway this route wants to attach to</td><td>none</td><td>Without a parent the route is attached to nothing. <code>namespace</code> defaults to the route's own; <code>sectionName</code> picks one listener by name; <code>port</code> picks listeners by port.</td></tr>
+      <tr><td>hostnames</td><td>the Host headers this route handles; exact names or wildcards</td><td>all hostnames the listener accepts</td><td>Checked <b>before</b> the rules. If the listener has a hostname too, the two must overlap or the route is not accepted.</td></tr>
+      <tr><td>rules[].matches</td><td>conditions on the request: <code>path</code>, <code>headers</code>, <code>queryParams</code>, <code>method</code>. Several entries = any one of them is enough</td><td>one match: path prefix <code>/</code> = every request</td><td>The first two routes have no <code>matches</code> at all: everything for that hostname.</td></tr>
+      <tr><td>matches[].path.type</td><td><code>PathPrefix</code> (by path elements, like Ingress's Prefix), <code>Exact</code>, <code>RegularExpression</code> (implementation-specific)</td><td>PathPrefix</td><td>Note the name: <code>PathPrefix</code> here, <code>Prefix</code> in Ingress.</td></tr>
+      <tr><td>rules[].filters</td><td>changes to the request or response on the way: <code>RequestHeaderModifier</code>, <code>RequestRedirect</code>, <code>URLRewrite</code>, <code>RequestMirror</code>, …</td><td>none</td><td><code>URLRewrite</code> and <code>RequestRedirect</code> cannot be combined in one rule.</td></tr>
+      <tr><td>urlRewrite.path · ReplacePrefixMatch: /</td><td>replace the matched prefix (<code>/shield</code>) with <code>/</code>: <code>/shield/logo.png</code> reaches the app as <code>/logo.png</code></td><td>no rewrite</td><td>What ingress-nginx's <code>rewrite-target</code> annotation did, now portable. It is an <b>Extended</b> feature: an implementation may not support it; the route's status then says so. The app still has to cope with being served under a prefix.</td></tr>
+      <tr><td>rules[].backendRefs[].name / port</td><td>the Service (and its port) that gets the request</td><td>none</td><td>A missing Service: condition <code>ResolvedRefs False</code>, requests answered with status 500.</td></tr>
+      <tr><td>backendRefs[].weight</td><td>with several backends in one rule: this one's share of the traffic</td><td>1</td><td>90 and 10 = a canary release (scene step 8). Weight 0 = no traffic.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f routes.yml
+<span class="out">httproute.gateway.networking.k8s.io/shield-host created
+httproute.gateway.networking.k8s.io/hydra-host created
+httproute.gateway.networking.k8s.io/mcu-paths created</span>
+<span class="pr">$ </span>kubectl get httproute
+<span class="out">NAME          HOSTNAMES            AGE
+hydra-host    ["hydra.mcu.com"]    10s
+mcu-paths     ["mcu.com"]          10s
+shield-host   ["shield.mcu.com"]   10s</span>
+<span class="pr">$ </span>kubectl get httproute shield-host -o jsonpath='{range .status.parents[*].conditions[*]}{.type}={.status} ({.reason}){"\n"}{end}'
+<span class="out">Accepted=True (Accepted)
+ResolvedRefs=True (ResolvedRefs)</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Status</th><th>On</th><th>True means</th><th>False: typical reasons</th></tr>
+      <tr><td>Accepted</td><td>GatewayClass</td><td>a controller has claimed the class</td><td>no controller with that <code>controllerName</code></td></tr>
+      <tr><td>Accepted</td><td>Gateway</td><td>the configuration is valid for the implementation</td><td>unknown class; unsupported listener</td></tr>
+      <tr><td>Programmed</td><td>Gateway</td><td>the data path exists and has an address</td><td>still provisioning; no address available</td></tr>
+      <tr><td>Accepted</td><td>HTTPRoute, once per parent (<code>status.parents[]</code>)</td><td>the route is attached to that Gateway</td><td><code>NotAllowedByListeners</code> (the Namespace is not allowed), <code>NoMatchingListenerHostname</code>, <code>NoMatchingParent</code></td></tr>
+      <tr><td>ResolvedRefs</td><td>HTTPRoute, per parent</td><td>every backend it names exists and may be used</td><td><code>BackendNotFound</code>, <code>RefNotPermitted</code> (another Namespace without a ReferenceGrant)</td></tr>
+    </table>
+  </div>
+
+  <h3 id="attach">Does my route attach?</h3>
+  <div class="formula wrap rule" id="attach-rule">
+    <span class="eq">attached = <span class="s-spec" data-sym="parent">parentRefs</span> names an existing Gateway <b>and</b> a listener <span class="s-controller" data-sym="allow">allows</span> the route's Namespace <b>and</b> the <span class="s-extnet" data-sym="host">hostnames</span> overlap</span>
+    <span class="eq">then traffic flows when the <span class="s-svcnet" data-sym="backend">backendRefs</span> resolve to real Services</span>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="more">5. What else it can do</h2>
+  <div class="grid">
+    <div class="card"><h4>Request flow, officially</h4><p>The documentation's steps for a Gateway built as a reverse proxy: the client resolves the hostname to the Gateway's address; sends the request; the proxy uses the <b>Host header</b> to find the configuration derived from the Gateway and its attached HTTPRoutes;
+      optionally matches headers and path; optionally modifies the request by the filters; and forwards it to one or more backends.</p></div>
+    <div class="card"><h4>Which rule wins</h4><p>Only one rule handles a request. As with Ingress the most specific match wins: a more exact hostname first, then an exact path over a prefix, then the longest prefix, then more matching conditions (method, headers).
+      Remaining ties go to the older route. Order in the file does not decide.</p></div>
+    <div class="card" id="referencegrant"><h4>ReferenceGrant</h4><p>A route in Namespace A that names a Service in Namespace B is refused, unless Namespace B contains a <b>ReferenceGrant</b> saying "HTTPRoutes from A may reference Services here". The owner of the target gives the permission, not the one who asks.</p></div>
+    <div class="card"><h4>HTTPS</h4><p>A listener with <code>protocol: HTTPS</code>, <code>port: 443</code> and <code>tls.certificateRefs</code> pointing at a TLS Secret. The certificate belongs to the Gateway (the operator), not to each route. Lesson <a href="../08-capstone/08-03-capstone-ingress-tls-scale.html#gateway">08-03</a> does it, with automatic certificates.</p></div>
+    <div class="card"><h4>ListenerSet</h4><p>Lets a team add listeners (their own hostname and certificate) to a shared Gateway from their own Namespace, without edit rights on the Gateway. In the Standard channel since Gateway API v1.5.</p></div>
+    <div class="card" id="migrate"><h4>Migrating from Ingress</h4><p>Gateway API has no Ingress kind: you convert once. The project's tool <code>ingress2gateway</code> reads Ingress objects (from files or a cluster) and prints equivalent Gateways and HTTPRoutes, including some controller-specific annotations.
+      Review its output, run both side by side on different addresses, switch DNS, then remove the Ingress. <span class="muted small">Not downloaded in this course; documented only.</span></p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>Do I have to switch?</h4><p>No: Ingress stays supported. But new features only land in Gateway API, and the most used Ingress controller is retired. For anything new, start with Gateway API if your platform offers an implementation.</p></div>
+    <div class="card"><h4>How do I know what my implementation supports?</h4><p>Features come in three support levels: <b>Core</b> (every conformant implementation), <b>Extended</b> (optional, but the same everywhere it exists) and <b>Implementation-specific</b>.
+      Implementations publish conformance reports; the GatewayClass status can list supported features. cloud-provider-kind's README: it "implements the Gateway and HTTPRoute functionalities" and passes the community conformance tests.</p></div>
+    <div class="card"><h4>Where does the proxy run?</h4><p>Depends on the implementation: Pods in the cluster created per Gateway, a shared proxy fleet, or a cloud load balancer outside. The API is the same. With cloud-provider-kind: one Envoy container per Gateway on your machine.</p></div>
+    <div class="card"><h4>One Gateway or many?</h4><p>One shared Gateway keeps one address and one bill, like one Ingress controller. Several Gateways give teams or environments separate addresses, ports and certificates. Both are normal; each Gateway usually means one more load balancer.</p></div>
+    <div class="card"><h4>Is a Service still needed?</h4><p>Yes. Routes send to Services (their endpoints). Services, EndpointSlices and the Pod network underneath are unchanged.</p></div>
+    <div class="card"><h4>And service meshes?</h4><p>The mesh side of Gateway API (the GAMMA work) lets an HTTPRoute attach to a <b>Service</b> instead of a Gateway, to shape traffic between services inside the cluster. So the book's "meshes may replace Ingress" turned into "one route API for both".</p></div>
+  </div>
+  <div class="callout">
+    <strong>What Gateway API is NOT</strong>
+    Not built into Kubernetes (CRDs plus an implementation). Not a product: nothing happens without a controller. Not an "API gateway" with keys, quotas and billing (some implementations add that on top). Not a replacement for Services or NetworkPolicies.
+    And not identical everywhere: Extended features differ between implementations, so read the status of your routes.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: the book's routes through a Gateway</h2>
+  <pre class="code"><span class="pr">$ </span>cloud-provider-kind --enable-lb-port-mapping        <span class="cm"># own terminal; it installs the Gateway API CRDs (Standard channel) and its GatewayClass</span>
+<span class="pr">$ </span>kubectl get crd | grep gateway.networking.k8s.io
+<span class="out">gatewayclasses.gateway.networking.k8s.io    2026-12-02T09:00:11Z
+gateways.gateway.networking.k8s.io          2026-12-02T09:00:11Z
+httproutes.gateway.networking.k8s.io        2026-12-02T09:00:11Z
+…</span>
+<span class="pr">$ </span>kubectl apply -f app.yml                             <span class="cm"># the book's apps, as in lesson 03-04</span>
+<span class="pr">$ </span>kubectl apply -f gateway.yml -f routes.yml
+<span class="pr">$ </span>kubectl get gateway,httproute
+<span class="pr">$ </span>podman ps --format '{{.Names}}  {{.Ports}}' | grep -- '-&gt;80/tcp'
+<span class="pr">$ </span>PORT=&lt;that port&gt;
+<span class="pr">$ </span>curl -s -H "Host: shield.mcu.com" localhost:$PORT/ | head -5
+<span class="pr">$ </span>curl -s -H "Host: hydra.mcu.com"  localhost:$PORT/ | head -5
+<span class="pr">$ </span>curl -s -H "Host: mcu.com" localhost:$PORT/shield | head -5
+<span class="pr">$ </span>curl -s -o /dev/null -w '%{http_code}\n' -H "Host: mcu.com" localhost:$PORT/
+<span class="out">404</span></pre>
+  <p class="muted small">Example output. On a cluster without such a helper, the CRDs are installed from the Gateway API release (<code>kubectl apply -f …/standard-install.yaml</code> of a pinned version), then an implementation.
+    The last request matches the hostname of <code>mcu-paths</code> but none of its rules: 404, the same answer as the book's Ingress gave. Not yet run on the course cluster; whether cloud-provider-kind supports the <code>URLRewrite</code> filter is to be seen in the route's status.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A route from a Namespace the Gateway does not allow</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl create namespace team-b
+<span class="pr">$ </span>kubectl apply -f team-b-route.yml          <span class="cm"># an HTTPRoute in team-b with parentRefs: name mcu-gw, namespace default</span>
+<span class="pr">$ </span>kubectl -n team-b get httproute team-b-route -o jsonpath='{range .status.parents[*].conditions[*]}{.type}={.status} ({.reason}){"\n"}{end}'
+<span class="out">Accepted=False (NotAllowedByListeners)</span></pre>
+    The listener says <code>from: Same</code>: only routes from the Gateway's own Namespace. The route exists, and is not attached. No traffic for its hostname.
+    <b>Fix (the operator's):</b> on the listener, <code>allowedRoutes.namespaces.from: Selector</code> with <code>selector.matchLabels: {shared-gateway: "true"}</code>, and <code>kubectl label namespace team-b shared-gateway=true</code>. (Or <code>from: All</code>, for every Namespace.)
+    To let <code>default</code> keep attaching, label it too.
+  </div>
+  <div class="tryit">
+    <strong>B. A backend that does not exist</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl patch httproute shield-host --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"svc-sheild"}]'
+<span class="pr">$ </span>kubectl get httproute shield-host -o jsonpath='{range .status.parents[*].conditions[*]}{.type}={.status} ({.reason}){"\n"}{end}'
+<span class="out">Accepted=True (Accepted)
+ResolvedRefs=False (BackendNotFound)</span>
+<span class="pr">$ </span>curl -s -o /dev/null -w '%{http_code}\n' -H "Host: shield.mcu.com" localhost:$PORT/
+<span class="out">500</span></pre>
+    The route is attached, but its reference does not resolve. The status says exactly which half is wrong. <b>Fix:</b> <code>kubectl apply -f routes.yml</code>.
+  </div>
+  <div class="tryit">
+    <strong>C. A Gateway of a class nobody implements</strong>
+    Copy <code>gateway.yml</code> to a Gateway <code>lonely</code> with <code>gatewayClassName: nobody</code>. <code>kubectl get gateway lonely</code>: no ADDRESS, PROGRAMMED empty or <code>Unknown</code>. The Ingress story again: an object without a controller. <b>Fix:</b> delete it.
+    <span class="muted small">Example output for A and B; reason names are the API's, the status code for a missing backend is the specification's (500).</span>
+  </div>
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -f routes.yml -f gateway.yml
+<span class="pr">$ </span>kubectl delete namespace team-b
+<span class="pr">$ </span>kubectl label namespace default shared-gateway-       <span class="cm"># break-it A's fix labeled it; a trailing minus removes a label</span>
+<span class="pr">$ </span>kubectl delete -f app.yml</pre>
+  <p class="muted small">Deleting the Gateway removes its proxy container. The CRDs and the GatewayClass stay as long as <code>cloud-provider-kind</code> manages the cluster.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: three kinds, three roles, how they point at each other, and what their status says. Each number is a step of <a href="#gateway-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Today the Kubernetes project recommends Gateway API; the Ingress API is frozen (supported, no new features). Not in the book.</li>
+      <li><b>GatewayClass</b> (infrastructure provider): which controller. <b>Gateway</b> (cluster operator): listeners (port, protocol, hostname) and <code>allowedRoutes</code>. <b>HTTPRoute</b> (application developer): <code>parentRefs</code>, <code>hostnames</code>, <code>rules</code> with <code>matches</code>, <code>filters</code>, <code>backendRefs</code>.</li>
+      <li>Attached = the route names the Gateway, the listener allows the route's Namespace (default: <code>Same</code>), and the hostnames overlap.</li>
+      <li>Status everywhere: GatewayClass <code>Accepted</code>, Gateway <code>Programmed</code>, HTTPRoute <code>Accepted</code> and <code>ResolvedRefs</code>, with reasons.</li>
+      <li>Rewrites, redirects, header matching and weights are API fields, not annotations. Core features work everywhere; Extended ones depend on the implementation.</li>
+      <li>CRDs plus an implementation: not built in. On kind: <code>cloud-provider-kind</code> brings both; class <code>cloud-provider-kind</code>.</li>
+      <li>Cross-Namespace backends need a ReferenceGrant in the target Namespace. Migration tool: <code>ingress2gateway</code>.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/03-05_gateway_api/</code></strong>
+    You write the Gateway <code>mcu-gw</code> and three HTTPRoutes that do what the book's Ingress did, read every status condition, and test the five URLs through the Gateway's address.
+    Break-its: a route from another Namespace (<code>NotAllowedByListeners</code>), a backend that does not exist (<code>BackendNotFound</code>), and a Gateway of a class nobody implements.
+    <code>check.py</code> reads the GatewayClass, the Gateway and the HTTPRoutes with their conditions.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 8: "Ingress" (pages 108–122), and what came after</strong>
+    The book does not cover Gateway API; its chapter 8 ends with Ingress and the remark that service meshes overlap with it. This lesson is added for today's Kubernetes and uses the book's sample apps, hostnames and four routing rules, so you can compare line by line with lesson <a href="03-04-ingress-hands-on.html">03-04</a>.
+    <p class="small"><b>Sources.</b>
+      <a href="https://kubernetes.io/docs/concepts/services-networking/gateway/">kubernetes.io: Gateway API</a> (design principles and the three roles; "four stable API kinds"; GatewayClass, Gateway and HTTPRoute examples; "By default, a Gateway only accepts Routes from the same namespace"; request flow; "Gateway API is the successor to the Ingress API. However, it does not include the Ingress kind") ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/ingress/">kubernetes.io: Ingress</a> ("recommends using Gateway instead of Ingress. The Ingress API has been frozen") ·
+      <a href="https://gateway-api.sigs.k8s.io/reference/api-types/httproute/">gateway-api.sigs.k8s.io: HTTPRoute</a> (default match "a prefix path match on /"; hostnames matched before rules; <code>sectionName</code>; URLRewrite and RequestRedirect "may not be combined"; weights; 500 without a usable backend; GA, "Standard Channel since v0.5.0") ·
+      <a href="https://gateway-api.sigs.k8s.io/docs/">gateway-api.sigs.k8s.io: introduction</a> (personas, release channels) ·
+      <a href="https://kubernetes.io/blog/2026/04/21/gateway-api-v1-5/">kubernetes.io blog: Gateway API v1.5</a> · <a href="https://kubernetes.io/blog/2026/08/03/gateway-api-v1-6-release/">v1.6</a> ·
+      <a href="https://kubernetes.io/blog/2026/01/29/ingress-nginx-statement/">kubernetes.io blog: Steering and SRC statement on ingress-nginx</a> ·
+      <a href="https://github.com/kubernetes-sigs/ingress2gateway">ingress2gateway</a> ·
+      <a href="https://github.com/kubernetes-sigs/cloud-provider-kind">cloud-provider-kind README</a> ("The Gateway API controller is enabled by default using the standard channel"; <code>--gateway-channel</code>; <code>gatewayClassName: cloud-provider-kind</code>; "passes the community conformance tests") ·
+      <a href="https://kind.sigs.k8s.io/docs/user/ingress/">kind: Ingress</a> ("Gateway API is also natively supported").</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="03-04-ingress-hands-on.html"><small>◀ Back</small>03-04 · Ingress hands-on: host- and path-based routing</a>
+    <a class="next" href="03-06-service-discovery.html"><small>Next ▶</small>03-06 · Service registration and discovery</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="03-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: GatewayClass → Gateway → HTTPRoutes → a request; a route that may not attach; a backend that does not resolve ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (routes, addr, cond, code) => ({ routes, addr, cond, code });
+    const ADDR = "10.89.0.11";
+    const UP = { gw: show, proxy: show, rt: show };
+    const D = {
+      cls: `${S("sys", "$ kubectl get gatewayclass")}
+NAME                  CONTROLLER   ACCEPTED
+cloud-provider-kind   …            ${S("ok", "True")}
+
+${S("spec", "kind: GatewayClass")}
+${S("spec", "spec: { controllerName: … }")}
+${S("sys", "# written by the infrastructure provider; cluster-wide")}`,
+      gw: `${S("spec", "kind: Gateway")}
+${S("spec", "metadata: { name: mcu-gw }")}
+${S("spec", "spec:")}
+${S("spec", "  gatewayClassName: cloud-provider-kind")}
+${S("spec", "  listeners:")}
+${S("spec", "  - { name: http, protocol: HTTP, port: 80,")}
+${S("spec", "      allowedRoutes: { namespaces: { from: Same } } }")}
+${S("sys", "# written by the cluster operator")}`,
+      prog: `${S("sys", "$ kubectl get gateway mcu-gw")}
+NAME     CLASS                 ADDRESS      PROGRAMMED
+mcu-gw   cloud-provider-kind   ${S("ok", ADDR)}   ${S("ok", "True")}
+
+${S("ctl", "controller")}
+  sees the Gateway of its class
+  starts a proxy, listener :80
+  writes status.addresses + Programmed=True`,
+      rt: `${S("spec", "kind: HTTPRoute")}
+${S("spec", "metadata: { name: shield-host }")}
+${S("spec", "spec:")}
+${S("spec", "  parentRefs: [{ name: mcu-gw }]")}
+${S("spec", "  hostnames: [shield.mcu.com]")}
+${S("spec", "  rules:")}
+${S("spec", "  - backendRefs: [{ name: svc-shield, port: 8080 }]")}
+status.parents[0]:  ${S("ok", "Accepted=True  ResolvedRefs=True")}`,
+      req: `GET / HTTP/1.1
+${S("ext", "Host: shield.mcu.com")}
+
+listener ${S("spec", "http :80")}            ${S("sys", "accepts it")}
+route ${S("spec", "shield-host")}            ${S("sys", "hostname matches")}
+rule 1, default match: prefix /
+→ ${S("svc", "svc-shield:8080")} → ${S("pod", "10.244.1.5:8080")}    ${S("ok", "200 OK")}`,
+      hydra: `${S("spec", "kind: HTTPRoute  # hydra-host")}
+${S("spec", "  parentRefs: [{ name: mcu-gw }]")}
+${S("spec", "  hostnames: [hydra.mcu.com]")}
+${S("spec", "  rules: [{ backendRefs: [{ name: svc-hydra, port: 8080 }] }]")}
+
+${S("sys", "$ curl -H 'Host: hydra.mcu.com' localhost:$PORT/")}
+→ ${S("svc", "svc-hydra:8080")}   ${S("ok", "200 OK")}`,
+      paths: `${S("spec", "kind: HTTPRoute  # mcu-paths, hostnames: [mcu.com]")}
+${S("spec", "  - matches: [{ path: { type: PathPrefix, value: /shield } }]")}
+${S("spec", "    filters:")}
+${S("spec", "    - type: URLRewrite")}
+${S("spec", "      urlRewrite: { path: { type: ReplacePrefixMatch,")}
+${S("spec", "                            replacePrefixMatch: / } }")}
+${S("spec", "    backendRefs: [{ name: svc-shield, port: 8080 }]")}
+GET ${S("ext", "/shield/logo.png")} → the app sees ${S("ok", "/logo.png")}`,
+      split: `${S("spec", "  rules:")}
+${S("spec", "  - backendRefs:")}
+${S("spec", "    - { name: svc-shield, port: 8080, weight: 90 }")}
+${S("spec", "    - { name: svc-hydra,  port: 8080, weight: 10 }")}
+
+${S("sys", "of 100 requests for shield.mcu.com:")}
+  about 90 → ${S("svc", "svc-shield")}
+  about 10 → ${S("svc", "svc-hydra")}      ${S("sys", "# a canary: the new version gets a taste")}`,
+      other: `${S("spec", "kind: HTTPRoute")}
+${S("spec", "metadata: { name: team-b-route, namespace: team-b }")}
+${S("spec", "spec:")}
+${S("spec", "  parentRefs: [{ name: mcu-gw, namespace: default }]")}
+
+${S("sys", "listener http:  allowedRoutes.namespaces.from:")} ${S("bad", "Same")}
+status.parents[0]:  ${S("bad", "Accepted=False  NotAllowedByListeners")}
+${S("sys", "$ curl -H 'Host: b.mcu.com' localhost:$PORT/")}   ${S("bad", "404")}`,
+      allow: `${S("spec", "    allowedRoutes:")}
+${S("spec", "      namespaces:")}
+${S("ok", "        from: Selector")}
+${S("ok", "        selector: { matchLabels: { shared-gateway: \"true\" } }")}
+${S("sys", "$ kubectl label namespace team-b default shared-gateway=true")}
+status.parents[0]:  ${S("ok", "Accepted=True")}
+${S("sys", "$ curl -H 'Host: b.mcu.com' localhost:$PORT/")}   ${S("ok", "200")}`,
+      nob: `${S("bad", "  - backendRefs: [{ name: svc-sheild, port: 8080 }]")}
+${S("sys", "$ kubectl get httproute shield-host -o yaml | grep -B2 -A3 ResolvedRefs")}
+    reason: ${S("bad", "BackendNotFound")}
+    status: ${S("bad", '"False"')}
+    type: ResolvedRefs
+${S("sys", "Accepted is still True: the route is attached")}
+${S("sys", "$ curl -H 'Host: shield.mcu.com' localhost:$PORT/")}   ${S("bad", "500")}`,
+      nobfix: `${S("spec", "  - backendRefs: [{ name: svc-shield, port: 8080 }]")}
+${S("sys", "$ kubectl apply -f routes.yml")}
+httproute.gateway.networking.k8s.io/shield-host configured
+status.parents[0]:  ${S("ok", "Accepted=True  ResolvedRefs=True")}
+${S("sys", "$ curl -H 'Host: shield.mcu.com' localhost:$PORT/")}   ${S("ok", "200")}`,
+    };
+    K8sLab.scene($("gateway-scene"), {
+      id: "gateway", label: "A client, the Gateway's proxy and the controller outside; in the cluster a GatewayClass, and in Namespace default a Gateway, HTTPRoutes and two Services; an HTTPRoute in Namespace team-b",
+      size: { w: 636, h: 740 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["gc", "nsd", "nsb"] },
+        { id: "nsd", label: "Namespace default", members: ["gw", "rt", "svcS", "svcH"], narrow: { label: "ns default" } },
+        { id: "nsb", label: "Namespace team-b", members: ["rt2"], narrow: { label: "ns team-b" } },
+      ],
+      nodes: [
+        { id: "ctrl", x: 60, y: 356, kind: "controller", icon: "controller", label: "Controller", sub: "cloud-provider-kind", badgeAt: [0, -50] },
+        { id: "proxy", x: 60, y: 516, kind: "extnet", icon: "lb", label: "Gateway proxy", sub: "listener :80", badgeAt: [0, 76] },
+        { id: "client", x: 60, y: 676, kind: "extnet", icon: "client", label: "Client", sub: "curl", badgeAt: [118, 0] },
+        { id: "gc", x: 262, y: 140, kind: "spec", icon: "doc", label: "GatewayClass", sub: "cloud-provider-kind", badgeAt: [150, 0] },
+        { id: "gw", x: 262, y: 356, kind: "spec", icon: "doc", label: "Gateway", sub: "mcu-gw", badgeAt: [0, -50] },
+        { id: "rt", x: 452, y: 356, kind: "spec", icon: "doc", label: "HTTPRoutes", sub: "shield-host", badgeAt: [0, -50] },
+        { id: "svcS", x: 452, y: 516, kind: "svcnet", icon: "service", label: "svc-shield", sub: "→ Pod shield" },
+        { id: "svcH", x: 452, y: 660, kind: "svcnet", icon: "service", label: "svc-hydra", sub: "→ Pod hydra" },
+        { id: "rt2", x: 574, y: 150, kind: "spec", icon: "doc", label: "HTTPRoute", sub: "team-b-route", badgeAt: [0, 76] },
+      ],
+      wires: [
+        { id: "gw-gc", from: "gw", to: "gc", dashed: true, labelOffset: [62, 0] },
+        { id: "gw-ctrl", from: "gw", to: "ctrl", dashed: true },
+        { id: "ctrl-proxy", from: "ctrl", to: "proxy" },
+        { id: "c-proxy", from: "client", to: "proxy" },
+        { id: "rt-gw", from: "rt", to: "gw", labelOffset: [0, 16] },
+        { id: "rt2-gw", from: "rt2", to: "gw", labelOffset: [0, -12] },
+        { id: "rt-svcS", from: "rt", to: "svcS", dashed: true },
+        { id: "px-svcS", from: "proxy", to: "svcS", labelOffset: [0, -14] },
+        { id: "px-svcH", from: "proxy", to: "svcH", labelOffset: [0, 16] },
+      ],
+      packets: {
+        ref: { kind: "spec", label: "a reference: this object points at that one" },
+        watch: { kind: "controller", label: "the controller watches and programs" },
+        req: { kind: "extnet", label: "an HTTP request" },
+      },
+      metrics: [
+        { id: "routes", label: "Routes attached", kind: "actual" },
+        { id: "addr", label: "Address" },
+        { id: "cond", label: "Condition" },
+        { id: "code", label: "HTTP status" },
+      ],
+      detailTitle: "YAML and status", detailClass: "wire",
+      state: { nodes: { gw: hide, proxy: hide, rt: hide, rt2: hide }, wires: { "rt-svcS": hide } },
+      steps: [
+        { name: "Class", title: "GatewayClass: who implements Gateways here",
+          body: ["The <b>infrastructure provider</b> (a cloud, a platform team, here cloud-provider-kind) brings a controller and a <b>GatewayClass</b> that names it.", "It is cluster-wide, like an IngressClass. Its status says <code>Accepted: True</code> when a controller has claimed it.", "You normally only read it: <code>kubectl get gatewayclass</code>."],
+          metrics: nums(0, "–", "Accepted", "–"), detail: D.cls,
+          state: { focus: ["gc", "ctrl"], nodes: { gc: { badge: "infrastructure provider", badgeTone: "plumbing" } } } },
+        { name: "Gateway", title: "Gateway: the entry point, written by the cluster operator",
+          body: ["The <b>cluster operator</b> creates a <b>Gateway</b>: which class builds it, and its <b>listeners</b>: here HTTP on port 80.", "<code>allowedRoutes</code> says who may attach routes. <code>from: Same</code> (the default): only routes from the Gateway's own Namespace.", "A Gateway is a request for real infrastructure: a proxy or a load balancer."],
+          changes: [["+", "Gateway <code>mcu-gw</code>: class cloud-provider-kind, listener http :80"]],
+          metrics: nums(0, "–", "–", "–"), detail: D.gw,
+          state: { focus: ["gw", "gc"], nodes: { gw: { hidden: false, badge: "cluster operator", badgeTone: "plumbing" } }, wires: { "gw-gc": { label: "gatewayClassName" } },
+            flows: [{ wire: "gw-gc", packet: "ref", count: 1, period: 2.4 }] } },
+        { name: "Program", title: "The controller builds it and reports back",
+          body: ["The controller watches for Gateways of its class. It starts a proxy for this one and configures the listener.", "Then it writes the result into the Gateway's <b>status</b>: an address, and the condition <code>Programmed: True</code>.", "No guessing from an empty column: every object in this API says what happened to it."],
+          changes: [["+", "a proxy, address 10.89.0.11"], ["~", "Gateway: Programmed = True"]],
+          metrics: nums(0, ADDR, "Programmed", "–"), detail: D.prog,
+          state: { focus: ["gw", "ctrl", "proxy"], nodes: { gw: { hidden: false, badge: "Programmed", badgeTone: "actual" }, proxy: { hidden: false, badge: ADDR, badgeTone: "extnet" } },
+            cycle: 7, flows: [{ wire: "gw-ctrl", packet: "watch", once: true, period: 1.2 }, { wire: "ctrl-proxy", packet: "watch", once: true, delay: 1.3, period: 1 }, { wire: "-gw-ctrl", packet: "watch", once: true, delay: 2.4, period: 1.2 }] } },
+        { name: "Route", title: "HTTPRoute: the app developer attaches a route",
+          body: ["The <b>application developer</b> creates an <b>HTTPRoute</b> next to the app: <code>parentRefs</code> names the Gateway, <code>hostnames</code> the host, <code>backendRefs</code> the Service.", "The Gateway's listener allows routes from this Namespace, so the route <b>attaches</b>: status <code>Accepted: True</code>.", "The Service exists: <code>ResolvedRefs: True</code>. The controller programs the proxy."],
+          changes: [["+", "HTTPRoute <code>shield-host</code> → svc-shield:8080"]],
+          metrics: nums(1, ADDR, "Accepted", "–"), detail: D.rt,
+          state: { focus: ["rt", "gw", "svcS"], nodes: { ...UP, rt: { hidden: false, badge: "application developer", badgeTone: "plumbing" } }, wires: { "rt-gw": { label: "parentRefs" }, "rt-svcS": { hidden: false, label: "backendRefs", labelOffset: [54, 22], narrow: { labelOffset: [54, 12] } } },
+            flows: [{ wire: "rt-gw", packet: "ref", count: 1, period: 2.4 }, { wire: "rt-svcS", packet: "ref", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Request", title: "One request through the Gateway",
+          body: ["The client sends <code>GET /</code> with <code>Host: shield.mcu.com</code> to the Gateway's address.", "The proxy picks the listener (port 80), then the route whose hostname matches, then the rule (no <code>matches</code> = every path).", "It forwards to the backend <code>svc-shield</code>, port 8080, and so to the Pod."],
+          metrics: nums(1, ADDR, "Accepted", 200), detail: D.req,
+          state: { focus: ["client", "proxy", "svcS"], nodes: { ...UP, client: { badge: "Host: shield.mcu.com", badgeTone: "extnet" } },
+            flows: [{ path: ["c-proxy", "px-svcS"], packet: "req", count: 2, period: 3 }] } },
+        { name: "hydra", title: "A second route, a second hostname",
+          body: ["Another HTTPRoute, <code>hydra-host</code>, for <code>hydra.mcu.com</code> → <code>svc-hydra</code>.", "It attaches to the same Gateway: same address, same listener.", "Each app (or team) owns its own small route object. Nobody edits a shared rules file."],
+          changes: [["+", "HTTPRoute <code>hydra-host</code> → svc-hydra:8080"]],
+          metrics: nums(2, ADDR, "Accepted", 200), detail: D.hydra,
+          state: { focus: ["client", "proxy", "rt", "svcH"], nodes: { ...UP, rt: { hidden: false, sub: "+ hydra-host" }, client: { badge: "Host: hydra.mcu.com", badgeTone: "extnet" } },
+            flows: [{ path: ["c-proxy", "px-svcH"], packet: "req", count: 2, period: 3 }] } },
+        { name: "Paths", title: "Path rules, and a rewrite that is part of the API",
+          body: ["A third route, <code>mcu-paths</code>, for host <code>mcu.com</code>: <code>PathPrefix /shield</code> → svc-shield, <code>PathPrefix /hydra</code> → svc-hydra.", "The filter <code>URLRewrite</code> with <code>ReplacePrefixMatch: /</code> strips the prefix: the app receives <code>/</code>.", "With Ingress this was the annotation <code>nginx.ingress.kubernetes.io/rewrite-target</code>, understood by one controller only."],
+          tip: { label: "Good to know", html: "URLRewrite is an <b>Extended</b> feature: check that your implementation supports it. The route's status tells you." },
+          changes: [["+", "HTTPRoute <code>mcu-paths</code>: 2 rules with URLRewrite"]],
+          metrics: nums(3, ADDR, "Accepted", 200), detail: D.paths,
+          state: { focus: ["client", "proxy", "rt", "svcS"], nodes: { ...UP, rt: { hidden: false, sub: "+ mcu-paths", badge: "filters: URLRewrite", badgeTone: "spec" }, client: { badge: "mcu.com/shield", badgeTone: "extnet" } },
+            flows: [{ path: ["c-proxy", "px-svcS"], packet: "req", count: 2, period: 3 }] } },
+        { name: "Split", tag: "technique", title: "Traffic splitting with weights",
+          body: ["One rule, two backends, each with a <code>weight</code>: 90 and 10.", "About nine of ten requests go to the first Service, one to the second. Raise the second step by step: a <b>canary release</b>.", "Ingress has no field for this. In Gateway API it is one line."],
+          metrics: nums(3, ADDR, "Accepted", 200), detail: D.split,
+          state: { focus: ["client", "proxy", "rt", "svcS", "svcH"], nodes: { ...UP, rt: { hidden: false, sub: "weights 90 / 10" } }, wires: { "px-svcS": { label: "90%" }, "px-svcH": { label: "10%" } },
+            flows: [{ wire: "c-proxy", packet: "req", count: 3, period: 2.4 }, { wire: "px-svcS", packet: "req", count: 3, period: 2.4, phase: 0.3 }, { wire: "px-svcH", packet: "req", count: 1, period: 7, phase: 0.6 }] } },
+        { name: "Other ns", tag: "problem", title: "Break it: a route from a Namespace that is not allowed",
+          body: ["Team B creates an HTTPRoute in their Namespace <code>team-b</code> and points it at <code>mcu-gw</code> in <code>default</code>.", "The listener says <code>allowedRoutes.namespaces.from: Same</code>. The route is <b>not attached</b>: <code>Accepted: False</code>, reason <code>NotAllowedByListeners</code>.", "Naming a Gateway is not enough. The Gateway must allow you: the operator stays in control of the entry point."],
+          changes: [["!", "HTTPRoute <code>team-b-route</code>: Accepted = False"]],
+          metrics: nums(3, ADDR, { value: "NotAllowed…", tone: "fail" }, { value: 404, tone: "fail" }), detail: D.other,
+          state: { focus: ["rt2", "gw"], nodes: { ...UP, rt2: { hidden: false, tone: "fail", badge: "Accepted: False", badgeTone: "fail" }, gw: { hidden: false, badge: "from: Same", badgeTone: "spec" } },
+            groups: { nsb: { tone: "fail" } }, wires: { "rt2-gw": { label: "parentRefs", tone: "fail", cut: true } } } },
+        { name: "Allow", tag: "fix", title: "Fix: the operator opens the listener to chosen Namespaces",
+          body: ["On the listener: <code>from: Selector</code> with a label selector, and that label on the Namespaces that may attach (<code>from: All</code> would allow every Namespace).", "Now Team B's route is accepted. They still cannot change the Gateway itself: RBAC keeps Gateways with the platform team.", "A backend in <i>another</i> Namespace would need one more permission: a ReferenceGrant there."],
+          changes: [["~", "allowedRoutes: Same → Selector (shared-gateway=true)"], ["~", "team-b-route: Accepted = True"]],
+          metrics: nums(4, ADDR, "Accepted", 200), detail: D.allow,
+          state: { focus: ["rt2", "gw"], nodes: { ...UP, rt2: { hidden: false, badge: "Accepted: True", badgeTone: "actual" }, gw: { hidden: false, badge: "from: Selector", badgeTone: "spec" } }, wires: { "rt2-gw": { label: "parentRefs" } },
+            flows: [{ wire: "rt2-gw", packet: "ref", count: 1, period: 2.4 }] } },
+        { name: "No backend", tag: "problem", title: "Break it: a backendRef that does not resolve",
+          body: ["A typo in <code>shield-host</code>: <code>svc-sheild</code>. The route is still attached (<code>Accepted: True</code>).", "But <code>ResolvedRefs: False</code>, reason <code>BackendNotFound</code>. Requests for that rule are answered with <b>500</b>.", "Two conditions, two questions: \"am I attached?\" and \"do my references exist?\"."],
+          changes: [["!", "shield-host: ResolvedRefs = False (BackendNotFound)"]],
+          metrics: nums(4, ADDR, { value: "BackendNot…", tone: "fail" }, { value: 500, tone: "fail" }), detail: D.nob,
+          state: { focus: ["rt", "svcS", "client", "proxy"], nodes: { ...UP, rt2: show, rt: { hidden: false, tone: "fail", badge: "svc-sheild ?", badgeTone: "fail" }, client: { badge: "Host: shield.mcu.com", badgeTone: "extnet" } },
+            wires: { "rt-svcS": { hidden: false, tone: "fail", cut: true }, "px-svcS": { tone: "fail", cut: true } }, flows: [{ wire: "c-proxy", packet: "req", count: 2, period: 2.6 }] } },
+        { name: "Resolve", tag: "fix", title: "Fix: name a Service that exists",
+          body: ["Correct the name and apply. <code>ResolvedRefs</code> turns True and the proxy is reprogrammed.", "The habit to keep: after every apply, read the conditions.", "<code>kubectl describe httproute &lt;name&gt;</code> prints them under Status → Parents."],
+          changes: [["~", "backendRef svc-sheild → svc-shield"], ["~", "ResolvedRefs = True"]],
+          metrics: nums(4, ADDR, "ResolvedRefs", 200), detail: D.nobfix,
+          state: { focus: ["rt", "svcS", "client", "proxy"], nodes: { ...UP, rt2: show, rt: { hidden: false, badge: "ResolvedRefs: True", badgeTone: "actual" } }, wires: { "rt-svcS": show },
+            flows: [{ path: ["c-proxy", "px-svcS"], packet: "req", count: 2, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "03-05");
+
+  /* ── 4. does a route attach: a "👁 See it" explainer (figure kind "html") ──
+     ref = the Gateway named in parentRefs · ns = the route's Namespace · from = the listener's allowedRoutes.namespaces.from · label = 1 when the route's Namespace carries the selector's label
+     lhost / rhost = the listener's and the route's hostname ("" = any) · backend = 1 when the backend Service exists */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const GATEWAY = "mcu-gw", GATEWAY_NS = "default";
+    const hostsOverlap = (listener, route) => {
+      if (!listener || !route) return true;
+      if (listener === route) return true;
+      if (listener.startsWith("*.")) { const suffix = listener.slice(1); return route.endsWith(suffix) && route.length > suffix.length; }
+      return false;
+    };
+    const model = (S) => {
+      const found = S.ref === GATEWAY;
+      const allowed = S.from === "All" || (S.from === "Same" && S.ns === GATEWAY_NS) || (S.from === "Selector" && Boolean(S.label));
+      const overlap = hostsOverlap(S.lhost, S.rhost);
+      const at = !found ? 1 : !allowed ? 2 : !overlap ? 3 : !S.backend ? 4 : 5;
+      const accepted = at >= 4;
+      const text = at === 1 ? "no status at all" : at === 2 ? "Accepted=False (NotAllowedByListeners)" : at === 3 ? "Accepted=False (NoMatchingListenerHostname)" : at === 4 ? "Accepted=True · ResolvedRefs=False (BackendNotFound)" : "Accepted=True · ResolvedRefs=True";
+      const why = at === 1 ? `no Gateway named "${S.ref}" in that Namespace: no controller ever looks at the route` : at === 2 ? `the listener allows routes from ${S.from === "Same" ? "its own Namespace only" : "labeled Namespaces only"}, and the route is in ${S.ns}`
+        : at === 3 ? `the listener serves ${S.lhost}, the route asks for ${S.rhost}` : at === 4 ? "attached, but requests get 500 until the Service exists" : "attached, and traffic flows";
+      return { found, allowed, overlap, at, accepted, ok: at === 5, text, why };
+    };
+    K8sLab.explain($("attach-rule"), {
+      says: `Writing <code>parentRefs</code> is only a request to attach. The route is attached when three things are true at once; a fourth decides whether traffic then gets anywhere. The route's status tells you which one failed.`,
+      readAloud: [
+        ["a route is attached when", { say: "parent refs", key: "parent" }, "names an existing Gateway, and a listener", { say: "allows", key: "allow" }, "the route's Namespace, and", { say: "the hostnames", key: "host" }, "overlap"],
+        ["then traffic flows when", { say: "the backend refs", key: "backend" }, "resolve to real Services"],
+      ],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "parentRefs"), name: "the route's side", key: "parent", means: "<code>spec.parentRefs[]</code> on the HTTPRoute: name (and optionally namespace, sectionName, port) of a Gateway.", example: "name: mcu-gw" },
+        { symbol: P("controller", "allowedRoutes"), name: "the Gateway's side", key: "allow", means: "<code>listeners[].allowedRoutes.namespaces.from</code>: Same (default), All, or Selector with a label selector. Also <code>kinds</code>: which route kinds.", example: "from: Same" },
+        { symbol: P("extnet", "hostnames"), name: "both sides", key: "host", means: "The listener's <code>hostname</code> and the route's <code>hostnames</code>. Either may be left out (= any). A wildcard covers one or more labels in front.", example: "*.mcu.com ∩ shield.mcu.com" },
+        { symbol: P("svcnet", "backendRefs"), name: "where traffic goes", key: "backend", means: "<code>rules[].backendRefs[]</code>: Services in the route's Namespace (or elsewhere with a ReferenceGrant).", example: "svc-shield:8080" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> <code>Accepted</code> answers "am I attached to this parent?". <code>ResolvedRefs</code> answers "do the things I point at exist, and may I use them?". Read both, under <code>status.parents[]</code>.`,
+      parts: [
+        { key: "parent", fig: "parent", means: "The app team asks.", depends: "the route's author" },
+        { key: "allow", fig: "allow", means: "The platform team permits.", depends: "the Gateway's author" },
+        { key: "host", fig: "host", means: "No route can take a hostname the listener does not serve.", depends: "both" },
+        { key: "backend", fig: "backend", means: "The last hop.", depends: "the Service existing" },
+      ],
+      figureTitle: "Check one route",
+      figure: { kind: "html", label: "Four checks on an HTTPRoute: the parent exists, the listener allows its Namespace, the hostnames overlap, the backend resolves; then its status",
+        data: () => ({ ref: "mcu-gw", ns: "default", from: "Same", label: 0, lhost: "", rhost: "shield.mcu.com", backend: 1 }), stages: ["parent", "allow", "host", "backend", "status"], digits: 0,
+        render: (S, shown, h) => {
+          const M = model(S), st = (k) => (shown < k ? "off" : M.at === k ? "bad" : M.at < k ? "skip" : "win");
+          return h.cmd(`HTTPRoute in ns ${S.ns} · parentRefs: ${S.ref} · hostnames: ${S.rhost || "(any)"}`)
+            + h.row({ fig: "parent", at: 1, n: 1, label: "parentRefs", kind: "spec", state: st(1), value: M.found ? `Gateway <code>${GATEWAY}</code> exists in ns ${GATEWAY_NS}` : `no Gateway <code>${h.esc(S.ref)}</code>` })
+            + h.row({ fig: "allow", at: 2, n: 2, label: "allowedRoutes", kind: "controller", state: st(2), value: `<code>from: ${S.from}</code> · route in ns <code>${S.ns}</code>${S.from === "Selector" ? (S.label ? " (labeled)" : " (not labeled)") : ""}` })
+            + h.row({ fig: "host", at: 3, n: 3, label: "hostnames", kind: "extnet", state: st(3), value: `listener <code>${S.lhost || "any"}</code> · route <code>${S.rhost || "any"}</code>` })
+            + h.row({ fig: "backend", at: 4, n: 4, label: "backendRefs", kind: "svcnet", state: st(4), value: S.backend ? "<code>svc-shield:8080</code> exists" : "<code>svc-sheild</code>: no such Service" })
+            + (shown >= 5 ? h.out({ fig: "status", at: 5, tone: M.ok ? "" : "bad", html: `<code>${h.esc(M.text)}</code>`, note: h.esc(M.why) }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { status: M.text, why: M.why, "status.before": B.text }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "attached", kind: M.accepted ? "actual" : "fail", value: M.accepted ? "yes" : "no", before: B && B.accepted !== M.accepted ? (B.accepted ? "yes" : "no") : undefined },
+          { label: "traffic", kind: M.ok ? "actual" : "fail", value: M.ok ? "flows" : "none", before: B && B.ok !== M.ok ? (B.ok ? "flows" : "none") : undefined }]; } },
+      steps: [
+        { stage: "parent", title: "The parent", html: `Does <code>parentRefs</code> name a Gateway that exists?` },
+        { stage: "allow", title: "Allowed?", html: `Does a listener of that Gateway allow routes from the route's Namespace?` },
+        { stage: "host", title: "Hostnames", html: `Do the listener's hostname and the route's hostnames overlap?` },
+        { stage: "backend", title: "Backends", html: `Do the Services in <code>backendRefs</code> exist?` },
+        { stage: "status", title: "Status", html: `<b>{status}</b>: {why}.` },
+      ],
+      whatIf: [
+        { label: "the route is in Namespace team-b", set: { ns: "team-b" }, step: 4, html: `<b>{status}</b> (before: {status.before}): {why}. Break-it A.` },
+        { label: "team-b + from: All", set: { ns: "team-b", from: "All" }, step: 4, html: `Every Namespace may attach: <b>{status}</b>. Simple, and it lets anyone with a Namespace claim hostnames on this Gateway.` },
+        { label: "team-b + from: Selector, Namespace labeled", set: { ns: "team-b", from: "Selector", label: 1 }, step: 4, html: `Only Namespaces that carry the label: <b>{status}</b>. The usual choice for a shared Gateway.` },
+        { label: "listener hostname *.mcu.com, route for shield.example.org", set: { lhost: "*.mcu.com", rhost: "shield.example.org" }, step: 4, html: `<b>{status}</b>: {why}. A route cannot bring its own hostname to a listener that is limited to another domain.` },
+        { label: "listener hostname *.mcu.com, route for shield.mcu.com", set: { lhost: "*.mcu.com" }, step: 4, html: `The wildcard covers the route's hostname: <b>{status}</b>.` },
+        { label: "parentRefs: mcu-gateway (a typo)", set: { ref: "mcu-gateway" }, step: 4, html: `<b>{status}</b>: {why}. An empty <code>status.parents</code> is itself the clue.` },
+        { label: "backendRefs: svc-sheild (a typo)", set: { backend: 0 }, step: 4, html: `<b>{status}</b>: {why}. Break-it B.` },
+      ],
+      whatIfReset: "Back to shield-host in Namespace default",
+      whatIfHint: "Pick one. The red row is the check that fails; rows after it are not reached.",
+      why: [
+        `<b>Why must both sides agree?</b> With Ingress, anyone who could create an Ingress could claim any hostname on the shared controller. Here the entry point's owner decides who may attach, and each team decides what its routes do.`,
+        `<b>Why is the default <code>Same</code>?</b> Safe by default: a new Gateway serves only its own Namespace until its owner opens it.`,
+        `<b>Why two conditions?</b> "Not attached" and "attached but pointing at nothing" need different people to fix them: the operator, or the app developer.`,
+      ],
+      again: [
+        { href: "#gateway-9", label: "Scene, step 9", note: "the route from team-b." },
+        { href: "#gateway-11", label: "Scene, step 11", note: "the backend that does not resolve." },
+        { href: "03-04-ingress-hands-on.html#classes", label: "03-04: which controller takes an Ingress", note: "the one-sided version of this check." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

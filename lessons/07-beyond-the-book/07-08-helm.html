@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-08 · Helm: packaging apps</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The objects Helm creates: blue. Chart, values and release records (what you ask for): orange.
+       Deployed and Ready: green. The helm CLI, the API server, the registry: gray. Red only where a release is broken or has drifted. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 08 · ~60 min</span>
+  <h1>Helm: packaging apps</h1>
+  <p class="lede">A real app is ten or twenty YAML files that must be applied together, differ a little per environment, and need to be upgraded and rolled back as one thing. <b>Helm</b> is the package manager for that: a <b>chart</b> is the package, your <b>values</b> are the settings, a <b>release</b> is one installed copy, and every change to it is a numbered <b>revision</b>.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the objects a release creates</span>
+    <span class="chip c-spec">desired state: chart, values, the release record</span>
+    <span class="chip c-actual">actual state: deployed, Ready</span>
+    <span class="chip c-plumbing">plumbing: the helm CLI, the API server, the registry</span>
+    <span class="chip c-fail">failure: a broken upgrade, a release that drifted</span>
+  </div>
+  <p class="muted small">Beyond the book. The book mentions Helm twice and runs no Helm command: storage plugins come "via a Helm chart or YAML installer" (<a href="../04-state-and-config/04-01-storage-theory.html#csi">04-01</a>) and Helm charts are among the files to scan for mistakes (<a href="../05-api-and-security/05-09-supply-chain.html">05-09</a>); here in full. Helm is not downloaded while this course is built: the commands below are from the Helm 4 documentation, and you run them in the lab.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="helm-flow">1. See it: chart + values → release → revisions</h2>
+  <div class="card">
+    <div id="helm-scene"></div>
+    <p class="muted small">Helm is a program on your machine (or in a CI job). Nothing of Helm runs in the cluster. It renders YAML locally, sends it to the API server like <code>kubectl</code> does, and stores a record of each revision as a Secret in the release's Namespace.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Chart</h4><p>A folder (or a <code>.tgz</code>) with YAML <b>templates</b>, default <b>values</b> and a <code>Chart.yaml</code>. Versioned. The thing you share.</p></div>
+    <div class="card"><h4>Release</h4><p>One installation of a chart in one Namespace, with a name you pick. The same chart can be installed many times: <code>web-dev</code>, <code>web-prod</code>.</p></div>
+    <div class="card"><h4>Revision</h4><p>Every install, upgrade and rollback of a release gets the next number. Helm keeps the rendered manifest of each, so it can go back.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p><code>kubectl apply -f</code> on a folder has no memory. Which files belong together? What did the previous version look like? Which objects must be deleted because the new version no longer has them? And prod needs 5 replicas where dev needs 1.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Linux has <code>dnf</code> and <code>apt</code>: one name, one version, install, upgrade, remove. Helm brings that to Kubernetes, plus templates so that one package fits many environments.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Almost every third-party component ships as a chart: ingress and gateway controllers, cert-manager, Prometheus, CSI drivers, Argo CD. Even if you never write a chart, you will install and upgrade them.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="anatomy">3. Inside a chart</h2>
+  <p class="code-label">helm create web, cleaned up</p>
+  <pre class="code">web/
+├── Chart.yaml            <span class="cm"># name, version, appVersion (required)</span>
+├── values.yaml           <span class="cm"># the default settings</span>
+├── values.schema.json    <span class="cm"># optional: a JSON Schema that validates values</span>
+├── charts/               <span class="cm"># dependencies (subcharts)</span>
+├── crds/                 <span class="cm"># CustomResourceDefinitions: plain YAML, installed first</span>
+└── templates/
+    ├── _helpers.tpl      <span class="cm"># named template snippets (files starting with _ render nothing)</span>
+    ├── deployment.yaml
+    ├── service.yaml
+    ├── configmap.yaml
+    └── NOTES.txt         <span class="cm"># text printed after install</span></pre>
+  <p class="code-label">Chart.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: v2            <span class="cm"># the chart format (v2 = Helm 3 and later)</span>
+<span class="k">name</span>: web
+<span class="k">description</span>: The shop's web front end
+<span class="k">type</span>: application         <span class="cm"># or "library": only helpers, cannot be installed</span>
+<span class="k">version</span>: 0.3.0            <span class="cm"># the CHART's version (SemVer). Bump it on every change to the chart</span>
+<span class="k">appVersion</span>: "1.4"         <span class="cm"># the APP's version. Information only; quote it</span>
+<span class="k">dependencies</span>:             <span class="cm"># optional subcharts</span>
+- <span class="k">name</span>: redis
+  <span class="k">version</span>: "20.x"
+  <span class="k">repository</span>: oci://registry.example.com/charts
+  <span class="k">condition</span>: redis.enabled</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>apiVersion</td><td>chart format version</td><td>required</td><td><code>v2</code>. This is <b>not</b> a Kubernetes API version.</td></tr>
+      <tr><td>name</td><td>the chart's name</td><td>required</td><td>Also the file name of the package and the last part of its OCI address.</td></tr>
+      <tr><td>version</td><td>the chart's own version</td><td>required</td><td>What <code>--version</code> selects and what a registry tag is made from. Two different charts with the same version = nobody knows what is installed.</td></tr>
+      <tr><td>appVersion</td><td>version of the application inside</td><td>none</td><td>"Not related to the <code>version</code> field." Charts often use it as the default image tag: <code>.Chart.AppVersion</code>.</td></tr>
+      <tr><td>type</td><td><code>application</code> or <code>library</code></td><td>application</td><td></td></tr>
+      <tr><td>dependencies[]</td><td>other charts this one needs</td><td>none</td><td><code>helm dependency update</code> downloads them into <code>charts/</code> and writes <code>Chart.lock</code>. <code>condition</code> names a value that switches one off.</td></tr>
+      <tr><td>kubeVersion</td><td>a SemVer range of Kubernetes versions the chart supports</td><td>none</td><td>Install fails on a cluster outside the range.</td></tr>
+    </table>
+  </div>
+  <p class="code-label">templates/deployment.yaml (Go template syntax inside YAML)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: {{ .Release.Name }}
+  <span class="k">labels</span>:
+    {{- include "web.labels" . | nindent 4 }}
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: {{ .Values.replicaCount }}
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>: { app.kubernetes.io/instance: {{ .Release.Name }} }
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>: { app.kubernetes.io/instance: {{ .Release.Name }} }
+      <span class="k">annotations</span>:
+        <span class="k">checksum/config</span>: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: web
+        <span class="k">image</span>: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        {{- with .Values.resources }}
+        <span class="k">resources</span>:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>{{ … }}</td><td>an action: Helm replaces it with a value before anything is sent to the cluster</td><td>The file is text to Helm, not YAML. A template that renders to broken YAML fails at render time.</td></tr>
+      <tr><td>.Values.replicaCount</td><td>a value: from <code>values.yaml</code>, your <code>-f</code> files or <code>--set</code></td><td>A name that does not exist renders as nothing (<code>replicas:</code> with no number). <code>helm lint --strict</code> and a values schema catch that.</td></tr>
+      <tr><td>.Release.Name · .Release.Namespace · .Release.IsUpgrade</td><td>built-in facts about this release</td><td>Naming objects after the release lets the chart be installed more than once in one Namespace.</td></tr>
+      <tr><td>.Chart.AppVersion · .Chart.Version</td><td>fields of <code>Chart.yaml</code> (first letter in capitals)</td><td></td></tr>
+      <tr><td>| default … · | quote · | sha256sum</td><td>a pipeline: the value on the left goes through the function on the right</td><td><code>default</code> gives a fallback when the value is empty.</td></tr>
+      <tr><td>{{- … }} · nindent 4</td><td><code>-</code> trims the whitespace before the action; <code>nindent</code> starts a new line and indents the text by n spaces</td><td>YAML is indentation. Most broken charts are a wrong <code>nindent</code>.</td></tr>
+      <tr><td>include "web.labels" .</td><td>inserts a named template from <code>_helpers.tpl</code></td><td>One place for the labels every object shares.</td></tr>
+      <tr><td>with … end · if … end · range … end</td><td>blocks: only if set, conditions, loops</td><td></td></tr>
+      <tr><td>checksum/config</td><td>a hash of the rendered ConfigMap as a Pod annotation</td><td>Config changed → hash changed → Pod template changed → rolling update. Without it, changed config does not restart Pods (<a href="../04-state-and-config/04-03-configmaps.html#update">04-03</a>). Kustomize solves the same problem with name suffixes (<a href="07-09-kustomize.html">07-09</a>).</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="values">4. Values: who wins</h2>
+  <p class="code-label">values.yaml (the chart's defaults) and values-prod.yaml (yours)</p>
+  <pre class="code"><span class="cm"># values.yaml</span>
+<span class="k">replicaCount</span>: 1
+<span class="k">image</span>:
+  <span class="k">repository</span>: nginx
+  <span class="k">tag</span>: ""                  <span class="cm"># empty = use Chart.yaml's appVersion</span>
+<span class="k">message</span>: "hello from dev"
+<span class="k">resources</span>: {}
+---
+<span class="cm"># values-prod.yaml: only what differs</span>
+<span class="k">replicaCount</span>: 3
+<span class="k">message</span>: "hello from prod"
+<span class="k">resources</span>:
+  <span class="k">requests</span>: { cpu: 50m, memory: 32Mi }</pre>
+  <div class="formula wrap rule" id="values-rule">
+    <span class="eq">the value used = the first of: <span class="s-spec" data-sym="set">--set</span> (the last one given) → <span class="s-spec" data-sym="file">-f files</span> (the last file given first) → <span class="s-plumbing" data-sym="reuse">the release's earlier values</span> (only with --reuse-values) → <span class="s-workload" data-sym="chart">the chart's values.yaml</span></span>
+  </div>
+  <p class="muted small">Maps are merged key by key, so <code>values-prod.yaml</code> lists only what differs. Lists are replaced whole. <code>--set a.b=c</code> writes one key; <code>--set-string</code> forces a string (<code>"1.30"</code> stays "1.30"); <code>--set-file key=path</code> reads the value from a file. What a release really uses: <code>helm get values web</code> (yours) and <code>helm get values web --all</code> (merged with the defaults).</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="commands">5. The commands</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Command</th><th>What it does</th><th>Flags worth knowing</th></tr>
+      <tr><td>helm template web ./web -f values-prod.yaml</td><td>renders the chart to YAML on your screen. Nothing is sent anywhere</td><td>The first thing to run on any chart: read what it would create. <code>--show-only templates/deployment.yaml</code> for one file.</td></tr>
+      <tr><td>helm lint ./web</td><td>checks the chart for mistakes</td><td><code>--strict</code> turns warnings into errors.</td></tr>
+      <tr><td>helm install web ./web -n shop</td><td>creates release <code>web</code> in Namespace <code>shop</code>: revision 1</td><td><code>--create-namespace</code> · <code>-f</code>, <code>--set</code> · <code>--version 0.3.0</code> for a chart from a registry · <code>--dry-run=client|server</code> (default <code>none</code>).</td></tr>
+      <tr><td>helm upgrade web ./web -n shop</td><td>renders again, applies the difference, deletes objects the chart no longer has: next revision</td><td><code>--install</code> (<code>-i</code>): install if the release does not exist. <code>helm upgrade --install</code> is the one command CI pipelines use for both.</td></tr>
+      <tr><td>--wait</td><td>how long Helm waits before it calls the release successful</td><td>Default <code>hookOnly</code>: Helm does <b>not</b> wait for your Pods. A bare <code>--wait</code> means <code>watcher</code>: wait until the resources are ready, up to <code>--timeout</code> (default <code>5m0s</code>). <code>--wait-for-jobs</code> includes Jobs.</td></tr>
+      <tr><td>--rollback-on-failure</td><td>if the upgrade fails, go back to the last good revision automatically</td><td>Implies <code>--wait</code>. Helm 3 called it <code>--atomic</code> (still accepted, with a warning).</td></tr>
+      <tr><td>helm list -n shop · helm status web -n shop</td><td>releases in a Namespace · one release's state and notes</td><td><code>helm list -A</code> for all Namespaces; <code>-a</code> also shows failed and pending ones.</td></tr>
+      <tr><td>helm history web -n shop</td><td>all revisions with status and description</td><td>Helm keeps the last 10 (<code>--history-max</code>, 0 = no limit).</td></tr>
+      <tr><td>helm rollback web 2 -n shop</td><td>applies the manifest of revision 2 again, as a <b>new</b> revision</td><td>Without a number: the previous revision.</td></tr>
+      <tr><td>helm get manifest|values|notes|all web</td><td>what a revision contains</td><td><code>--revision 2</code> for an older one.</td></tr>
+      <tr><td>helm uninstall web -n shop</td><td>deletes the release's objects and its history</td><td><code>--keep-history</code> keeps the records (status <code>uninstalled</code>).</td></tr>
+      <tr><td>helm show values|chart|readme &lt;chart&gt;</td><td>inspect a chart before installing it</td><td>Works on folders, packages and <code>oci://</code> addresses.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Diff before you upgrade</h4><p>Helm has no built-in diff command. Three ways: <code>helm upgrade … --dry-run=server</code> prints what would be applied; <code>helm template … | kubectl diff -f -</code> compares the render with the live cluster (<a href="../01-big-picture/01-03-declarative-model.html">01-03</a>); the community plugin <b>helm-diff</b> adds <code>helm diff upgrade web ./web -f values-prod.yaml</code>, a colored diff against the last revision.</p></div>
+    <div class="card"><h4>Status words</h4><p><code>deployed</code> (the current revision) · <code>superseded</code> (an older one) · <code>failed</code> · <code>pending-install</code> / <code>pending-upgrade</code> / <code>pending-rollback</code> (an operation is running, or Helm was killed in the middle) · <code>uninstalled</code>.</p></div>
+    <div class="card"><h4>"deployed" is not "healthy"</h4><p>Without <code>--wait</code>, <code>deployed</code> means "the API server accepted the objects". The Pods may be in <code>ImagePullBackOff</code>. Scene step 7 shows it.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="storage">6. Where a release lives</h2>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>The release record</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>One Secret per revision in the release's Namespace: <code>sh.helm.release.v1.web.v3</code>, type <code>helm.sh/release.v1</code>. Inside (compressed): the chart, your values, the rendered manifest.</dd>
+        <dt>Why built</dt><dd>Helm 2 kept this in a privileged in-cluster server called Tiller. Since Helm 3 there is no server: the cluster's own storage and RBAC do the job.</dd>
+        <dt>Where</dt><dd><code>kubectl get secrets -n shop -l owner=helm</code>. Labels: <code>name</code>, <code>version</code> (the revision), <code>status</code>.</dd>
+        <dt>How</dt><dd><code>helm list</code>, <code>history</code> and <code>rollback</code> read these Secrets. Delete them and Helm no longer knows the release, though its objects keep running.</dd>
+        <dt>Not for</dt><dd>Hiding things: anyone who can read Secrets in the Namespace can read every value you passed, passwords included.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>How Helm marks its objects</h4>
+      <p>Every object of a release carries the label <code>app.kubernetes.io/managed-by: Helm</code> and the annotations <code>meta.helm.sh/release-name</code> and <code>meta.helm.sh/release-namespace</code>.</p>
+      <p>An object with the same name that Helm did not create makes the install fail ("exists and cannot be imported into the current release"). <code>--take-ownership</code> adopts it.</p>
+      <h4>What Helm never touches</h4>
+      <p>CRDs in <code>crds/</code>: installed once, never upgraded, never deleted. PersistentVolumeClaims made by a StatefulSet's <code>volumeClaimTemplates</code> (<a href="../04-state-and-config/04-05-statefulset-theory.html#volumes">04-05</a>). Objects annotated <code>helm.sh/resource-policy: keep</code>.</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="oci">7. Sharing charts: OCI registries</h2>
+  <p>A chart package is stored in the same kind of registry as a container image (<a href="../00-containers/00-02-images-registries.html">00-02</a>): same login, same tags, same digests.</p>
+  <pre class="code"><span class="pr">$ </span>helm package ./web                                         <span class="cm"># → web-0.3.0.tgz (name and version from Chart.yaml)</span>
+<span class="pr">$ </span>helm registry login registry.example.com -u me              <span class="cm"># a host name, not a URL</span>
+<span class="pr">$ </span>helm push web-0.3.0.tgz oci://registry.example.com/charts   <span class="cm"># no chart name, no tag: Helm adds both</span>
+<span class="pr">$ </span>helm show values oci://registry.example.com/charts/web --version 0.3.0
+<span class="pr">$ </span>helm install web oci://registry.example.com/charts/web --version 0.3.0 -n shop
+<span class="pr">$ </span>helm install web oci://registry.example.com/charts/web@sha256:&lt;digest&gt; -n shop   <span class="cm"># pinned to exact bytes</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>oci://host/path</td><td>marks a registry address</td><td>On push: the path <b>without</b> the chart's name. On install: with the name. There is no <code>helm repo add</code> for OCI.</td></tr>
+      <tr><td>--version</td><td>the chart version = the tag</td><td>Left out: the newest. Pin it, as you pin image tags.</td></tr>
+      <tr><td>@sha256:…</td><td>install by digest</td><td>A tag can be moved to other content; a digest cannot. Helm refuses a chart whose digest does not match.</td></tr>
+      <tr><td>helm repo add · helm repo update</td><td>the older way: an HTTP server with an <code>index.yaml</code></td><td>Still common: <code>helm repo add jetstack https://charts.jetstack.io</code>, then <code>helm install cert-manager jetstack/cert-manager</code>. Find charts on Artifact Hub.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="v4">8. Helm 4: what changed from Helm 3</h2>
+  <p>Helm 4 is the current major version (the course's install guide pins v4.3.2). Charts written for Helm 3 (<code>apiVersion: v2</code>) install unchanged. Most tutorials still show Helm 3 flags.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Topic</th><th>Helm 3</th><th>Helm 4</th></tr>
+      <tr><td>how objects are applied</td><td>client-side three-way merge: old manifest, new manifest, live object</td><td><b>server-side apply</b> for new installs: the API server merges and tracks which manager owns which field. Upgrades keep the release's earlier method (<code>--server-side</code> defaults to <code>auto</code>), so releases created by Helm 3 stay client-side.</td></tr>
+      <tr><td>waiting</td><td><code>--wait</code> with Helm's own readiness logic</td><td>kstatus, the same status library Flux and kubectl-based tools use: <code>--wait=watcher</code>. Values <code>watcher</code>, <code>hookOnly</code> (default), <code>legacy</code>.</td></tr>
+      <tr><td>--atomic</td><td>roll back on failure</td><td>renamed <code>--rollback-on-failure</code>. The old flag works and warns.</td></tr>
+      <tr><td>--force</td><td>delete and recreate on conflict</td><td>renamed <code>--force-replace</code>. New: <code>--force-conflicts</code> takes over fields that another manager owns (server-side apply).</td></tr>
+      <tr><td>post-renderers</td><td>any executable: <code>--post-renderer ./kustomize.sh</code></td><td>must be a <b>plugin</b>, named with <code>--post-renderer</code>.</td></tr>
+      <tr><td>plugins</td><td>executables</td><td>a new plugin system, optionally WebAssembly-based (the sandbox of Module 06); plugin types CLI, getter, post-renderer.</td></tr>
+      <tr><td>helm registry login</td><td>accepted a URL</td><td>the host name only.</td></tr>
+      <tr><td>OCI</td><td>install by tag</td><td>also by digest.</td></tr>
+      <tr><td>charts</td><td><code>apiVersion: v2</code></td><td>v2 stays. A v3 chart format exists as an experiment (<code>HELM_EXPERIMENTAL_CHART_V3</code>): not for production.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Also new: values spread over several YAML documents, content-based chart caching, a stable Go SDK. The Helm 3 → 4 change is far smaller than 2 → 3 (which removed Tiller).</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="more">9. Hooks, tests and dependencies</h2>
+  <div class="grid">
+    <div class="card"><h4>Hooks</h4><p>A template with the annotation <code>helm.sh/hook: pre-upgrade</code> (or <code>pre-install</code>, <code>post-install</code>, <code>pre-delete</code>, …) runs at that moment, usually a Job (<a href="07-04-jobs-cronjobs.html">07-04</a>): a database migration before the new Pods start. Helm waits for hooks even with the default <code>--wait=hookOnly</code>.</p></div>
+    <div class="card"><h4>Tests</h4><p><code>helm test web</code> runs the chart's Pods annotated <code>helm.sh/hook: test</code>: a small check that the release answers.</p></div>
+    <div class="card"><h4>Subcharts</h4><p>A dependency's values live under its name: <code>redis.auth.enabled: false</code> in your values. <code>global:</code> values reach every subchart. Each subchart is one more thing you did not write and must upgrade.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="questions">10. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I see what a chart will do before I trust it?</h4><p><code>helm show values</code> for its settings, <code>helm template</code> for the YAML. Read the RBAC objects and anything in <code>kube-system</code>. A chart is code that runs with your permissions.</p></div>
+    <div class="card"><h4>Why did my manual change disappear, or not?</h4><p>Helm compares its own renders, not the whole live object. A field you changed with <code>kubectl edit</code> may survive an upgrade (Helm 3's merge leaves fields alone that the chart did not change) or stop it with a conflict (server-side apply). Either way the release no longer matches its values: scene steps 9 and 10.</p></div>
+    <div class="card"><h4>Where do secrets go?</h4><p>Not in <code>values.yaml</code> in Git, and remember that values are readable in the release Secret. Reference an existing Secret by name (<code>existingSecret: db-creds</code>) and manage that Secret another way (<a href="07-12-gitops.html">07-12</a>).</p></div>
+    <div class="card"><h4>Helm or Kustomize?</h4><p>Helm: you <b>distribute</b> an app to people with different needs, or you want releases with history and rollback. Kustomize (<a href="07-09-kustomize.html">07-09</a>): you own the YAML and need a few differences per environment. Many teams use both: charts from vendors, Kustomize for their own apps.</p></div>
+    <div class="card"><h4>Is a rollback always safe?</h4><p>It restores the Kubernetes objects. It does not undo a database migration that a hook ran, and it does not bring back deleted PersistentVolumes.</p></div>
+    <div class="card"><h4>What is stuck in <code>pending-upgrade</code>?</h4><p>A Helm process died mid-operation and the record still says "running". <code>helm history</code>, then <code>helm rollback web &lt;last deployed revision&gt;</code>.</p></div>
+  </div>
+  <div class="callout">
+    <strong>When NOT to use Helm</strong>
+    One Deployment and one Service that only you deploy: plain YAML or Kustomize is easier to read and to review. Templates that turn every field into a value: nobody can tell what the chart does any more. As a secrets store. And as a controller: Helm acts only when you run it; it does not watch the cluster or repair drift. Something that must reconcile all the time needs an operator or GitOps (<a href="07-12-gitops.html">07-12</a>).
+  </div>
+
+  <!-- ─────────────────────────────── 11 -->
+  <h2 id="hands-on">11. Hands-on: one chart, four revisions</h2>
+  <p>Install Helm first: step 4 of the course's install guide (a single binary, checked against its checksum). The chart is a local folder: nothing else is downloaded.</p>
+  <pre class="code"><span class="pr">$ </span>helm version --short
+<span class="out">v4.3.2+g…</span>
+<span class="pr">$ </span>helm lint ./web
+<span class="out">==&gt; Linting ./web
+1 chart(s) linted, 0 chart(s) failed</span>
+<span class="pr">$ </span>helm template web ./web | head -20                       <span class="cm"># read the YAML first</span>
+<span class="pr">$ </span>helm install web ./web -n helm-lab --create-namespace
+<span class="out">NAME: web
+NAMESPACE: helm-lab
+STATUS: deployed
+REVISION: 1</span>
+<span class="pr">$ </span>helm upgrade web ./web -n helm-lab -f values-prod.yaml --wait
+<span class="out">Release "web" has been upgraded. Happy Helming!</span>
+<span class="pr">$ </span>helm history web -n helm-lab
+<span class="out">REVISION  UPDATED                   STATUS      CHART      APP VERSION  DESCRIPTION
+1         Wed Dec  2 10:05:11 2026  superseded  web-0.3.0  1.4          Install complete
+2         Wed Dec  2 10:07:40 2026  deployed    web-0.3.0  1.4          Upgrade complete</span>
+<span class="pr">$ </span>kubectl -n helm-lab get secrets -l owner=helm
+<span class="out">NAME                        TYPE                 DATA   AGE
+sh.helm.release.v1.web.v1   helm.sh/release.v1   1      3m
+sh.helm.release.v1.web.v2   helm.sh/release.v1   1      40s</span>
+<span class="pr">$ </span>helm get values web -n helm-lab
+<span class="out">USER-SUPPLIED VALUES:
+message: hello from prod
+replicaCount: 3
+resources:
+  requests:
+    cpu: 50m
+    memory: 32Mi</span></pre>
+  <p class="muted small">Example output (the exact wording of Helm's messages may differ in your version). <code>helm get values</code> prints <b>everything you supplied</b> (the whole <code>values-prod.yaml</code>, as YAML), not the chart's defaults; add <code>--all</code> to see the merged result.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. An upgrade that "succeeds" and breaks the app</strong>
+    <pre class="code"><span class="pr">$ </span>helm upgrade web ./web -n helm-lab -f values-prod.yaml --set image.tag=does-not-exist
+<span class="out">Release "web" has been upgraded. Happy Helming!</span>
+<span class="pr">$ </span>kubectl -n helm-lab get pods
+<span class="out">NAME                   READY   STATUS             RESTARTS   AGE
+web-5d8f7c6b9c-7xk2q   1/1     Running            0          4m
+web-5d8f7c6b9c-m9wzv   1/1     Running            0          4m
+web-5d8f7c6b9c-tq4hn   1/1     Running            0          4m
+web-6f7d9f5b47-8hj5d   0/1     ImagePullBackOff   0          30s</span></pre>
+    Helm did not wait, so revision 3 is <code>deployed</code>. The Deployment's rolling update protects you: the old Pods keep serving (<a href="../02-workloads/02-08-rolling-updates.html">02-08</a>).
+    <b>Fix:</b> <code>helm rollback web 2 -n helm-lab</code>, then <code>helm history</code>: revision 4, "Rollback to 2". <b>Better:</b> run the same bad upgrade with <code>--rollback-on-failure --timeout 1m</code>: Helm waits, gives up after a minute, rolls back by itself and exits with an error your pipeline can see.
+  </div>
+  <div class="tryit">
+    <strong>B. Drift: a change behind Helm's back</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n helm-lab scale deployment web --replicas=1
+<span class="pr">$ </span>helm get values web -n helm-lab                  <span class="cm"># still says replicaCount: 3</span>
+<span class="pr">$ </span>helm status web -n helm-lab                      <span class="cm"># still "deployed": Helm does not look at the live objects</span></pre>
+    The cluster and the release record now disagree, and no Helm command tells you.
+    <b>Fix:</b> the values file is the truth. <code>helm template web ./web -f values-prod.yaml | kubectl diff -n helm-lab -f -</code> shows the difference; <code>helm upgrade web ./web -n helm-lab -f values-prod.yaml</code> applies the values again (if it stops with a conflict on <code>.spec.replicas</code>, add <code>--force-conflicts</code>).
+  </div>
+  <div class="tryit">
+    <strong>C. A typo in a value name</strong>
+    <code>helm upgrade web ./web -n helm-lab --set replicacount=5</code> (lower-case c). Helm accepts it: an unknown value is just an unused value. Nothing changes, and no error.
+    <b>Fix:</b> <code>helm get values web</code> shows the stray key. A <code>values.schema.json</code> with <code>"additionalProperties": false</code> makes Helm reject it.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>helm uninstall web -n helm-lab
+<span class="pr">$ </span>kubectl delete namespace helm-lab</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: what is in a chart, where rendering happens, and where a release is remembered. Each number is a step of <a href="#helm-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Chart</b> = templates + default values + <code>Chart.yaml</code> (<code>version</code> = the chart, <code>appVersion</code> = the app). <b>Release</b> = one installed copy. <b>Revision</b> = one install, upgrade or rollback.</li>
+      <li>Helm renders on your machine and applies through the API server. No Helm component runs in the cluster.</li>
+      <li>Values: <code>--set</code> beats <code>-f</code> files (the last file wins) beats the chart's <code>values.yaml</code>.</li>
+      <li><code>helm template</code> first. Then <code>helm upgrade --install … --wait --rollback-on-failure</code>. <code>helm history</code>, <code>helm rollback</code>.</li>
+      <li>Each revision is a Secret <code>sh.helm.release.v1.&lt;name&gt;.v&lt;n&gt;</code> in the Namespace; the last 10 are kept.</li>
+      <li>Without <code>--wait</code>, <code>deployed</code> only means "accepted by the API server".</li>
+      <li>Charts are shared as OCI artifacts: <code>helm push</code>, <code>helm install oci://…</code> with <code>--version</code> or a digest.</li>
+      <li>Helm 4: server-side apply for new installs, kstatus waiting, <code>--rollback-on-failure</code> and <code>--force-replace</code> instead of <code>--atomic</code> and <code>--force</code>.</li>
+      <li>Helm acts only when you run it: it does not detect or repair drift.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-08_helm/</code></strong>
+    You finish a small local chart (<code>web/</code>: Chart.yaml, values, three templates), render it with <code>helm template</code>, install it, upgrade it with <code>values-prod.yaml</code>, break it with an image tag that does not exist, and roll back.
+    <code>check.py</code> reads what Helm leaves in the cluster: the release Secrets with their revision and status labels, the Deployment's Helm labels, replicas and image, and the ConfigMap. Helm itself is installed by you first (the install guide's step 4); the lab downloads no chart.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book mentions Helm in passing and runs no Helm command: a CSI plugin's provider "usually distributes the plugin via a Helm chart or YAML installer" (ch 11, page 163), and "scanning your Dockerfiles, Kubernetes YAML files, Helm charts" belongs in a pipeline (ch 17, page 278). The book installs everything with <code>kubectl apply -f</code>.
+    Everything in this lesson is added on top of the book. The book was written when Helm 3 was current; today: Helm 4.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 163, 278 ·
+      <a href="https://helm.sh/docs/overview/">helm.sh: Helm 4 overview</a> (server-side apply for new installs; flag renames <code>--atomic</code> → <code>--rollback-on-failure</code>, <code>--force</code> → <code>--force-replace</code>; post-renderers as plugins; registry login by domain; kstatus; Wasm plugins; install by OCI digest; charts v3 experimental) ·
+      <a href="https://helm.sh/docs/helm/helm_upgrade/">helm.sh: helm upgrade</a> (<code>--wait</code> values and the <code>hookOnly</code> default; <code>--timeout</code> 5m0s; <code>--history-max</code> 10; <code>--server-side</code> auto; <code>--dry-run</code>; <code>--reuse-values</code>, <code>--reset-values</code>; "the rightmost file wins"; <code>--take-ownership</code>) ·
+      <a href="https://helm.sh/docs/topics/charts/">helm.sh: Charts</a> (the directory layout; required <code>apiVersion</code>, <code>name</code>, <code>version</code>; "the appVersion field is not related to the version field"; dependencies; CRDs are never upgraded or deleted; schema files) ·
+      <a href="https://helm.sh/docs/topics/registries/">helm.sh: Use OCI-based registries</a> (the commands; push without basename and tag; digests) ·
+      <a href="https://helm.sh/docs/chart_template_guide/">helm.sh: Chart Template Guide</a> ·
+      <a href="https://github.com/helm/helm/releases/tag/v4.3.2">Helm v4.3.2 release</a> ·
+      <a href="https://github.com/databus23/helm-diff">helm-diff plugin</a> ·
+      <a href="https://kubernetes.io/docs/reference/using-api/server-side-apply/">kubernetes.io: Server-Side Apply</a> (field managers, conflicts).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-07-networkpolicy.html"><small>◀ Back</small>07-07 · NetworkPolicy: firewalling the Pod network</a>
+    <a class="next" href="07-09-kustomize.html"><small>Next ▶</small>07-09 · Kustomize: overlays without templates</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-08-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a chart is pulled, rendered, installed, upgraded, broken, rolled back (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const nums = (rev, status, tag, ready) => ({ rev, status, tag, ready });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const once = (wire, packet, delay) => ({ wire, packet, once: true, delay: delay || 0, period: 1.4 });
+    const DETAIL = [
+      `web/
+  Chart.yaml         ${S("spec", "name: web   version: 0.3.0   appVersion: \"1.4\"")}
+  values.yaml        ${S("spec", "replicaCount: 1   image.repository: nginx   image.tag: \"\"")}
+  templates/         deployment.yaml  service.yaml  configmap.yaml  _helpers.tpl  NOTES.txt
+${S("sys", "nothing here is valid Kubernetes YAML yet: the templates hold {{ … }} gaps")}`,
+      `${S("sys", "$ helm pull oci://registry.example.com/charts/web --version 0.3.0")}
+Pulled: registry.example.com/charts/web:0.3.0
+Digest: sha256:9f2c…
+${S("sys", "# or skip the pull: helm install web oci://registry.example.com/charts/web --version 0.3.0")}
+${S("sys", "# a chart in a registry is an OCI artifact, next to your container images")}`,
+      `${S("sys", "$ helm template web ./web -f values-prod.yaml")}
+kind: Deployment
+metadata: { name: ${S("spec", "web")}, labels: { app.kubernetes.io/managed-by: Helm } }
+spec:
+  replicas: ${S("spec", "3")}                         ${S("sys", "# {{ .Values.replicaCount }}")}
+  …   image: "nginx:${S("spec", "1.4")}"               ${S("sys", "# tag empty → .Chart.AppVersion")}
+${S("sys", "# printed on your screen. The cluster has not heard of it.")}`,
+      `${S("sys", "$ helm install web ./web -n shop -f values-prod.yaml")}
+${S("sys", "→ API server: server-side apply, field manager \"helm\"")}
+configmap/web-config   ${S("ok", "created")}
+service/web            ${S("ok", "created")}
+deployment.apps/web    ${S("ok", "created")}       ${S("sys", "# in the order Helm sorts kinds: config before workloads")}`,
+      `NAME: web   NAMESPACE: shop   ${S("ok", "STATUS: deployed")}   REVISION: 1
+${S("sys", "$ kubectl -n shop get secrets -l owner=helm")}
+sh.helm.release.v1.web.v1   helm.sh/release.v1   1
+${S("sys", "# inside: chart + values + rendered manifest. This Secret IS the release.")}
+${S("sys", "$ helm list -n shop")}        web   shop   1   deployed   web-0.3.0   1.4`,
+      `${S("sys", "$ helm upgrade web ./web -n shop -f values-prod.yaml --set image.tag=1.5 --wait")}
+Release "web" has been upgraded.
+${S("sys", "$ helm history web -n shop")}
+1   superseded   web-0.3.0   Install complete
+2   ${S("ok", "deployed")}     web-0.3.0   Upgrade complete
+${S("sys", "# only the Deployment changed: a rolling update to nginx:1.5")}`,
+      `${S("sys", "$ helm upgrade web ./web -n shop -f values-prod.yaml --set image.tag=1.55")}     ${S("sys", "# a typo, and no --wait")}
+Release "web" has been upgraded.            ${S("bad", "# Helm is satisfied")}
+${S("sys", "$ kubectl -n shop get pods")}
+web-5d8f7c6b9c-…   1/1   Running            ${S("sys", "× 3   (old ReplicaSet, still serving)")}
+web-6f7d9f5b47-…   ${S("bad", "0/1   ImagePullBackOff")}
+${S("sys", "$ helm status web")}   STATUS: ${S("bad", "deployed")}   REVISION: 3`,
+      `${S("sys", "$ helm rollback web 2 -n shop")}
+Rollback was a success!
+${S("sys", "$ helm history web -n shop")}
+2   superseded   Upgrade complete
+3   superseded   Upgrade complete
+4   ${S("ok", "deployed")}     Rollback to 2          ${S("sys", "# a NEW revision with revision 2's manifest")}
+${S("sys", "# next time:  helm upgrade … --rollback-on-failure --timeout 2m")}`,
+      `${S("sys", "$ kubectl -n shop scale deployment web --replicas=1")}       ${S("sys", "# \"just for a moment\"")}
+${S("sys", "$ helm get values web -n shop")}
+replicaCount: ${S("spec", "3")}
+${S("sys", "$ kubectl -n shop get deploy web")}     READY ${S("bad", "1/1")}
+${S("sys", "$ helm status web -n shop")}            STATUS: deployed      ${S("bad", "# Helm does not look")}`,
+      `${S("sys", "$ helm template web ./web -f values-prod.yaml | kubectl diff -n shop -f -")}
+${S("bad", "-  replicas: 1")}
+${S("ok", "+  replicas: 3")}
+${S("sys", "$ helm upgrade web ./web -n shop -f values-prod.yaml")}        ${S("sys", "# revision 5: the values, applied again")}
+${S("sys", "# a conflict on .spec.replicas (another field manager owns it)? add --force-conflicts")}`,
+      `${S("sys", "$ helm uninstall web -n shop")}
+release "web" uninstalled
+${S("sys", "gone:")}  deployment, service, configmap, and the Secrets sh.helm.release.v1.web.v1 … v5
+${S("sys", "kept:")}  CRDs from crds/ · PVCs of a StatefulSet · objects with helm.sh/resource-policy: keep
+${S("sys", "# --keep-history leaves the records, status \"uninstalled\"")}`,
+    ];
+    K8sLab.scene($("helm-scene"), {
+      id: "helm", label: "A chart registry, your machine with a chart and the helm CLI, and a cluster with the API server and a Namespace that holds the release Secret and the release's objects",
+      size: { w: 640, h: 520 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "machine", label: "Your machine or a CI job", members: ["chart", "cli"], narrow: { label: "Your machine" } },
+        { id: "cluster", label: "Cluster", members: ["api", "ns"] },
+        { id: "ns", label: "Namespace shop", members: ["rel", "objs"] },
+      ],
+      nodes: [
+        { id: "reg", x: 300, y: 48, kind: "plumbing", icon: "registry", label: "OCI registry", sub: "charts next to images", labelAt: "right" },
+        { id: "chart", x: 90, y: 200, kind: "spec", icon: "doc", label: "Chart + values", sub: "templates, values.yaml" },
+        { id: "cli", x: 90, y: 400, kind: "plumbing", icon: "tool", label: "helm", sub: "renders, then applies" },
+        { id: "api", x: 300, y: 400, kind: "plumbing", icon: "apiserver", label: "API server", sub: "stores everything" },
+        { id: "rel", x: 510, y: 250, kind: "spec", icon: "secret", label: "Release Secret", sub: "one per revision" },
+        { id: "objs", x: 510, y: 420, kind: "workload", icon: "deployment", label: "Release objects", sub: "Deployment, Service, …" },
+      ],
+      wires: [
+        { id: "pull", from: "reg", to: "chart", labelAt: 0.5, labelOffset: [-26, -10] },
+        { id: "render", from: "chart", to: "cli", labelOffset: [34, 0] },
+        { id: "apply", from: "cli", to: "api", labelOffset: [0, -12] },
+        { id: "store", from: "api", to: "rel", labelAt: 0.5, labelOffset: [-28, -8] },
+        { id: "make", from: "api", to: "objs", labelOffset: [0, 14] },
+      ],
+      packets: {
+        chart: { kind: "spec", label: "chart, values, rendered manifest" },
+        ok: { kind: "actual", label: "created · deployed" },
+        no: { kind: "fail", label: "a broken or unseen change" },
+      },
+      metrics: [
+        { id: "rev", label: "Revision" },
+        { id: "status", label: "Release" },
+        { id: "tag", label: "Image tag", kind: "spec" },
+        { id: "ready", label: "Ready Pods", kind: "actual" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { rel: { hidden: true }, objs: { hidden: true } } },
+      steps: [
+        { name: "Chart", title: "A chart: templates with gaps, and values to fill them",
+          body: ["A chart is a folder: <code>Chart.yaml</code> (name and version), <code>templates/</code> (YAML with <code>{{ … }}</code> gaps) and <code>values.yaml</code> (the defaults for those gaps).", "You add your own values on top: a file per environment, or <code>--set</code>.", "So far nothing has touched a cluster."],
+          metrics: nums("–", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["chart"], nodes: { chart: { badge: "web 0.3.0" } } } },
+        { name: "Pull", title: "Charts are shared through an OCI registry",
+          body: ["A packaged chart (<code>web-0.3.0.tgz</code>) is pushed to the same kind of registry as container images.", "<code>helm pull</code> or <code>helm install oci://…</code> fetches it by version (the tag) or by digest.", "Your own chart can simply be a local folder: then this step does not happen."],
+          changes: [["+", "chart <code>web:0.3.0</code> on your machine"]],
+          metrics: nums("–", "–", "–", "–"), detail: DETAIL[1],
+          state: { focus: ["reg", "chart"], nodes: { chart: { badge: "web 0.3.0" } }, wires: { pull: quiet("helm pull") }, flows: [once("pull", "chart")], cycle: 4 } },
+        { name: "Render", title: "helm renders: templates + values = plain YAML",
+          body: ["Helm fills every gap: <code>{{ .Values.replicaCount }}</code> becomes <code>3</code>, an empty <code>image.tag</code> falls back to the chart's <code>appVersion</code>.", "<code>helm template</code> stops here and prints the result. Use it to read what a chart will create.", "This happens on your machine. The cluster is not involved."],
+          changes: [["+", "a rendered manifest: 3 objects"]],
+          metrics: nums("–", "–", "1.4", "–"), detail: DETAIL[2],
+          state: { focus: ["chart", "cli"], nodes: { chart: { badge: "web 0.3.0" }, cli: { badge: "helm template" } }, wires: { render: quiet("render") }, flows: [once("render", "chart")], cycle: 4 } },
+        { name: "Install", title: "helm install: the manifest goes to the API server",
+          body: ["<code>helm install web ./web -n shop</code> sends the rendered objects to the API server, like <code>kubectl apply</code> would.", "Helm 4 uses server-side apply for new releases: the API server records that the manager <code>helm</code> owns these fields.", "From here on it is plain Kubernetes: the Deployment controller makes a ReplicaSet, the scheduler places Pods."],
+          changes: [["+", "Deployment, Service, ConfigMap in <code>shop</code>"]],
+          metrics: nums(1, "installing", "1.4", "0 / 3"), detail: DETAIL[3],
+          state: { nodes: { cli: { badge: "helm install" }, objs: { hidden: false, badge: "creating" } },
+            wires: { apply: quiet("apply") }, flows: [once("apply", "chart"), once("make", "ok", 1.2)], cycle: 5 } },
+        { name: "Release", title: "The release record: a Secret in the Namespace",
+          body: ["Helm also writes one Secret: <code>sh.helm.release.v1.web.v1</code>. It holds the chart, your values and the rendered manifest of revision 1.", "That Secret is all the memory Helm has. <code>helm list</code>, <code>history</code> and <code>rollback</code> read it.", "No Helm server runs in the cluster."],
+          changes: [["+", "release <code>web</code>, revision 1, <code>deployed</code>"]],
+          metrics: nums(1, "deployed", "1.4", "3 / 3"), detail: DETAIL[4],
+          state: { nodes: { rel: { hidden: false, badge: "v1 deployed", badgeTone: "actual" }, objs: { hidden: false, ...okB("3/3 Ready") } },
+            wires: { store: quiet("record") }, flows: [once("apply", "chart"), once("store", "chart", 1.2)], cycle: 5 } },
+        { name: "Upgrade", title: "helm upgrade: render again, apply the difference",
+          body: ["A new image tag: <code>helm upgrade web ./web --set image.tag=1.5 --wait</code>.", "Helm renders with the new values, applies it, and deletes objects that the new render no longer contains. Here only the Deployment changes: a rolling update.", "Revision 2 is <code>deployed</code>; revision 1 becomes <code>superseded</code> and stays as a rollback target."],
+          changes: [["~", "revision 1 → 2"], ["~", "image tag 1.4 → 1.5"]],
+          metrics: nums(2, "deployed", "1.5", "3 / 3"), detail: DETAIL[5],
+          state: { nodes: { cli: { badge: "helm upgrade" }, rel: { hidden: false, ...okB("v2 deployed") }, objs: { hidden: false, ...okB("3/3 Ready") } },
+            wires: { apply: quiet("apply") }, flows: [once("render", "chart"), once("apply", "chart", 1.2), once("store", "chart", 2.4), once("make", "ok", 2.4)], cycle: 6 } },
+        { name: "Bad tag", tag: "problem", title: "Break it: Helm says \"upgraded\", the Pods say ImagePullBackOff",
+          body: ["A typo: <code>--set image.tag=1.55</code>. No <code>--wait</code>.", "The API server accepts the Deployment, so Helm records revision 3 as <code>deployed</code> and exits with success. Your pipeline is green.", "The new Pod cannot pull its image. Only the rolling update's rules keep the old Pods serving."],
+          changes: [["!", "revision 3 <code>deployed</code>, new Pods <code>ImagePullBackOff</code>"]],
+          metrics: nums(3, bad("deployed?"), bad("1.55"), "3 / 3"), detail: DETAIL[6],
+          state: { groups: { ns: { tone: "fail", label: "Namespace shop · rollout stuck" } },
+            nodes: { cli: { badge: "exit 0" }, rel: { hidden: false, badge: "v3 deployed" }, objs: { hidden: false, tone: "fail", badge: "ImagePullBackOff", badgeTone: "fail" } },
+            wires: { make: { tone: "fail" } }, flows: [{ wire: "make", packet: "no", count: 1, period: 2.4 }] } },
+        { name: "Rollback", tag: "fix", title: "Fix: helm rollback, and next time let Helm wait",
+          body: ["<code>helm rollback web 2</code> applies the stored manifest of revision 2 again, as revision 4.", "The Deployment goes back to tag 1.5; the stuck Pod is removed.", "With <code>--rollback-on-failure</code> (and its implied <code>--wait</code>) Helm would have watched the rollout, timed out, and done this by itself with a failing exit code."],
+          changes: [["~", "revision 3 → 4 (\"Rollback to 2\")"], ["~", "image tag 1.55 → 1.5"]],
+          metrics: nums(4, "deployed", "1.5", "3 / 3"), detail: DETAIL[7],
+          state: { nodes: { cli: { badge: "helm rollback" }, rel: { hidden: false, ...okB("v4 = v2 again") }, objs: { hidden: false, ...okB("3/3 Ready") } },
+            wires: { store: quiet("read v2") }, flows: [once("-store", "chart"), once("make", "ok", 1.4)], cycle: 5 } },
+        { name: "Drift", tag: "problem", title: "Break it: a change behind Helm's back",
+          body: ["Someone runs <code>kubectl scale deployment web --replicas=1</code>.", "The release record still says 3. <code>helm status</code> still says <code>deployed</code>: Helm never looks at the live objects unless you run an upgrade.", "Chart, values and cluster no longer tell the same story, and nothing alerts you."],
+          changes: [["!", "live replicas 1, values say 3"]],
+          metrics: nums(4, "deployed", "1.5", bad("1 / 1")), detail: DETAIL[8],
+          state: { focus: ["api", "rel", "objs"], nodes: { api: { badge: "kubectl scale" }, rel: { hidden: false, badge: "says 3 replicas" }, objs: { hidden: false, tone: "fail", badge: "1 replica", badgeTone: "fail" } },
+            wires: { make: { tone: "fail", ...quiet("edited by hand") } }, flows: [{ wire: "make", packet: "no", count: 1, period: 2.4 }] } },
+        { name: "Re-apply", tag: "fix", title: "Fix: the values are the truth; apply them again",
+          body: ["<code>helm template … | kubectl diff -f -</code> shows what differs between the chart's render and the cluster.", "<code>helm upgrade</code> with the same values puts the 3 replicas back, as revision 5.", "Helm repairs only when someone runs it. A tool that runs it for you, all the time, is GitOps (07-12)."],
+          changes: [["~", "revision 4 → 5"], ["~", "replicas 1 → 3"]],
+          metrics: nums(5, "deployed", "1.5", "3 / 3"), detail: DETAIL[9],
+          state: { nodes: { cli: { badge: "helm upgrade" }, rel: { hidden: false, ...okB("v5 deployed") }, objs: { hidden: false, ...okB("3/3 Ready") } },
+            flows: [once("render", "chart"), once("apply", "chart", 1.2), once("make", "ok", 2.4)], cycle: 6 } },
+        { name: "Uninstall", title: "helm uninstall: objects and history go together",
+          body: ["<code>helm uninstall web</code> deletes every object in the release's manifest and then the release Secrets.", "A few things stay on purpose: CRDs from <code>crds/</code>, PersistentVolumeClaims created by a StatefulSet, and anything annotated <code>helm.sh/resource-policy: keep</code>.", "This is what a folder of YAML cannot do: remove exactly what one version of an app created."],
+          changes: [["-", "Deployment, Service, ConfigMap"], ["-", "5 release Secrets"]],
+          metrics: nums("–", "uninstalled", "–", "–"), detail: DETAIL[10],
+          state: { focus: ["cli", "api"], nodes: { cli: { badge: "helm uninstall" } }, wires: { apply: quiet("delete") }, flows: [once("apply", "chart")], cycle: 4 } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-08");
+
+  /* ── 4. which value wins: a "👁 See it" explainer (figure kind "chain": the first place that says something wins) ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("values-rule"), {
+      says: `One setting, for example <code>replicaCount</code>, can be given in several places. Helm looks from the most specific place to the most general one and takes the <b>first</b> place that says something.`,
+      readAloud: ["the value used is the first of:", { say: "the set flag,", key: "set" }, "then", { say: "the values files, last file first,", key: "file" }, "then", { say: "the release's earlier values,", key: "reuse" }, "then", { say: "the chart's values dot yaml", key: "chart" }],
+      symbolsTitle: "Places",
+      symbols: [
+        { symbol: P("spec", "--set"), name: "one key on the command line", key: "set", means: "The most specific place. Several <code>--set</code> for the same key: the last one wins.", example: "--set replicaCount=2" },
+        { symbol: P("spec", "-f file"), name: "a values file (--values)", key: "file", means: "Several files: \"the rightmost file wins\". Put the general file first, the environment's file last.", example: "-f base.yaml -f prod.yaml" },
+        { symbol: P("plumbing", "--reuse-values"), name: "the values of the release's last revision", key: "reuse", means: "Only on <code>helm upgrade</code>, and only when you ask for it. Without the flag, an upgrade that passes any value starts again from the chart's defaults.", example: "what helm get values shows" },
+        { symbol: P("workload", "values.yaml"), name: "the chart's defaults", key: "chart", means: "The fallback, written by the chart's author.", example: "replicaCount: 1" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> maps are merged key by key, so each place only needs the keys it changes. A list (for example <code>env:</code> entries) is replaced whole by the winning place.`,
+      parts: [
+        { key: "set", fig: "set", means: "For one-off changes and CI (an image tag).", depends: "the command line" },
+        { key: "file", fig: "f2 f1", means: "For everything you want reviewed and kept in Git.", depends: "your repository" },
+        { key: "reuse", fig: "reuse", means: "Convenient, and the usual cause of \"where does this value come from?\"", depends: "the release Secret" },
+        { key: "chart", fig: "chart", means: "What you get if you say nothing.", depends: "the chart version" },
+      ],
+      figureTitle: "Find the value of replicaCount",
+      figure: { kind: "chain", label: "Four places that can set replicaCount, asked from the command line down to the chart's defaults",
+        data: () => ({ set: "", f2: "3", f1: "2", reuse: "", chart: "1", typo: "", f2name: "values-prod.yaml", f1name: "values-base.yaml" }),
+        command: (d) => `helm upgrade web ./web${d.f1 ? ` -f ${d.f1name}` : ""}${d.f2 ? ` -f ${d.f2name}` : ""}${d.set ? ` --set replicaCount=${d.set}` : ""}${d.typo ? ` --set replicacount=${d.typo}` : ""}${d.reuse ? " --reuse-values" : ""}`,
+        rows: [
+          { key: "set", label: "<code>--set replicaCount=…</code>", kind: "spec", value: (d) => d.set, show: (d) => `replicaCount=${d.set}` },
+          { key: "f2", label: "the <b>last</b> <code>-f</code> file on the command line", kind: "spec", value: (d) => d.f2, show: (d) => `${d.f2name}: replicaCount: ${d.f2}` },
+          { key: "f1", label: "an earlier <code>-f</code> file", kind: "spec", value: (d) => d.f1, show: (d) => `${d.f1name}: replicaCount: ${d.f1}` },
+          { key: "reuse", label: "the release's earlier values (<code>--reuse-values</code>)", kind: "plumbing", value: (d) => d.reuse, show: (d) => `replicaCount: ${d.reuse}` },
+          { key: "chart", label: "the chart's <code>values.yaml</code>", kind: "workload", value: (d) => d.chart, show: (d) => `replicaCount: ${d.chart}` },
+        ],
+        result: { key: "replicas", label: ".Values.replicaCount", kind: "actual" },
+        note: "Check a real release: <code>helm get values web</code> (what you supplied) · <code>helm get values web --all</code> (after merging with the defaults)." },
+      steps: [
+        { stage: "set", title: "The command line", html: `<code>--set</code>: {set}.` },
+        { stage: "f2", title: "The last values file", html: `The last file given: {f2}.` },
+        { stage: "f1", title: "An earlier file", html: `The file before it: {f1}.` },
+        { stage: "reuse", title: "The release's memory", html: `Earlier values: {reuse}.` },
+        { stage: "chart", title: "The chart's default", html: `<code>values.yaml</code>: {chart}. The template gets <b>{replicas}</b> from: {replicas.winner}.` },
+      ],
+      whatIf: [
+        { label: "add --set replicaCount=5", set: { set: "5" }, step: 4, html: `The command line wins: <b>{replicas}</b> (before: {replicas.before}). The files are not even looked at for this key. Handy in CI; invisible in Git.` },
+        { label: "swap the order of the files", set: { f2: "2", f1: "3", f2name: "values-base.yaml", f1name: "values-prod.yaml" }, step: 4, html: `<code>-f values-prod.yaml -f values-base.yaml</code>: the base file is now last and wins: <b>{replicas}</b>. Order on the command line is part of your configuration.` },
+        { label: "prod file does not set it", set: { f2: "" }, step: 4, html: `The last file says nothing about this key, so the earlier file decides: <b>{replicas}</b>. Files merge key by key.` },
+        { label: "no flags at all", set: { f2: "", f1: "" }, step: 4, html: `Nobody says anything: the chart's default, <b>{replicas}</b>. In prod that is one replica.` },
+        { label: "only --reuse-values (release had 4)", set: { f2: "", f1: "", reuse: "4" }, step: 4, html: `The value comes from the previous revision: <b>{replicas}</b>. Nobody can see that in the command or in Git.` },
+        { label: "a typo: --set replicacount=5", set: { typo: "5" }, step: 4, html: `Look at the command: <code>replicacount</code>, lower-case c. The misspelled key is stored as an unused value. For the real key nothing changed: <b>{replicas}</b>. No error.` },
+      ],
+      whatIfReset: "Back to two files, no --set",
+      whatIfHint: "Change where the value is given. The first place that says something wins; the places after it are not looked at.",
+      why: [
+        `<b>Why this order?</b> From general to specific: the chart's author knows least about your cluster, the person typing the command knows most.`,
+        `<b>Why merge maps but replace lists?</b> A map key has a name, so "change only this key" is clear. List items have no name: Helm cannot know which item you meant to change.`,
+        `<b>Why keep values in files?</b> A file is reviewed, versioned and repeatable. A <code>--set</code> in someone's shell history is none of these.`,
+      ],
+      again: [
+        { href: "#helm-3", label: "Scene, step 3", note: "rendering with the winning values." },
+        { href: "../04-state-and-config/04-03-configmaps.html#precedence", label: "04-03: precedence", note: "the same \"most specific wins\" idea for container environment variables." },
+        { href: "07-09-kustomize.html", label: "07-09 Kustomize", note: "the other answer to \"one app, several environments\"." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,937 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04-03 · ConfigMaps: decouple config from apps</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A ConfigMap is desired configuration: orange. What a container really sees (env values, files) is actual state: green. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 176px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    /* coupled vs decoupled: two small pictures made of boxes */
+    .worlds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+    .worlds > div { border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg-raised); }
+    .worlds h4 { margin: 0 0 6px; }
+    .worlds .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; align-items: center; }
+    .worlds .bx { border: 1.5px solid var(--c, var(--line)); border-radius: 7px; padding: 3px 8px; font: 12px var(--mono); background: color-mix(in srgb, var(--c, transparent) 10%, transparent); }
+    .worlds .bx b { color: var(--c, var(--text)); }
+    .worlds p { margin: 4px 0 0; font-size: 13.5px; color: var(--text-dim); }
+    @media (max-width: 700px) { .worlds { grid-template-columns: 1fr; } }
+    /* the block-scalar figure: the value as the app receives it */
+    .val { font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 9px; margin: 6px 0; background: var(--bg-raised); }
+    .val i { color: var(--spec); font-style: normal; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="04-01-storage-theory.html">04-01 Storage</a>
+  <a href="04-02-storage-hands-on.html">04-02 Provisioning</a>
+  <a href="04-03-configmaps.html">04-03 ConfigMaps</a>
+  <a href="04-04-secrets.html">04-04 Secrets</a>
+  <a href="04-05-statefulset-theory.html">04-05 StatefulSets</a>
+  <a href="04-06-statefulsets-hands-on.html">04-06 StatefulSets lab</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 04 · Lesson 03 · ~60 min</span>
+  <h1>ConfigMaps: decouple config from apps</h1>
+  <p class="lede">One image, three environments. The image holds the <b>app</b>; a ConfigMap holds the <b>settings</b>; Kubernetes puts them together when the container starts.
+    There are three ways in (environment variables, the start command, files), and only one of them notices when the settings change.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods and containers</span>
+    <span class="chip c-spec">desired configuration: the ConfigMap, the Pod spec</span>
+    <span class="chip c-actual">actual state: what the container really sees</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server, kubelet</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 12, "ConfigMaps and Secrets": "The big picture", "ConfigMap theory" and "Hands-on with ConfigMaps". Secrets are <a href="04-04-secrets.html">lesson 04-04</a>.
+    The book shortens ConfigMap to <b>CM</b>; <code>kubectl</code> accepts <code>cm</code>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="config-flow">1. See it: one ConfigMap, three ways in, one edit</h2>
+  <p>The book's ConfigMap <code>multimap</code> (<code>given: Nigel</code>, <code>family: Poulton</code>) feeds two Pods: <code>envpod</code> through environment variables and <code>cmvol</code> through a volume. Then the ConfigMap is edited.</p>
+  <div class="card">
+    <div id="config-scene"></div>
+    <p class="muted small">Names and values are the book's. "v1" and "v2" in the number tiles are this page's shorthand for the ConfigMap's contents before and after the book's edit; ConfigMaps themselves have no versions.
+      <b>Added here:</b> steps 7 to 12, the things that go wrong after an edit.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Read once, or kept in sync</h4><p>An <b>environment variable</b> is copied into the container when it starts, and never again. A <b>volume</b> is a folder the kubelet keeps up to date for as long as the Pod lives.</p></div>
+    <div class="card"><h4>The app knows nothing</h4><p>It reads <code>$FIRSTNAME</code> or opens <code>/etc/name/given</code>, like any program on any Linux box. No Kubernetes code, no library. The book calls this "transparent to applications".</p></div>
+    <div class="card"><h4>A reference, not a copy</h4><p>The Pod spec holds only the ConfigMap's <b>name</b> (and maybe a key). If the name or key is not there when the container starts, the container does not start.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why: app and configuration, apart</h2>
+  <p>Most business apps are two things: the <b>application</b> and its <b>configuration</b>. NGINX or httpd without a configuration is not much use. In the past the two were packaged together.
+    The book calls that an <b>anti-pattern</b>: something that seems like a good idea and turns out to be a bad one.</p>
+  <div class="worlds">
+    <div>
+      <h4>Coupled: the config is baked into the image</h4>
+      <div class="row"><span class="bx c-workload"><b>app</b> + dev config</span><span class="bx c-workload"><b>app</b> + test config</span><span class="bx c-workload"><b>app</b> + prod config</span></div>
+      <p>Three environments, each with its own network and security policies, credentials and certificates. So: <b>three images</b> to build, <b>three repositories</b> to store and protect them, three different versions running.
+        Fixing one typo means building, testing, storing and re-deploying three images. And every update mixes app code with config, so problems are harder to isolate.</p>
+    </div>
+    <div>
+      <h4>Decoupled: one image, config applied at run time</h4>
+      <div class="row"><span class="bx c-workload"><b>one hardened NGINX image</b></span><span>+</span><span class="bx c-spec"><b>dev</b></span><span class="bx c-spec"><b>test</b></span><span class="bx c-spec"><b>prod</b></span></div>
+      <p><b>One image</b> with no configuration inside, in <b>one repository</b>, the same version everywhere. Three configurations, applied when the container starts. Other teams reuse the image with their own settings.
+        The repository can be open to all developers (nothing sensitive in it), and app and config change <b>independently</b>: fix the typo in the config and push it to the running containers.</p>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The three benefits (the book)</h4><p><b>Reuse</b> · <b>simpler development and testing</b> · <b>simpler and less disruptive changes</b>.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Web-server and database config files, feature flags, hostnames, service ports, account names, log levels. Every Helm chart renders ConfigMaps. Every Namespace even has one already: <code>kube-root-ca.crt</code>, the cluster's CA certificate.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="what">3. What a ConfigMap is</h2>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>ConfigMap <code>v1 · core API group · short name cm</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An API object that stores configuration data <b>outside</b> Pods, as a map of key-value pairs, to be injected into containers at run time.</dd>
+        <dt>Why built</dt><dd>So one generic image can be configured differently per environment, and so settings can change without a rebuild.</dd>
+        <dt>Where</dt><dd>In one Namespace. A Pod can only use ConfigMaps of its own Namespace.</dd>
+        <dt>How</dt><dd>You name it in the Pod spec: as environment variables, in the start command, or as a volume of files. Or the app reads it from the API server itself.</dd>
+        <dt>Not for</dt><dd>Certificates and passwords: "Kubernetes makes no effort to protect their contents". Use Secrets plus third-party tools (lesson <a href="04-04-secrets.html">04-04</a>). Not for large data: 1 MiB at most.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>What "core, v1" tells you</h4>
+      <p>The book reads four things from <code>apiVersion: v1</code>: ConfigMaps are <b>stable</b> (v1); they have <b>been around for a while</b> ("new stuff never goes in the core API group"); you can define them in <b>YAML</b>; and you manage them with <b>kubectl</b>.</p>
+      <h4>The rules of the map</h4>
+      <ul>
+        <li><b>Keys</b>: letters, digits, dashes, dots and underscores. A key can look like a file name: <code>test.conf</code>.</li>
+        <li><b>Values</b>: anything, including a whole configuration file with many lines.</li>
+        <li>Key and value are separated by a colon: <code>key: value</code>.</li>
+        <li>The whole object is limited to <b>1 MiB</b> (1,048,576 bytes).</li>
+      </ul>
+    </div>
+  </div>
+  <p class="code-label">the book's two first examples</p>
+  <pre class="code"><span class="k">kind</span>: ConfigMap                 <span class="k">kind</span>: ConfigMap
+<span class="k">apiVersion</span>: v1                  <span class="k">apiVersion</span>: v1
+<span class="k">metadata</span>:                       <span class="k">metadata</span>:
+  <span class="k">name</span>: epl                       <span class="k">name</span>: cm2
+<span class="k">data</span>:                           <span class="k">data</span>:
+  <span class="k">Competition</span>: epl                <span class="k">test.conf</span>: |
+  <span class="k">Season</span>: 2022-2023                 env = plex-test
+  <span class="k">Champions</span>: Manchester City        endpoint = 0.0.0.0:31001
+                                    char = utf8
+                                    vault = PLEX/test
+                                    log-size = 512M</pre>
+  <p class="muted small">Left: three short entries. Right: one entry whose value is a complete configuration file.</p>
+  <div class="grid">
+    <div class="card"><h4>No spec, no status</h4><p>"ConfigMaps have no concept of state (desired state and actual state)." Nothing reconciles them, so instead of <code>spec</code> and <code>status</code> they have a <b><code>data</code></b> block. A ConfigMap is "just a map of key-value pairs dressed up as a Kubernetes object".</p></div>
+    <div class="card"><h4>Two more fields</h4><p><code>binaryData</code>: values that are not UTF-8 text, base64-encoded (a keystore, an image). <code>immutable: true</code>: the data can never be changed again; you can only delete and re-create the ConfigMap.
+      Immutable ConfigMaps protect against accidental edits and take load off the API server (the kubelets stop watching them). Stable since Kubernetes 1.21.</p></div>
+  </div>
+
+  <h3 id="pipe">One key, many lines: the <code>|</code> after the key</h3>
+  <div class="formula wrap rule" id="pipe-rule">
+    <span class="eq"><span class="s-spec" data-sym="key">test.conf</span>: <span class="s-plumbing" data-sym="pipe">|</span> &nbsp;→&nbsp; <span class="s-actual" data-sym="value">everything indented below is ONE value, line breaks kept</span></span>
+  </div>
+  <p>"If you look closely, you'll see the pipe character after the name of the key. This tells Kubernetes to treat everything after the pipe as a single literal value." It is a YAML rule, called a <b>literal block scalar</b>.
+    So <code>test-config</code> has <b>one</b> entry: key <code>test.conf</code>, value five lines of text.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="inject">4. Three ways into a container (and a fourth)</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Method</th><th>In the Pod spec</th><th>The app sees</th><th>After the ConfigMap changes</th><th>The book's verdict</th></tr>
+      <tr><td><b>1. Environment variables</b></td><td><code>env[].valueFrom.configMapKeyRef</code> (one key), or <code>envFrom[].configMapRef</code> (all keys)</td><td><code>$FIRSTNAME</code></td><td class="s-fail">never updated in a running container</td><td>"Environment variables are static… the main reason not to use them."</td></tr>
+      <tr><td><b>2. Start-command arguments</b></td><td><code>command</code> / <code>args</code> with <code>$(VAR)</code>, where VAR is an env variable of the container</td><td>its own arguments</td><td class="s-fail">never: it is built from env variables</td><td>The least flexible.</td></tr>
+      <tr><td><b>3. Files in a volume</b></td><td><code>volumes[].configMap</code> + <code>volumeMounts</code></td><td>one file per key, in a folder</td><td class="s-actual">the files are updated, usually within about a minute</td><td>The most flexible: whole files, and updates reach running containers.</td></tr>
+      <tr><td><b>4. The API</b></td><td>nothing: the app asks the API server itself</td><td>the ConfigMap object</td><td>at once, if it watches</td><td>"Kubernetes-native" apps. Simpler, but the app then only runs on Kubernetes: lock-in. It also needs RBAC rights (Module 05).</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's Figure 12.1 shows the first three, all starting at one ConfigMap. All three work with existing applications, unchanged.</p>
+
+  <h3 id="precedence">When two sources set the same variable: who wins?</h3>
+  <div class="formula wrap rule" id="env-rule">
+    <span class="eq">value of a variable = <span class="s-spec" data-sym="env">an entry in env[]</span> → else <span class="s-spec" data-sym="last">the last envFrom source that has the key</span>
+      → else <span class="s-spec" data-sym="first">an earlier envFrom source</span> → else <span class="s-workload" data-sym="image">ENV in the image</span> → else <span class="s-plumbing" data-sym="unset">not set</span></span>
+  </div>
+  <p><code>envFrom</code> (not in the book) turns <b>every</b> key of a ConfigMap into a variable in one line. With several sources, and <code>env</code> on top, the same name can be set more than once. The rule is fixed: open "See it".</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does an update reach a mounted file?</h4><p>The kubelet watches the ConfigMaps its Pods use. On a change it writes the new files into a <b>new</b> hidden folder and then swaps one symlink (<code>..data</code>) to point at it.
+      All files change at the same instant: the app never sees half an update. The delay can be as long as the kubelet's sync period plus the cache delay: the book's "a minute or so".</p></div>
+    <div class="card"><h4>Why do env variables never change?</h4><p>A process gets its environment once, from its parent, when it starts. Nothing outside can rewrite it. To pick up a new value the container must be started again: replace the Pod (<code>kubectl rollout restart</code> for a Deployment).</p></div>
+    <div class="card"><h4>Does my app reload the new file?</h4><p>Only if it is written to. Kubernetes updates the <b>file</b>; whether NGINX re-reads it is NGINX's business. Many apps need a signal, a reload endpoint, a small sidecar that watches the file, or a restart.</p></div>
+    <div class="card"><h4>Where should a ConfigMap live?</h4><p>In the same Namespace as the Pods that use it, and in version control next to the Deployment. One ConfigMap per app and environment is the usual shape; Kustomize (lesson <a href="../07-beyond-the-book/07-09-kustomize.html">07-09</a>) generates them per overlay.</p></div>
+    <div class="card"><h4>Why do teams put a hash in the name?</h4><p>So a config change is a <b>rollout</b>: a new ConfigMap <code>app-config-7f9c</code>, the Deployment's template names it, old Pods keep the old config, and a rollback brings the old config back too. Editing in place has no history and no undo.</p></div>
+    <div class="card"><h4>What if the ConfigMap is missing?</h4><p>Referenced by env: the container cannot be created (<code>CreateContainerConfigError</code>). Referenced by a volume: the Pod waits in <code>ContainerCreating</code>. Mark a reference <code>optional: true</code> to start without it.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a ConfigMap is NOT</strong>
+    Not a place for secrets: anyone who can read the Namespace's ConfigMaps reads them in plain text. Not a database or a file share: 1 MiB, and every kubelet that uses it keeps a copy.
+    Not a live channel into your app: env values are frozen at start, files arrive after a delay and the app must re-read them. Not versioned: an edit overwrites. And not cross-Namespace.
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hands-on">6. Hands-on: the book's ConfigMaps, command by command</h2>
+  <div class="book-vs"><b>The book; here</b> The book clones its repository and works in the <code>configmaps</code> folder. Here the repository is not cloned: every file is shown in full below and is in the lab folder under the book's file name.
+    The book's Pod files are printed with <code>&lt;Snip&gt;</code>; the missing lines (image, a command that keeps the container running) are filled in and marked.</div>
+
+  <h3 id="imperative">Create ConfigMaps imperatively</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl create configmap testmap1 \
+  --from-literal shortname=AOS \
+  --from-literal longname="Agents of Shield"
+<span class="out">configmap/testmap1 created</span>
+<span class="pr">$ </span>kubectl describe cm testmap1
+<span class="out">Name:         testmap1
+Namespace:    default
+Labels:       &lt;none&gt;
+Annotations:  &lt;none&gt;
+
+Data
+====
+shortname:
+----
+AOS
+longname:
+----
+Agents of Shield
+
+BinaryData
+====
+
+Events:  &lt;none&gt;</span>
+<span class="pr">$ </span>kubectl create cm testmap2 --from-file cmfile.txt
+<span class="out">configmap/testmap2 created</span>
+<span class="pr">$ </span>kubectl get cm
+<span class="out">NAME               DATA   AGE
+kube-root-ca.crt   1      2d
+testmap1           2      11m
+testmap2           1      2m23s</span>
+<span class="pr">$ </span>kubectl describe cm testmap2
+<span class="out">Name:         testmap2
+Namespace:    default
+Labels:       &lt;none&gt;
+Annotations:  &lt;none&gt;
+
+Data
+====
+cmfile.txt:
+----
+Kubernetes FTW!
+
+BinaryData
+====
+
+Events:  &lt;none&gt;</span></pre>
+  <p class="muted small">The book's output. Added: the line <code>kube-root-ca.crt</code>, which every Namespace of a current cluster has (the book's list starts at <code>testmap1</code>, and prints the header as "AME"). Windows: replace the backslash at each line end with a backtick.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>create configmap &lt;name&gt;</td><td>makes a ConfigMap from what follows. <code>cm</code> is the short form</td><td></td><td>Imperative: nothing in version control. Fine for trying things out.</td></tr>
+      <tr><td>--from-literal key=value</td><td>one entry, written on the command line</td><td></td><td>Repeat it for more entries. Quote values with spaces.</td></tr>
+      <tr><td>--from-file cmfile.txt</td><td>one entry from a file: <b>key = the file's name, value = the file's contents</b></td><td></td><td><code>--from-file mykey=cmfile.txt</code> picks another key. A folder instead of a file: one entry per file in it.</td></tr>
+      <tr><td>--from-env-file app.env</td><td>one entry <b>per line</b> of a <code>KEY=value</code> file</td><td></td><td>Not in the book. The opposite of <code>--from-file</code>, which makes one entry of the whole file.</td></tr>
+      <tr><td>--dry-run=client -o yaml</td><td>prints the ConfigMap's YAML and creates nothing</td><td></td><td>Not in the book. The quick way from a config file to a manifest: <code>… &gt; cm.yml</code>.</td></tr>
+      <tr><td>describe cm</td><td><code>Data</code>: each key, a line of dashes, the value. <code>BinaryData</code>: keys of binary entries (empty here)</td><td></td><td></td></tr>
+      <tr><td>get cm · DATA</td><td>the number of entries in each map</td><td></td><td>2 for <code>testmap1</code>, 1 for <code>testmap2</code>.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get cm testmap1 -o yaml
+<span class="out">apiVersion: v1
+data:
+  longname: Agents of Shield
+  shortname: AOS
+kind: ConfigMap
+metadata:
+  creationTimestamp: "2024-01-09T14:16:03Z"
+  name: testmap1
+  namespace: default
+  resourceVersion: "20904"
+  uid: 87b03869-e29d-4744-b43b-cb6178bc61fe</span></pre>
+  <p class="muted small">The book's output: the entire object. The usual metadata (<code>creationTimestamp</code>, <code>resourceVersion</code>, <code>uid</code>) and a <code>data</code> block. No <code>spec</code>, no <code>status</code>.</p>
+
+  <h3 id="declarative">Create ConfigMaps declaratively</h3>
+  <p class="code-label">multimap.yml (the book's)                      singlemap.yml (the book's)</p>
+  <pre class="code"><span class="k">kind</span>: ConfigMap                 <span class="k">kind</span>: ConfigMap
+<span class="k">apiVersion</span>: v1                  <span class="k">apiVersion</span>: v1
+<span class="k">metadata</span>:                       <span class="k">metadata</span>:
+  <span class="k">name</span>: multimap                  <span class="k">name</span>: test-config
+<span class="k">data</span>:                           <span class="k">data</span>:
+  <span class="k">given</span>: Nigel                    <span class="k">test.conf</span>: |
+  <span class="k">family</span>: Poulton                   env = plex-test
+                                    endpoint = 0.0.0.0:31001
+                                    char = utf8
+                                    vault = PLEX/test
+                                    log-size = 512M</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f multimap.yml
+<span class="out">configmap/multimap created</span>
+<span class="pr">$ </span>kubectl apply -f singlemap.yml
+<span class="out">configmap/test-config created</span>
+<span class="pr">$ </span>kubectl describe cm test-config
+<span class="out">Name:         test-config
+Namespace:    default
+Labels:       &lt;none&gt;
+Annotations:  &lt;none&gt;
+
+Data
+====
+test.conf:
+----
+env = plex-test
+endpoint = 0.0.0.0:31001
+char = utf8
+vault = PLEX/test
+log-size = 512M
+
+BinaryData
+====
+
+Events:  &lt;none&gt;</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>kind · apiVersion · metadata.name</td><td>a ConfigMap of the core group, with a name</td><td>The order of <code>kind</code> and <code>apiVersion</code> does not matter (the book writes <code>kind</code> first here).</td></tr>
+      <tr><td>data</td><td>the map. <code>multimap</code>: two entries, <code>given</code> and <code>family</code></td><td>Values must be strings: write <code>port: "8080"</code> and <code>debug: "true"</code> in quotes, or the API server rejects the bare number or boolean.</td></tr>
+      <tr><td>test.conf: |</td><td>one entry whose value is the five lines below it</td><td>"It looks more complex… it's actually simpler": a single entry. Without the <code>|</code> the lines are folded into one.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="env">Inject as environment variables</h3>
+  <p class="code-label">envpod.yml (the book prints the env block; name, image and command are filled in here)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: envpod
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+    - <span class="k">name</span>: ctr1
+      <span class="k">image</span>: busybox
+      <span class="k">command</span>: ["sleep", "3600"]
+      <span class="k">env</span>:
+        - <span class="k">name</span>: FIRSTNAME            <span class="cm"># an environment variable called FIRSTNAME</span>
+          <span class="k">valueFrom</span>:                 <span class="cm"># based on</span>
+            <span class="k">configMapKeyRef</span>:         <span class="cm"># a ConfigMap</span>
+              <span class="k">name</span>: multimap         <span class="cm"># called "multimap"</span>
+              <span class="k">key</span>: given             <span class="cm"># filled with the value of the entry "given"</span>
+        - <span class="k">name</span>: LASTNAME
+          <span class="k">valueFrom</span>:
+            <span class="k">configMapKeyRef</span>:
+              <span class="k">name</span>: multimap
+              <span class="k">key</span>: family</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f envpod.yml
+<span class="out">pod/envpod created</span>
+<span class="pr">$ </span>kubectl exec envpod -- env | grep NAME
+<span class="out">HOSTNAME=envpod
+FIRSTNAME=Nigel
+LASTNAME=Poulton</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field / piece</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>env[].name</td><td>the variable's name inside the container</td><td>required</td><td>Need not match the ConfigMap's key: <code>given</code> becomes <code>FIRSTNAME</code>.</td></tr>
+      <tr><td>valueFrom.configMapKeyRef.name</td><td>which ConfigMap, in the Pod's Namespace</td><td>required</td><td>Not there at start: <code>CreateContainerConfigError</code>, <code>configmap "multimap" not found</code>.</td></tr>
+      <tr><td>configMapKeyRef.key</td><td>which entry</td><td>required</td><td>No such key: <code>couldn't find key given in ConfigMap default/multimap</code> (break-it B).</td></tr>
+      <tr><td>configMapKeyRef.optional: true</td><td>start anyway when the map or key is missing; the variable is then simply not set</td><td>false</td><td>Not in the book.</td></tr>
+      <tr><td>envFrom: [{ configMapRef: { name: multimap } }]</td><td><b>every</b> entry becomes a variable named like its key (<code>given=Nigel</code>). <code>prefix: CFG_</code> puts text in front</td><td></td><td>Not in the book. Short, but you no longer see in the Pod spec which variables exist.</td></tr>
+      <tr><td>exec envpod -- env | grep NAME</td><td>lists the container's environment and keeps lines with "NAME"</td><td></td><td><code>HOSTNAME</code> matches too. The pipe runs on <b>your</b> machine. Make sure the Pod is running first. Windows: <code>Select-String -Pattern 'NAME'</code> instead of <code>grep NAME</code>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's Figure 12.2 in words: create the ConfigMap → map its entries to env variables in the <code>containers</code> section of the Pod → at start they appear as standard Linux or Windows environment variables.</p>
+
+  <h3 id="startup">Inject through the start command</h3>
+  <p class="code-label">startuppod.yml (an extract in the book; the Pod's head and restartPolicy are filled in here)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: startup-pod
+<span class="k">spec</span>:
+  <span class="k">restartPolicy</span>: Never
+  <span class="k">containers</span>:
+    - <span class="k">name</span>: args1
+      <span class="k">image</span>: busybox
+      <span class="k">env</span>:
+        - <span class="k">name</span>: FIRSTNAME
+          <span class="k">valueFrom</span>:
+            <span class="k">configMapKeyRef</span>:
+              <span class="k">name</span>: multimap
+              <span class="k">key</span>: given
+        - <span class="k">name</span>: LASTNAME
+          <span class="k">valueFrom</span>:
+            <span class="k">configMapKeyRef</span>:
+              <span class="k">name</span>: multimap
+              <span class="k">key</span>: family
+      <span class="k">command</span>: [ "/bin/sh", "-c", "echo First name $(FIRSTNAME) last name $(LASTNAME)" ]</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f startuppod.yml
+<span class="out">pod/startup-pod created</span>
+<span class="pr">$ </span>kubectl logs startup-pod -c args1
+<span class="out">First name Nigel last name Poulton</span>
+<span class="pr">$ </span>kubectl describe pod startup-pod
+<span class="out">…
+    Environment:
+      FIRSTNAME:  &lt;set to the key 'given' of config map 'multimap'&gt;  Optional: false
+      LASTNAME:   &lt;set to the key 'family' of config map 'multimap'&gt;  Optional: false
+…</span>
+<span class="pr">$ </span>kubectl delete pod startup-pod</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>command: [ "/bin/sh", "-c", "echo … $(FIRSTNAME) …" ]</td><td>replaces the image's entrypoint. <b>Kubernetes</b> replaces <code>$(FIRSTNAME)</code> with the value of the container's env variable of that name, before the container starts</td><td><code>$(VAR)</code> with round brackets is Kubernetes syntax, and it only knows variables from this container's <code>env</code>. <code>$VAR</code> without brackets would be left for the shell. An unknown <code>$(NAME)</code> stays as written. <code>$$(VAR)</code> escapes it.</td></tr>
+      <tr><td>logs startup-pod -c args1</td><td>the output of the container <code>args1</code></td><td><code>-c</code> is only needed when a Pod has several containers.</td></tr>
+      <tr><td>describe pod → Environment</td><td>shows <b>where</b> each variable comes from, not its value</td><td>Current kubectl adds <code>Optional: false</code> to each line (the book's output ends at the <code>&gt;</code>).</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> "It should be in the completed state. This is because its startup command completed, causing the Pod to succeed."
+    That holds when the Pod's <code>restartPolicy</code> is <code>Never</code> or <code>OnFailure</code>, as in the file above. With the default, <code>Always</code>, the kubelet restarts a container that exits, even with exit code 0:
+    you would see the status flip between <code>Completed</code> and <code>CrashLoopBackOff</code> and the RESTARTS count rise (lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html">02-04</a>). Either way the log line is there, and the method "suffers from the same limitation" as env variables: an update to the map never reaches a running container.</div>
+
+  <h3 id="volume">Inject as files in a volume</h3>
+  <p>The book's four steps (its Figure 12.4): <b>1.</b> create the ConfigMap · <b>2.</b> define a ConfigMap volume in the Pod template · <b>3.</b> mount the volume into the container · <b>4.</b> the entries appear as files inside the container.</p>
+  <p class="code-label">cmpod.yml (the book's)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: cmvol
+<span class="k">spec</span>:
+  <span class="k">volumes</span>:
+    - <span class="k">name</span>: volmap                 <span class="cm"># a volume called "volmap"</span>
+      <span class="k">configMap</span>:                   <span class="cm"># based on the ConfigMap</span>
+        <span class="k">name</span>: multimap             <span class="cm"># called "multimap"</span>
+  <span class="k">containers</span>:
+    - <span class="k">name</span>: ctr
+      <span class="k">image</span>: nginx
+      <span class="k">volumeMounts</span>:                <span class="cm"># these lines mount</span>
+        - <span class="k">name</span>: volmap             <span class="cm"># the "volmap" volume into the</span>
+          <span class="k">mountPath</span>: /etc/name     <span class="cm"># container at "/etc/name"</span></pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f cmpod.yml
+<span class="out">pod/cmvol created</span>
+<span class="pr">$ </span>kubectl exec cmvol -- ls /etc/name
+<span class="out">family
+given</span>
+<span class="pr">$ </span>kubectl exec cmvol -- cat /etc/name/given
+<span class="out">Nigel</span>
+<span class="pr">$ </span>kubectl exec cmvol -- ls -la /etc/name          <span class="cm"># not in the book: how the update trick is built</span>
+<span class="out">drwxrwxrwx 3 root root 4096 Dec  2 10:05 .
+drwxr-xr-x 1 root root 4096 Dec  2 10:05 ..
+drwxr-xr-x 2 root root 4096 Dec  2 10:05 ..2026_12_02_10_05_11.2716834025
+lrwxrwxrwx 1 root root   32 Dec  2 10:05 ..data -&gt; ..2026_12_02_10_05_11.2716834025
+lrwxrwxrwx 1 root root   13 Dec  2 10:05 family -&gt; ..data/family
+lrwxrwxrwx 1 root root   12 Dec  2 10:05 given -&gt; ..data/given</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>volumes[].configMap.name</td><td>a volume whose contents are the ConfigMap's entries: one file per key</td><td>required</td><td>ConfigMap missing: the Pod waits in <code>ContainerCreating</code> (<code>MountVolume.SetUp failed … configmap "multimap" not found</code>) and starts by itself once it exists.</td></tr>
+      <tr><td>volumeMounts[].mountPath: /etc/name</td><td>where the folder appears in the container</td><td>required</td><td>The mount <b>hides</b> whatever the image had at that path. Mounting over <code>/etc/nginx</code> would hide all of NGINX's own files.</td></tr>
+      <tr><td>configMap.items: [{ key: given, path: first.txt }]</td><td>only these keys, under file names you choose</td><td>all keys, named like the key</td><td>Not in the book. A listed key that does not exist: the volume cannot be set up.</td></tr>
+      <tr><td>configMap.defaultMode: 0440</td><td>the files' permission bits</td><td>0644</td><td>Not in the book. Octal in YAML; JSON needs the decimal number (0644 = 420).</td></tr>
+      <tr><td>volumeMounts[].subPath: given</td><td>mounts <b>one file</b> of the volume at <code>mountPath</code> instead of the whole folder, so the image's other files there stay visible</td><td>the whole volume</td><td>Not in the book. The price: "a container using a ConfigMap as a subPath volume mount will not receive ConfigMap updates" (break-it C).</td></tr>
+    </table>
+  </div>
+  <p class="muted small">ConfigMap volumes are always read-only. The <code>ls -la</code> lines are example output: every file is a symlink through <code>..data</code>, and <code>..data</code> points at a timestamped folder.</p>
+
+  <h3 id="update">Change the ConfigMap and watch the files follow</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl edit cm multimap
+<span class="out"># Please edit the object below. Lines beginning with a '#' will be ignored,
+# and an empty file will abort the edit. If an error occurs while saving
+# this file will be reopened with the relevant failures.
+#
+apiVersion: v1
+data:
+  City: Macclesfield       &lt;&lt;==== changed
+  Country: UK              &lt;&lt;==== changed
+kind: ConfigMap
+metadata:
+…</span>
+<span class="pr">$ </span>kubectl exec cmvol -- ls /etc/name
+<span class="out">City
+Country</span>
+<span class="pr">$ </span>kubectl exec cmvol -- cat /etc/name/Country
+<span class="out">UK</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl edit cm multimap</td><td>opens the live object in your editor (usually <code>vi</code> on Linux and Mac, <code>notepad.exe</code> on Windows); saving sends it back</td><td>The <code>#</code> lines at the top are a comment from kubectl. "If you're uncomfortable using vi": edit <code>multimap.yml</code> in any editor and <code>kubectl apply -f</code> it. That is also the declarative way, and it leaves a file that says what runs.</td></tr>
+      <tr><td>the edit</td><td>the book replaces both entries: <code>given</code> / <code>family</code> become <code>City: Macclesfield</code> / <code>Country: UK</code></td><td>Keys are removed, not only values changed. Remember that for break-it B.</td></tr>
+      <tr><td>ls /etc/name, again</td><td>"It may take a minute for the changes to appear": then the folder lists <code>City</code> and <code>Country</code></td><td>The old files are gone at the same moment: one symlink swap.</td></tr>
+    </table>
+  </div>
+  <p>And the other Pod? <code>kubectl exec envpod -- env | grep NAME</code> still prints <code>FIRSTNAME=Nigel</code> and <code>LASTNAME=Poulton</code>, from keys that no longer exist. That is break-it A.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The ConfigMap changed, the environment variable did not</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get cm multimap -o jsonpath='{.data}'
+<span class="out">{"City":"Macclesfield","Country":"UK"}</span>
+<span class="pr">$ </span>kubectl exec envpod -- env | grep NAME
+<span class="out">HOSTNAME=envpod
+FIRSTNAME=Nigel
+LASTNAME=Poulton</span></pre>
+    Nothing is broken in Kubernetes: the environment is fixed when the container starts. Wait an hour, it stays. <b>Fix:</b> start a new container. For a bare Pod: delete and re-apply it.
+    For a Deployment: <code>kubectl rollout restart deployment &lt;name&gt;</code> replaces the Pods by the rolling rules (lesson <a href="../02-workloads/02-08-rolling-updates.html">02-08</a>). Or use a volume when the app can re-read files.
+  </div>
+  <div class="tryit">
+    <strong>B. The restart that fails: a key that is gone</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pod envpod &amp;&amp; kubectl apply -f envpod.yml
+<span class="pr">$ </span>kubectl get pod envpod
+<span class="out">NAME     READY   STATUS                       RESTARTS   AGE
+envpod   0/1     CreateContainerConfigError   0          20s</span>
+<span class="pr">$ </span>kubectl describe pod envpod | tail -2
+<span class="out">  Warning  Failed  4s (x3 over 20s)  kubelet  Error: couldn't find key given in ConfigMap default/multimap</span></pre>
+    The old Pod ran happily on stale values. The new one needs the key <code>given</code> <b>now</b>, and the book's edit removed it. A config change that broke nothing yesterday breaks the next restart.
+    <b>Fix:</b> make the Pod and the map agree: put <code>given</code> and <code>family</code> back (<code>kubectl apply -f multimap.yml</code>; the kubelet retries and the container starts), or change the Pod's keys.
+    <code>optional: true</code> starts the container without the variable. The lasting fix is a new ConfigMap name per version. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A <code>subPath</code> mount never updates</strong>
+    <p>Mount one key as one file: <code>volumeMounts: [{ name: volmap, mountPath: /etc/name/given, subPath: given }]</code>. Edit the ConfigMap, wait five minutes: <code>cat /etc/name/given</code> still prints the old value.
+      A subPath mount is bound to the file as it was when the container started, not to the <code>..data</code> symlink. <b>Fix:</b> mount the folder (to another path if needed), or restart the Pod after each change.</p>
+  </div>
+  <div class="tryit">
+    <strong>D. Edit an immutable ConfigMap</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl patch cm locked -p '{"data":{"mode":"fast"}}'
+<span class="out">The ConfigMap "locked" is invalid: data: Forbidden: field is immutable when `immutable` is set</span></pre>
+    With <code>immutable: true</code> neither the data nor the flag can be changed back. <b>Fix:</b> a new ConfigMap under a new name, and point the Pods at it: the versioned-name habit, enforced. <span class="muted small">Example output.</span>
+  </div>
+
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete pod envpod cmvol
+<span class="pr">$ </span>kubectl delete cm testmap1 testmap2 multimap test-config</pre>
+  <p class="muted small">The book cleans up at the end of the chapter, after Secrets. If you go straight on to lesson <a href="04-04-secrets.html">04-04</a>, you can do it there. Leave <code>kube-root-ca.crt</code> alone (it would be re-created anyway).</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: one map, three ways in, and what each of them does after an edit. Each number is a step of <a href="#config-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>App and configuration belong apart: <b>one image</b>, one repository, config applied at run time. Benefits: reuse, simpler development and testing, less disruptive changes.</li>
+      <li>A <b>ConfigMap</b> is a map of key-value pairs in the core API (<code>v1</code>, short name <code>cm</code>): a <code>data</code> block, no spec or status, at most 1 MiB, for <b>non-sensitive</b> data.</li>
+      <li>Create: <code>kubectl create cm … --from-literal k=v</code> / <code>--from-file file</code> (key = file name), or a YAML file. <code>key: |</code> = one multi-line value.</li>
+      <li>Inject: <b>env</b> (<code>valueFrom.configMapKeyRef</code>, <code>envFrom</code>), <b>start command</b> (<code>$(VAR)</code>), <b>volume</b> (one file per key). Or the app reads the API (lock-in).</li>
+      <li>After an edit: env and command <b>never</b> change in a running container; volume files change after about a minute (atomic symlink swap); a <code>subPath</code> mount never changes.</li>
+      <li>Same variable twice: <code>env</code> beats <code>envFrom</code>; among <code>envFrom</code> sources the last wins; both beat the image's <code>ENV</code>.</li>
+      <li>A missing ConfigMap or key: <code>CreateContainerConfigError</code> (env) or stuck in <code>ContainerCreating</code> (volume). <code>optional: true</code> starts anyway.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/04-03_configmaps/</code></strong>
+    You create the book's four ConfigMaps (two imperatively, two from YAML) and fill in the three Pods: <code>envpod.yml</code>, <code>startuppod.yml</code>, <code>cmpod.yml</code>.
+    You edit <code>multimap</code> as the book does, watch the files in <code>cmvol</code> change and the variables in <code>envpod</code> stay, then restart <code>envpod</code> and meet the missing key.
+    <code>check.py</code> reads the ConfigMaps and the Pods.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 12: "ConfigMaps and Secrets", "The big picture", "ConfigMap theory", "Hands-on with ConfigMaps", and the chapter summary (pages 176–191, 196)</strong>
+    This lesson covers the ConfigMap half of the chapter with the book's files and outputs. Added here, beyond the book: <code>binaryData</code> and <code>immutable</code>, <code>--from-env-file</code> and <code>--dry-run=client -o yaml</code>, <code>envFrom</code> and the precedence rule,
+    <code>optional</code>, <code>items</code>, <code>defaultMode</code>, <code>subPath</code>, how the update reaches the files (<code>..data</code>), versioned names, and the four break-its.
+    Corrected and labeled in place: when <code>startup-pod</code> is really "Completed".
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 12 ·
+      <a href="https://kubernetes.io/docs/concepts/configuration/configmap/">kubernetes.io: ConfigMaps</a> ("cannot exceed 1 MiB"; key characters; <code>binaryData</code>; four ways to use a ConfigMap; "Mounted ConfigMaps are updated automatically", kubelet sync period + cache propagation delay;
+      "ConfigMaps consumed as environment variables are not updated automatically and require a pod restart"; subPath; immutable ConfigMaps "Stable since Kubernetes v1.21"; same Namespace) ·
+      <a href="https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/">kubernetes.io: Pod v1 API reference</a> (<code>envFrom</code>: "When a key exists in multiple sources, the value associated with the last source will take precedence. Values defined by an Env with a duplicate key will take precedence."; <code>optional</code>) ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/configure-pod-configmap/">kubernetes.io: Configure a Pod to Use a ConfigMap</a> (<code>--from-file</code>, <code>--from-env-file</code>, <code>items</code>, <code>$(VAR)</code> in commands) ·
+      <a href="https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/">kubernetes.io: Define a Command and Arguments for a Container</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_create/kubectl_create_configmap/">kubernetes.io: kubectl create configmap</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="04-02-storage-hands-on.html"><small>◀ Back</small>04-02 · Dynamic provisioning hands-on (kind; GKE optional)</a>
+    <a class="next" href="04-04-secrets.html"><small>Next ▶</small>04-04 · Secrets: what they protect and what they don't</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="04-03-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: one ConfigMap, env and volume, one edit (K8sLab.scene) ──
+     The book's multimap (given / family), envpod (env) and cmvol (volume). v1 = before the book's edit, v2 = after (City / Country). */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (cm, env, file, lag) => ({ cm, env, file, lag });
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f multimap.yml")}
+configmap/multimap created
+${S("sys", "$ kubectl describe cm multimap")}
+Data
+====
+family:
+----
+${S("spec", "Poulton")}
+given:
+----
+${S("spec", "Nigel")}`,
+      `${S("sys", "# envpod.yml")}
+      env:
+        - name: ${S("spec", "FIRSTNAME")}
+          valueFrom: { configMapKeyRef: { name: multimap, key: ${S("spec", "given")} } }
+${S("sys", "kubelet, when it creates the container:")}
+  reads ConfigMap multimap once → FIRSTNAME=Nigel, LASTNAME=Poulton
+${S("sys", "$ kubectl exec envpod -- env | grep NAME")}
+HOSTNAME=envpod
+${S("ok", "FIRSTNAME=Nigel")}
+${S("ok", "LASTNAME=Poulton")}`,
+      `${S("sys", "# startuppod.yml")}
+      command: [ "/bin/sh", "-c",
+        "echo First name ${S("spec", "$(FIRSTNAME)")} last name ${S("spec", "$(LASTNAME)")}" ]
+${S("sys", "Kubernetes expands $(VAR) from the container's env, before start:")}
+  /bin/sh -c "echo First name Nigel last name Poulton"
+${S("sys", "$ kubectl logs startup-pod -c args1")}
+${S("ok", "First name Nigel last name Poulton")}`,
+      `${S("sys", "# cmpod.yml")}
+  volumes:
+    - name: volmap
+      configMap: { name: ${S("spec", "multimap")} }
+      volumeMounts: [{ name: volmap, mountPath: ${S("spec", "/etc/name")} }]
+${S("sys", "$ kubectl exec cmvol -- ls /etc/name")}
+${S("ok", "family")}
+${S("ok", "given")}
+${S("sys", "$ kubectl exec cmvol -- cat /etc/name/given")}
+${S("ok", "Nigel")}`,
+      `${S("sys", "$ kubectl edit cm multimap")}
+apiVersion: v1
+data:
+${S("spec", "  City: Macclesfield")}       ${S("sys", "# was  given: Nigel")}
+${S("spec", "  Country: UK")}              ${S("sys", "# was  family: Poulton")}
+kind: ConfigMap
+configmap/multimap edited
+${S("sys", "right after saving:")}
+${S("sys", "$ kubectl exec cmvol -- ls /etc/name")}
+family
+given                       ${S("sys", "# still the old files")}`,
+      `${S("sys", "kubelet")}  ConfigMap multimap changed
+  writes   /etc/name/..2026_12_02_10_09_40.1163/{City,Country}
+  swaps    ..data → ..2026_12_02_10_09_40.1163   ${S("sys", "(one atomic rename)")}
+  removes  the old folder
+${S("sys", "$ kubectl exec cmvol -- ls /etc/name")}
+${S("ok", "City")}
+${S("ok", "Country")}
+${S("sys", "$ kubectl exec cmvol -- cat /etc/name/Country")}
+${S("ok", "UK")}`,
+      `${S("sys", "$ kubectl get cm multimap -o jsonpath='{.data}'")}
+{"City":"Macclesfield","Country":"UK"}
+${S("sys", "$ kubectl exec envpod -- env | grep NAME")}
+HOSTNAME=envpod
+${S("bad", "FIRSTNAME=Nigel")}             ${S("sys", "# from a key that no longer exists")}
+${S("bad", "LASTNAME=Poulton")}
+${S("sys", "an hour later: the same")}`,
+      `${S("sys", "# envpod.yml, updated to keys that exist")}
+        - name: ${S("spec", "CITY")}
+          valueFrom: { configMapKeyRef: { name: multimap, key: ${S("spec", "City")} } }
+${S("sys", "$ kubectl delete pod envpod && kubectl apply -f envpod.yml")}
+${S("sys", "$ kubectl exec envpod -- env | grep -E 'CITY|COUNTRY'")}
+${S("ok", "CITY=Macclesfield")}
+${S("ok", "COUNTRY=UK")}
+${S("sys", "for a Deployment:")}  kubectl rollout restart deployment <name>`,
+      `${S("sys", "# the OLD envpod.yml (key: given), restarted after the edit")}
+${S("sys", "$ kubectl delete pod envpod && kubectl apply -f envpod.yml")}
+${S("sys", "$ kubectl get pod envpod")}
+envpod   0/1   ${S("bad", "CreateContainerConfigError")}   0   20s
+${S("sys", "$ kubectl describe pod envpod | tail -1")}
+  Warning  Failed  kubelet
+  ${S("bad", "Error: couldn't find key given in ConfigMap default/multimap")}`,
+      `${S("sys", "# never edit in place: a new name per version")}
+metadata:
+  name: ${S("spec", "multimap-v2")}          ${S("sys", "# City, Country")}
+${S("sys", "# multimap (v1) stays as it is: given, family")}
+${S("sys", "# each Pod names the version it was written for")}
+              configMapKeyRef: { name: ${S("spec", "multimap-v2")}, key: City }
+${S("sys", "$ kubectl get pods")}
+envpod   1/1   ${S("ok", "Running")}
+${S("sys", "a rollback of the Pod template brings the old map's name back")}`,
+      `${S("sys", "# one file, mounted with subPath")}
+      volumeMounts:
+        - name: volmap
+          mountPath: /etc/name/City
+          ${S("bad", "subPath: City")}
+${S("sys", "$ kubectl patch cm multimap -p '{\"data\":{\"City\":\"Manchester\"}}'")}
+${S("sys", "five minutes later:")}
+${S("sys", "$ kubectl exec cmvol -- cat /etc/name/City")}
+${S("bad", "Macclesfield")}              ${S("sys", "# never updated")}`,
+      `${S("sys", "# mount the folder, not the file")}
+      volumeMounts:
+        - name: volmap
+          ${S("spec", "mountPath: /etc/name")}       ${S("sys", "# no subPath")}
+${S("sys", "$ kubectl exec cmvol -- cat /etc/name/City")}
+${S("ok", "Manchester")}                ${S("sys", "# within about a minute of each edit")}
+${S("sys", "need a single file inside a folder of the image?")}
+${S("sys", "mount the folder elsewhere and point the app (or a symlink) at it")}`,
+    ];
+    const pods = { c1: { hidden: false }, vol: { hidden: false }, c2: { hidden: false } };
+    K8sLab.scene($("config-scene"), {
+      id: "config", label: "kubectl; a control plane with the API server and the stored ConfigMap; a worker node with the kubelet, the Pod envpod with one container, and the Pod cmvol with a ConfigMap volume and a container",
+      size: { w: 624, h: 520 }, narrow: { layout: "column", gap: 92 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w1"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "cm"], narrow: { label: "Control plane" } },
+        { id: "w1", label: "Worker node", members: ["pa", "kubelet", "pb"] },
+        { id: "pa", label: "Pod envpod", kind: "workload", members: ["c1"] },
+        { id: "pb", label: "Pod cmvol", kind: "workload", members: ["vol", "c2"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 230, y: 36, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you", labelAt: "right" },
+        { id: "api", x: 230, y: 176, kind: "plumbing", icon: "apiserver", label: "API server", sub: "stores it in etcd" },
+        { id: "cm", x: 400, y: 176, kind: "spec", icon: "configmap", label: "ConfigMap", sub: "multimap" },
+        { id: "c1", x: 100, y: 400, kind: "workload", icon: "container", label: "Container", sub: "ctr1 · env" },
+        { id: "kubelet", x: 250, y: 400, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "watches the map" },
+        { id: "vol", x: 400, y: 400, kind: "actual", icon: "volume", label: "Volume", sub: "volmap · files" },
+        { id: "c2", x: 530, y: 400, kind: "workload", icon: "container", label: "Container", sub: "ctr · /etc/name" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-cm", from: "api", to: "cm", both: true, labelOffset: [0, -12] },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "kubelet-c1", from: "kubelet", to: "c1", labelOffset: [0, -12] },
+        { id: "kubelet-vol", from: "kubelet", to: "vol", labelOffset: [0, -12] },
+        { id: "vol-c2", from: "vol", to: "c2", labelOffset: [0, -12] },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "configuration: the ConfigMap, or a change to it" },
+        watch: { kind: "plumbing", label: "the kubelet reads or is told about the ConfigMap" },
+        ok: { kind: "actual", label: "what reaches the container: env values, files" },
+      },
+      metrics: [
+        { id: "cm", label: "ConfigMap", kind: "spec" },
+        { id: "env", label: "Env sees", kind: "actual" },
+        { id: "file", label: "Files show", kind: "actual" },
+        { id: "lag", label: "Update" },
+      ],
+      detailTitle: "Files, commands and answers", detailClass: "wire",
+      state: { nodes: { c1: { hidden: true }, vol: { hidden: true }, c2: { hidden: true } } },
+      steps: [
+        { name: "Create", title: "The ConfigMap is stored",
+          body: ["<code>kubectl apply -f multimap.yml</code>. The API server stores a ConfigMap with two entries: <code>given: Nigel</code> and <code>family: Poulton</code>.", "Nothing else happens. A ConfigMap has no controller and no status: it is data, waiting to be named by a Pod.", "It lives in one Namespace. Only Pods of that Namespace can use it."],
+          changes: [["+", "ConfigMap <code>multimap</code>: given, family"]],
+          metrics: nums("v1", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "cm"], nodes: { cm: { badge: "given · family", badgeTone: "spec" } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-cm", packet: "obj", once: true, delay: 1.3, period: 1 }] } },
+        { name: "Env", title: "Way 1: environment variables, read once at start",
+          body: ["The Pod <code>envpod</code> maps the entry <code>given</code> to a variable <code>FIRSTNAME</code>, and <code>family</code> to <code>LASTNAME</code>.", "When the kubelet creates the container, it reads the ConfigMap, puts the two values into the container's environment, and starts it.", "The app sees ordinary environment variables. It cannot tell they came from a ConfigMap."],
+          changes: [["+", "Pod <code>envpod</code>: FIRSTNAME=Nigel, LASTNAME=Poulton"]],
+          metrics: nums("v1", "v1", "–", "at start"), detail: DETAIL[1],
+          state: { focus: ["api", "cm", "kubelet", "c1"], nodes: { c1: { hidden: false, badge: "FIRSTNAME=Nigel", badgeTone: "actual" }, cm: { badge: "given · family", badgeTone: "spec" } },
+            wires: { "kubelet-c1": { label: "env, once", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "-api-kubelet", packet: "watch", once: true, period: 1 }, { wire: "api-kubelet", packet: "obj", once: true, delay: 1.1, period: 1 }, { wire: "kubelet-c1", packet: "ok", once: true, delay: 2.2, period: 1.2 }] } },
+        { name: "Command", title: "Way 2: the start command, built from those variables",
+          body: ["The Pod <code>startup-pod</code> defines the same two variables and uses them in its <code>command</code>: <code>echo First name $(FIRSTNAME) last name $(LASTNAME)</code>.", "<code>$(NAME)</code> is replaced by Kubernetes, before the container starts, with the value of that container's env variable.", "The container prints one line and exits. It is env variables with an extra step, and it shares their limit."],
+          changes: [["+", "Pod <code>startup-pod</code>: prints \"First name Nigel last name Poulton\""]],
+          metrics: nums("v1", "v1", "–", "at start"), detail: DETAIL[2],
+          state: { focus: ["kubelet", "c1"], groups: { pa: { label: "Pod startup-pod" } }, nodes: { c1: { hidden: false, sub: "args1 · command", badge: "echo … Nigel … Poulton", badgeTone: "actual" } },
+            wires: { "kubelet-c1": { label: "$(VAR) filled in", narrow: { label: "" } } },
+            flows: [{ wire: "kubelet-c1", packet: "ok", count: 1, period: 2.4 }] } },
+        { name: "Volume", title: "Way 3: a volume, one file per entry",
+          body: ["The Pod <code>cmvol</code> declares a volume <code>volmap</code> of type <code>configMap</code> and mounts it at <code>/etc/name</code>.", "The kubelet creates the volume on the node and writes one file per entry: the file's name is the key, its content is the value.", "<code>ls /etc/name</code> shows <code>family</code> and <code>given</code>. The folder is read-only for the container."],
+          changes: [["+", "Pod <code>cmvol</code>: files <code>/etc/name/given</code>, <code>/etc/name/family</code>"]],
+          metrics: nums("v1", "v1", "v1", "≤ ~1 min"), detail: DETAIL[3],
+          state: { focus: ["api", "cm", "kubelet", "vol", "c2"], nodes: { ...pods, c1: { hidden: false, badge: "FIRSTNAME=Nigel", badgeTone: "actual" }, vol: { hidden: false, badge: "family · given", badgeTone: "actual" } },
+            wires: { "kubelet-vol": { label: "writes files", narrow: { label: "" } }, "vol-c2": { label: "/etc/name", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "api-kubelet", packet: "obj", once: true, period: 1 }, { wire: "kubelet-vol", packet: "ok", once: true, delay: 1.1, period: 1.2 }, { wire: "vol-c2", packet: "ok", once: true, delay: 2.4, period: 1 }] } },
+        { name: "Edit", title: "You edit the ConfigMap",
+          body: ["<code>kubectl edit cm multimap</code>. The book replaces both entries: <code>City: Macclesfield</code> and <code>Country: UK</code>.", "The API server stores the new data at once. That is all an edit does.", "For a moment both Pods still hold the old values: the files have not been rewritten yet."],
+          changes: [["~", "ConfigMap data: given, family → City, Country"]],
+          metrics: nums("v2", "v1", "v1", "≤ ~1 min"), detail: DETAIL[4],
+          state: { focus: ["kubectl", "api", "cm"], nodes: { ...pods, cm: { badge: "City · Country", badgeTone: "spec" }, c1: { hidden: false, badge: "FIRSTNAME=Nigel", badgeTone: "actual" }, vol: { hidden: false, badge: "family · given", badgeTone: "actual" } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-cm", packet: "obj", once: true, delay: 1.3, period: 1 }] } },
+        { name: "Sync", title: "The kubelet rewrites the volume, in one move",
+          body: ["The kubelet learns of the change (it watches the ConfigMaps its Pods use) and, at its next sync, writes the new files into a new hidden folder.", "Then it swaps one symlink, <code>..data</code>, to that folder. Every file changes at the same instant.", "<code>ls /etc/name</code> now shows <code>City</code> and <code>Country</code>. The book: \"it may take a minute\"."],
+          tip: { label: "Good to know", html: "The file changed. Whether the <b>app</b> notices is up to the app: it must re-read the file, or be told to." },
+          changes: [["~", "files: given, family → City, Country"]],
+          metrics: nums("v2", "v1", "v2", "≤ ~1 min"), detail: DETAIL[5],
+          state: { focus: ["api", "kubelet", "vol", "c2"], nodes: { ...pods, cm: { badge: "City · Country", badgeTone: "spec" }, c1: { hidden: false, badge: "FIRSTNAME=Nigel", badgeTone: "actual" }, vol: { hidden: false, badge: "City · Country", badgeTone: "actual" }, kubelet: { badge: "swaps ..data", badgeTone: "plumbing" } },
+            wires: { "kubelet-vol": { label: "new files", narrow: { label: "" } }, "vol-c2": { label: "/etc/name", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "api-kubelet", packet: "watch", once: true, period: 1 }, { wire: "kubelet-vol", packet: "ok", once: true, delay: 1.1, period: 1.2 }, { wire: "vol-c2", packet: "ok", once: true, delay: 2.4, period: 1 }] } },
+        { name: "Stale env", tag: "problem", title: "Break it: the variables did not change",
+          body: ["<code>kubectl exec envpod -- env | grep NAME</code> still prints <code>FIRSTNAME=Nigel</code> and <code>LASTNAME=Poulton</code>.", "The keys those values came from no longer exist. It does not matter: a process's environment is set once, when it starts. No kubelet, no API call can change it afterwards.", "Wait as long as you like. This is \"the main reason not to use them\" for anything that changes."],
+          changes: [["!", "ConfigMap v2, env still v1"]],
+          metrics: nums("v2", { value: "v1", tone: "fail" }, "v2", { value: "never", tone: "fail" }), detail: DETAIL[6],
+          state: { focus: ["cm", "kubelet", "c1"], groups: { pa: { tone: "fail" } }, nodes: { ...pods, cm: { badge: "City · Country", badgeTone: "spec" }, c1: { hidden: false, tone: "fail", badge: "still FIRSTNAME=Nigel", badgeTone: "fail" }, vol: { hidden: false, badge: "City · Country", badgeTone: "actual" } },
+            wires: { "kubelet-c1": { cut: true, tone: "fail", label: "no update path", narrow: { label: "" } } } } },
+        { name: "Restart", tag: "fix", title: "Fix: a new container reads the map again",
+          body: ["An env value changes only when a <b>new</b> container starts. Delete the Pod and create it again; for a Deployment, <code>kubectl rollout restart</code>.", "The Pod's keys must exist in the map at that moment, so <code>envpod.yml</code> is updated too: <code>CITY</code> ← <code>City</code>, <code>COUNTRY</code> ← <code>Country</code>.", "The new container starts with <code>CITY=Macclesfield</code>."],
+          changes: [["-", "the old Pod <code>envpod</code>"], ["+", "a new one: CITY=Macclesfield, COUNTRY=UK"]],
+          metrics: nums("v2", "v2", "v2", "at restart"), detail: DETAIL[7],
+          state: { focus: ["kubectl", "api", "kubelet", "c1"], nodes: { ...pods, cm: { badge: "City · Country", badgeTone: "spec" }, c1: { hidden: false, badge: "CITY=Macclesfield", badgeTone: "actual" }, vol: { hidden: false, badge: "City · Country", badgeTone: "actual" } },
+            wires: { "kubelet-c1": { label: "env, once", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1 }, { wire: "api-kubelet", packet: "obj", once: true, delay: 1.1, period: 1 }, { wire: "kubelet-c1", packet: "ok", once: true, delay: 2.2, period: 1.2 }] } },
+        { name: "Missing key", tag: "problem", title: "Break it: the old Pod file meets the new map",
+          body: ["A colleague restarts <code>envpod</code> from the <b>old</b> file, which still asks for the key <code>given</code>.", "The kubelet cannot build the container's environment: <code>CreateContainerConfigError</code>, <code>couldn't find key given in ConfigMap default/multimap</code>. The container is never created.", "The edit removed a key that a Pod spec depends on. Nothing complained at edit time; it fails at the next start, maybe weeks later, maybe at 3 a.m. when a node dies."],
+          tip: { label: "How to see it", html: "<code>kubectl get pod</code> shows the status; <code>kubectl describe pod</code> names the key and the ConfigMap in its last event." },
+          changes: [["!", "Pod <code>envpod</code>: CreateContainerConfigError"]],
+          metrics: nums("v2", { value: "no start", tone: "fail" }, "v2", "–"), detail: DETAIL[8],
+          state: { focus: ["cm", "kubelet", "c1"], groups: { pa: { tone: "fail" } }, nodes: { ...pods, cm: { badge: "City · Country", badgeTone: "spec" }, c1: { hidden: false, tone: "fail", badge: "key given: not found", badgeTone: "fail" }, vol: { hidden: false, badge: "City · Country", badgeTone: "actual" }, kubelet: { sub: "cannot create it" } },
+            wires: { "kubelet-c1": { cut: true, tone: "fail" } } } },
+        { name: "Versions", tag: "fix", title: "Fix: a new ConfigMap name per version",
+          body: ["Quick fix: put the keys back, or change the Pod's keys, or mark the reference <code>optional: true</code>.", "Lasting fix: never edit a ConfigMap that Pods depend on. Create <code>multimap-v2</code> next to <code>multimap</code> and point the Pod template at the new name.", "Old Pods keep working, a config change becomes a normal rollout, and a rollback brings the old config back with the old template. <code>immutable: true</code> enforces the habit."],
+          changes: [["+", "ConfigMap <code>multimap-v2</code>; <code>multimap</code> untouched"], ["~", "Pod <code>envpod</code>: Running"]],
+          metrics: nums("v1 + v2", "its own", "its own", "by rollout"), detail: DETAIL[9],
+          state: { focus: ["api", "cm", "kubelet", "c1"], nodes: { ...pods, cm: { sub: "multimap · multimap-v2", badge: "two maps, both kept", badgeTone: "spec" }, c1: { hidden: false, badge: "Running", badgeTone: "actual" }, vol: { hidden: false, badge: "City · Country", badgeTone: "actual" } },
+            wires: { "kubelet-c1": { label: "env, once", narrow: { label: "" } } },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "subPath", tag: "problem", title: "Break it: a subPath mount is frozen too",
+          body: ["To put <b>one</b> file into a folder that already has files, people mount with <code>subPath: City</code>.", "It works at start. But a subPath mount is tied to the file as it was then, not to the <code>..data</code> symlink. Edit the ConfigMap and that file <b>never</b> changes.", "It looks like the volume method, and behaves like an env variable."],
+          changes: [["!", "ConfigMap edited again; the subPath file stays old"]],
+          metrics: nums("v3", "–", { value: "v2", tone: "fail" }, { value: "never", tone: "fail" }), detail: DETAIL[10],
+          state: { focus: ["cm", "kubelet", "vol", "c2"], groups: { pb: { tone: "fail" } }, nodes: { ...pods, cm: { badge: "City: Manchester", badgeTone: "spec" }, vol: { hidden: false, badge: "City: Manchester", badgeTone: "actual" }, c2: { hidden: false, tone: "fail", sub: "ctr · subPath: City", badge: "still Macclesfield", badgeTone: "fail" } },
+            wires: { "kubelet-vol": { label: "new files", narrow: { label: "" } }, "vol-c2": { cut: true, tone: "fail", label: "subPath", narrow: { label: "" } } },
+            flows: [{ wire: "kubelet-vol", packet: "ok", count: 1, period: 2.4 }] } },
+        { name: "Folder", tag: "fix", title: "Fix: mount the folder",
+          body: ["Mount the whole volume at its own path, without <code>subPath</code>, and let the app read the file from there.", "Then every edit reaches the container within about a minute, through the symlink swap.", "If the app insists on a fixed path inside a folder of the image, restart the Pods after each change, or use versioned names so that each change is a rollout anyway."],
+          changes: [["~", "<code>subPath</code> removed: the file follows the ConfigMap"]],
+          metrics: nums("v3", "–", "v3", "≤ ~1 min"), detail: DETAIL[11],
+          state: { focus: ["kubelet", "vol", "c2"], nodes: { ...pods, cm: { badge: "City: Manchester", badgeTone: "spec" }, vol: { hidden: false, badge: "City: Manchester", badgeTone: "actual" }, c2: { hidden: false, badge: "Manchester", badgeTone: "actual" } },
+            wires: { "kubelet-vol": { label: "new files", narrow: { label: "" } }, "vol-c2": { label: "/etc/name", narrow: { label: "" } } },
+            flows: [{ path: ["kubelet-vol", "vol-c2"], packet: "ok", count: 1, period: 2.6 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "04-03");
+
+  /* ── 3. The | after a key: a "👁 See it" explainer (figure kind "html") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const LINES = ["env = plex-test", "endpoint = 0.0.0.0:31001", "char = utf8", "vault = PLEX/test", "log-size = 512M"];
+    const model = (S) => {
+      const folded = S.style === ">" || S.style === "", keepEnd = S.style === "|" || S.style === ">";
+      const value = (folded ? LINES.join(" ") : LINES.join("\n")) + (keepEnd ? "\n" : "");
+      const lines = folded ? 1 : LINES.length;
+      return { value, lines, folded, keepEnd, name: { "|": "literal block (|)", ">": "folded block (>)", "|-": "literal block, final newline stripped (|-)", "": "no indicator: a plain scalar" }[S.style] };
+    };
+    const shown = (value, esc) => esc(value).replace(/\n/g, "<i>⏎</i>\n");
+    K8sLab.explain($("pipe-rule"), {
+      says: `A <code>|</code> after the key starts a <b>literal block</b>: every indented line below belongs to this one value, and each line break is kept.`,
+      readAloud: [{ say: "the key test dot conf", key: "key" }, { say: "followed by a pipe", key: "pipe" }, "means:", { say: "all the indented lines below are one value, with their line breaks", key: "value" }],
+      symbolsTitle: "YAML signs",
+      symbols: [
+        { symbol: P("spec", "test.conf"), name: "the key", key: "key", means: "Becomes the file name when the ConfigMap is mounted as a volume.", example: "/etc/config/test.conf" },
+        { symbol: P("plumbing", "|"), name: "literal block scalar", say: "pipe", key: "pipe", means: "Keep the text exactly: line breaks stay, one newline at the end.", example: "config files, scripts, certificates" },
+        { symbol: P("plumbing", ">"), name: "folded block scalar", say: "greater than", means: "Line breaks become spaces: one long line.", example: "a long sentence, wrapped for reading" },
+        { symbol: P("plumbing", "|-"), name: "strip", say: "pipe minus", means: "Like <code>|</code>, without the final newline.", example: "a value that must not end in \\n" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the block ends where the indentation ends. The indentation itself is not part of the value.`,
+      parts: [
+        { key: "key", fig: "yaml", means: "One entry in <code>data</code>.", depends: "you" },
+        { key: "pipe", fig: "yaml", means: "How YAML reads the lines below.", depends: "the sign after the colon" },
+        { key: "value", fig: "value out", means: "What the container gets: the file's content.", depends: "the sign" },
+      ],
+      figureTitle: "What the app receives",
+      figure: { kind: "html", label: "The same five lines under a key, read as a literal block, a folded block, a stripped block and a plain scalar",
+        data: () => ({ style: "|" }), stages: ["yaml", "value", "out"],
+        render: (S, stage, h) => {
+          const M = model(S);
+          return h.title("In the ConfigMap's YAML") + `<div class="val" data-fig="yaml" data-at="1">  test.conf: <i>${h.esc(S.style)}</i>\n${LINES.map((line) => `    ${h.esc(line)}`).join("\n")}</div>`
+            + (stage >= 2 ? h.title("The value (<i style=\"color: var(--spec); font-style: normal\">⏎</i> = a line break)") + `<div class="val" data-fig="value" data-at="2">${shown(M.value, h.esc)}</div>` : "")
+            + (stage >= 3 ? h.out({ fig: "out", at: 3, tone: M.folded ? "bad" : "", html: `<b>${M.lines}</b> line(s) in the file <code>test.conf</code>`, note: M.folded ? "A config parser that expects one setting per line sees one broken line." : `One setting per line${M.keepEnd ? ", and a final newline" : ", no final newline"}.` }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { name: M.name, lines: M.lines, "lines.before": B.lines }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "lines the app reads", kind: "actual", value: M.lines, before: B ? B.lines : undefined }]; } },
+      steps: [
+        { stage: "yaml", title: "The YAML", html: `One key, then <b>{name}</b>, then five indented lines.` },
+        { stage: "value", title: "The value", html: `What YAML makes of it: the text the ConfigMap stores.` },
+        { stage: "out", title: "In the container", html: `Mounted as a file: <b>{lines}</b> line(s).` },
+      ],
+      whatIf: [
+        { label: "> instead of |", set: { style: ">" }, step: 2, html: `Folded: the five lines become <b>{lines}</b> long line (before: {lines.before}). Fine for prose, wrong for a config file.` },
+        { label: "|- (strip)", set: { style: "|-" }, step: 2, html: `Still <b>{lines}</b> lines, but the last ⏎ is gone. Matters for values that are compared byte by byte.` },
+        { label: "no sign at all", set: { style: "" }, step: 2, html: `A plain scalar over several lines is folded too: <b>{lines}</b> line. And a line containing <code>: </code> or <code> #</code> would break the YAML altogether.` },
+      ],
+      whatIfReset: "Back to the book's |",
+      whatIfHint: "Pick a sign. The value below changes.",
+      why: [
+        `<b>Why does a ConfigMap care?</b> It does not: this is plain YAML, read by kubectl before anything is sent. The API server only ever sees the finished string.`,
+        `<b>Why is the pipe the right sign for config files?</b> Because their line breaks carry meaning. With <code>kubectl create cm --from-file</code> you never write it: kubectl stores the file's bytes as they are.`,
+      ],
+      again: [
+        { href: "#declarative", label: "singlemap.yml", note: "the book's file with the pipe, and <code>describe</code> showing the five lines." },
+        { href: "#config-4", label: "Scene, step 4", note: "a key becomes a file name, its value the content." },
+      ],
+    });
+  }
+
+  /* ── 4. env and envFrom: who wins? A "👁 See it" explainer (figure kind "chain") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("env-rule"), {
+      says: `One variable name can be set in several places. The container gets the value from the <b>most specific</b> place: an <code>env</code> entry, else the last <code>envFrom</code> source that has the key, else an earlier one, else the image's own default.`,
+      readAloud: ["the value of a variable is", { say: "its entry in env,", key: "env" }, "or else the value from", { say: "the last env-from source that has the key,", key: "last" }, "or else from",
+        { say: "an earlier env-from source,", key: "first" }, "or else", { say: "the ENV line of the image,", key: "image" }, "or else", { say: "nothing", key: "unset" }],
+      symbolsTitle: "Places a variable can come from",
+      symbols: [
+        { symbol: P("spec", "env[]"), name: "one variable, spelled out", key: "env", means: "<code>env: [{ name, value }]</code> or <code>valueFrom</code> a ConfigMap or Secret key.", example: "LOG_LEVEL ← key level of cm overrides" },
+        { symbol: P("spec", "envFrom[]"), name: "all keys of a map", key: "last", means: "<code>envFrom: [{ configMapRef }, { secretRef }]</code>. A list: later entries override earlier ones.", example: "defaults first, overrides last" },
+        { symbol: P("workload", "ENV"), name: "the image's default", key: "image", means: "<code>ENV LOG_LEVEL=debug</code> in the Containerfile (lesson 00-04).", example: "ENV PATH=…" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the Pod spec beats the image; inside the Pod spec, <code>env</code> beats <code>envFrom</code>; inside <code>envFrom</code>, last beats first.`,
+      parts: [
+        { key: "env", fig: "env", means: "The explicit choice for this one variable.", depends: "the Pod spec" },
+        { key: "last", fig: "last", means: "The last map in the list that contains the key.", depends: "the order of envFrom" },
+        { key: "first", fig: "first", means: "A map earlier in the list.", depends: "the order of envFrom" },
+        { key: "image", fig: "image", means: "What the image's author chose.", depends: "the image" },
+        { key: "unset", fig: "unset", means: "The variable does not exist in the container.", depends: "nothing set it" },
+      ],
+      figureTitle: "Ask in order",
+      figure: { kind: "chain", label: "Which value the variable LOG_LEVEL gets: an env entry, the last envFrom source, an earlier envFrom source, the image's ENV, or nothing",
+        data: () => ({ env: "", last: "warn", first: "info", image: "debug" }),
+        command: () => `kubectl exec app -- printenv LOG_LEVEL`,
+        rows: [
+          { key: "env", label: "env: an entry LOG_LEVEL", kind: "spec", value: (d) => d.env, none: "no such entry" },
+          { key: "last", label: "envFrom[1]: cm app-overrides", kind: "spec", value: (d) => d.last, none: "no key LOG_LEVEL" },
+          { key: "first", label: "envFrom[0]: cm app-defaults", kind: "spec", value: (d) => d.first, none: "no key LOG_LEVEL" },
+          { key: "image", label: "the image: ENV LOG_LEVEL", kind: "workload", value: (d) => d.image, none: "no ENV line" },
+          { key: "unset", label: "else", kind: "plumbing", value: () => "(not set)" },
+        ],
+        result: { key: "val", label: "LOG_LEVEL in the container", kind: "actual",
+          why: (d, row) => ({ env: "an env entry beats every envFrom source", last: "the last envFrom source that has the key wins", first: "no later source has the key", image: "the Pod spec does not set it", unset: "nobody sets it" })[row.key] },
+        note: "Decided once, when the container is created. A later change to any ConfigMap does not re-run this." },
+      steps: [
+        { stage: "env", title: "An env entry?", html: `<b>{env}</b>.` },
+        { stage: "last", title: "The last envFrom source?", html: `<code>app-overrides</code> says: <b>{last}</b>.` },
+        { stage: "first", title: "An earlier source?", html: `<code>app-defaults</code> says: <b>{first}</b>.` },
+        { stage: "image", title: "The image?", html: `Its ENV line says: <b>{image}</b>.` },
+        { stage: "unset", title: "Result", html: `<code>LOG_LEVEL</code> = <b>{val}</b> ({val.why}).` },
+      ],
+      whatIf: [
+        { label: "add env: LOG_LEVEL=error", set: { env: "error" }, step: 4, html: `The spelled-out entry wins: <b>{val}</b> (before: {val.before}). Both ConfigMaps are never looked at for this name.` },
+        { label: "app-overrides has no such key", set: { last: "" }, step: 4, html: `The earlier map answers: <b>{val}</b> ({val.why}).` },
+        { label: "swap the two envFrom entries", set: { last: "info", first: "warn" }, step: 4, html: `Same maps, other order: now <code>app-defaults</code> is last and wins with <b>{val}</b> (before: {val.before}). Order is the only tie-breaker.` },
+        { label: "no ConfigMap sets it", set: { last: "", first: "" }, step: 4, html: `The image's default is used: <b>{val}</b>.` },
+        { label: "nobody sets it", set: { last: "", first: "", image: "" }, step: 4, html: `<b>{val}</b>: <code>printenv LOG_LEVEL</code> prints nothing and exits 1. The app must have its own default.` },
+      ],
+      whatIfReset: "Back to defaults + overrides",
+      whatIfHint: "Pick one. The winning row turns green; the rows below it are never looked at.",
+      why: [
+        `<b>Why does env beat envFrom?</b> A whole map is a broad brush; one named entry is a deliberate decision. The deliberate one wins.`,
+        `<b>Why last-wins among maps?</b> So you can layer: a shared defaults map first, an environment-specific map after it.`,
+        `<b>Why is nothing warned?</b> Overriding is a feature. The cost: a duplicate you did not intend is silent. <code>kubectl exec … -- env</code> shows what really arrived.`,
+      ],
+      again: [
+        { href: "#env", label: "envpod.yml", note: "<code>valueFrom.configMapKeyRef</code> and <code>envFrom</code> in the field table." },
+        { href: "#config-7", label: "Scene, step 7", note: "whatever won, it is frozen at start." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

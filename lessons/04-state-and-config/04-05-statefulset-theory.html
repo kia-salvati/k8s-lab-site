@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04-05 · StatefulSets: sticky identity</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods are blue; their volumes are what exists: green; the StatefulSet controller is purple; the headless Service and DNS are amber. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 176px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="04-01-storage-theory.html">04-01 Storage</a>
+  <a href="04-02-storage-hands-on.html">04-02 Provisioning</a>
+  <a href="04-03-configmaps.html">04-03 ConfigMaps</a>
+  <a href="04-04-secrets.html">04-04 Secrets</a>
+  <a href="04-05-statefulset-theory.html">04-05 StatefulSets</a>
+  <a href="04-06-statefulsets-hands-on.html">04-06 StatefulSets lab</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 04 · Lesson 05 · ~45 min</span>
+  <h1>StatefulSets: sticky identity</h1>
+  <p class="lede">A Deployment's Pods are interchangeable: random names, any order, one shared claim. A database replica is not interchangeable. It needs to stay <b>the same member</b> after a crash:
+    the same name, the same DNS name, the same disk. A StatefulSet gives each Pod that identity and keeps it for life.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the StatefulSet and its settings</span>
+    <span class="chip c-actual">actual state: Ready Pods, volumes with data</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loop: the StatefulSet controller</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server</span>
+    <span class="chip c-svcnet">the headless Service and its DNS names</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 13, "StatefulSets", section "StatefulSet theory", and the chapter summary. The hands-on half is <a href="04-06-statefulsets-hands-on.html">lesson 04-06</a>.
+    It builds on Deployments (<a href="../02-workloads/02-06-deployment-theory.html">02-06</a>), Services and DNS (Module 03) and claims (<a href="04-01-storage-theory.html">04-01</a>). <code>kubectl</code> shortens StatefulSet to <code>sts</code>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="sticky-flow">1. See it: three Pods that keep their name, their DNS name and their volume</h2>
+  <p>The book's StatefulSet <code>tkb-sts</code> with three replicas. Each frame is one <b>identity</b>: a Pod and its volume. Watch what stays when a Pod is replaced.</p>
+  <div class="card">
+    <div id="sticky-scene"></div>
+    <p class="muted small">The names follow the book's theory section: StatefulSet <code>tkb-sts</code>, governing Service <code>tkb-sts</code>. Volume names and node numbers are examples. <b>Added here:</b> the lost node of steps 8 and 9 in detail (the book describes it in one paragraph).</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The sticky ID</h4><p>Three things belong to each replica and survive failures, scaling and rescheduling: a predictable <b>Pod name</b>, a predictable <b>DNS hostname</b>, and its own <b>volume binding</b>. The book calls the three together a Pod's <b>sticky ID</b>.</p></div>
+    <div class="card"><h4>One at a time</h4><p>Pods are created in order, 0, 1, 2, each only when the one before is Running and Ready. They are removed in reverse, one at a time. Never in parallel, unless you ask for it.</p></div>
+    <div class="card"><h4>At most one of each</h4><p>The controller never runs two Pods with the same identity. When it cannot be sure the old one is gone, it <b>waits</b>. Slower recovery is the price of not corrupting data.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>What "stateful" means</h4><p>The book's definition: a stateful application is one that <b>creates and saves valuable data</b>. Databases, key-value stores, and applications that save data about client sessions and use it for future sessions.</p></div>
+    <div class="card"><h4>The problem before</h4><p>Run a three-member database as a Deployment: all members start at once and race to initialize; a replaced Pod has a new random name, so the others no longer know it; and all replicas share <b>one</b> claim, or none.
+      After a restart nobody can tell which Pod was the primary and which disk is whose.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>PostgreSQL, MySQL, MongoDB, etcd, Kafka, ZooKeeper, Elasticsearch, Redis clusters, Prometheus. Usually through an <b>operator</b> or a Helm chart that creates the StatefulSet for you and adds the app-specific logic on top.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="compare">3. StatefulSet and Deployment, side by side</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Deployment</th><th>StatefulSet</th></tr>
+      <tr><td>What it is</td><td colspan="2">Both are resources in the API (<code>apps/v1</code>) with a controller behind them: a control loop that reconciles observed state with desired state. Both manage Pods and add <b>self-healing, scaling and rollouts</b>.</td></tr>
+      <tr><td>Pod names</td><td>random: <code>web-5f84c5b7b7-2bq8m</code>; a replacement gets a new name</td><td><b>predictable and persistent</b>: <code>tkb-sts-0</code>, <code>tkb-sts-1</code>; a replacement gets the same name</td></tr>
+      <tr><td>DNS</td><td>one name for the whole set, through a Service; single Pods have no stable name</td><td><b>one stable DNS hostname per Pod</b>, through a headless Service</td></tr>
+      <tr><td>Volumes</td><td>all replicas share the claims named in the template</td><td><b>one claim per Pod</b>, created from <code>volumeClaimTemplates</code>, re-attached to the Pod's successor</td></tr>
+      <tr><td>Start and stop</td><td>all at once, any order ("can result in race conditions")</td><td>one at a time, in order; reverse order on the way down</td></tr>
+      <tr><td>Who creates the Pods</td><td>a ReplicaSet, owned by the Deployment</td><td>the <b>StatefulSet controller itself</b>: no ReplicaSet in between. It "does its own self-healing and scaling"</td></tr>
+      <tr><td>History for rollbacks</td><td>old ReplicaSets</td><td><code>ControllerRevision</code> objects (lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>)</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The three bold StatefulSet cells are the book's "three features that Deployments do not" offer. A failed Pod is replaced by one with "the exact same Pod name, the exact same DNS hostname, and the exact same volumes… even if Kubernetes starts the replacement Pod on a different cluster node".</p>
+
+  <h3 id="yaml">The book's first StatefulSet, field by field</h3>
+  <p class="code-label">the book's theory example (page 198); the container is cut short there</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: StatefulSet
+<span class="k">metadata</span>:
+  <span class="k">name</span>: tkb-sts
+<span class="k">spec</span>:
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: mongo
+  <span class="k">serviceName</span>: "tkb-sts"
+  <span class="k">replicas</span>: 3
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: mongo
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: ctr-mongo
+        <span class="k">image</span>: mongo:latest
+        ...</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>apiVersion: apps/v1 · kind: StatefulSet</td><td>the same API group as Deployments</td><td></td><td>Posted to the API server, stored in the cluster store; the scheduler places each Pod; the StatefulSet controller keeps observed state equal to desired state.</td></tr>
+      <tr><td>metadata.name: tkb-sts</td><td>the base of every Pod name and volume name</td><td></td><td>Must be a valid DNS name ("no exotic characters"): it ends up in hostnames.</td></tr>
+      <tr><td>spec.selector.matchLabels</td><td>which Pods belong to this StatefulSet</td><td>required</td><td>Must match the template's labels, or the API server rejects the object. Immutable, as for Deployments.</td></tr>
+      <tr><td>spec.serviceName: "tkb-sts"</td><td>the name of the <b>governing Service</b>: the headless Service that gives the Pods their DNS names (section 6)</td><td>none: you create that Service yourself</td><td>The Service does not exist: the Pods still run, but their per-Pod DNS names do not resolve.</td></tr>
+      <tr><td>spec.replicas: 3</td><td>how many Pods: <code>tkb-sts-0</code> … <code>tkb-sts-2</code></td><td>1</td><td></td></tr>
+      <tr><td>spec.template</td><td>the Pod template, exactly as in a Deployment</td><td>required</td><td>A change here starts a rolling update (lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>).</td></tr>
+      <tr><td>spec.volumeClaimTemplates</td><td>claim templates: one PVC per Pod (not in this first example; section 5 and lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>)</td><td>none</td><td>Without it the Pods have identity but no storage of their own.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="naming">4. Names and order</h2>
+  <div class="grid">
+    <div class="card"><h4>The name is a formula</h4><p><code>&lt;StatefulSetName&gt;-&lt;Integer&gt;</code>. The integer is a "zero-based index ordinal", "a fancy way of saying number starting from zero": <code>tkb-sts-0</code>, <code>tkb-sts-1</code>, <code>tkb-sts-2</code>.
+      Pod names "are at the core of how StatefulSets start, self-heal, scale, and delete Pods. They're also vital for attaching volumes."</p></div>
+    <div class="card"><h4>Two labels you get for free</h4><p>Every Pod carries <code>statefulset.kubernetes.io/pod-name</code> (its own name: lets a Service select exactly one Pod) and <code>apps.kubernetes.io/pod-index</code> (its ordinal; stable since Kubernetes 1.32).
+      And <code>spec.ordinals.start</code> lets the numbering begin elsewhere than 0 (stable since 1.31). Not in the book.</p></div>
+    <div class="card"><h4>Running and ready</h4><p>The book's note: the terms mean "all containers in a Pod are running and the Pod is ready to service requests". Ready is the readiness probe's verdict (lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html">07-01</a>). No probe = Ready as soon as the containers run.</p></div>
+  </div>
+
+  <h3 id="order">The ordering rule</h3>
+  <div class="formula wrap rule" id="order-rule">
+    <span class="eq"><span class="s-controller" data-sym="create">create Pod <i>k</i></span> only when Pods <span class="s-actual" data-sym="before">0 … <i>k</i>−1</span> are Running and Ready</span>
+    <span class="eq"><span class="s-controller" data-sym="delete">delete Pod <i>k</i></span> only when Pods <span class="s-workload" data-sym="after"><i>k</i>+1 … <i>N</i>−1</span> are completely gone</span>
+  </div>
+  <p>Starting: <code>tkb-sts-0</code> first; it must be Running and Ready before <code>tkb-sts-1</code> starts; the same for <code>tkb-sts-2</code> (the book's Figure 13.1).
+    Scaling follows the same rule: from 3 to 5, <code>tkb-sts-3</code> starts and must be Ready before <code>tkb-sts-4</code> is created. Scaling down runs in reverse: the highest ordinal is terminated first, and the controller "waits for it to fully terminate before terminating the Pod with the next highest number".</p>
+  <div class="grid">
+    <div class="card"><h4>Why it matters</h4><p>"Clustered apps can potentially lose data if multiple replicas terminate simultaneously. StatefulSets guarantee this will never happen." And member 0 can initialize the cluster before the others join it.</p></div>
+    <div class="card"><h4>Deleting the StatefulSet is different</h4><p>"Deleting a StatefulSet object does <b>not</b> terminate its Pods in an orderly manner." All Pods are deleted at once. So: <b>scale to 0 first</b>, then delete (scene steps 10 and 11).</p></div>
+    <div class="card"><h4>Time to shut down</h4><p><code>terminationGracePeriodSeconds</code>: "It's common to set this to at least 10 seconds so that applications can flush any buffers and safely commit writes that are still in flight."
+      The default is 30. The kubelet sends SIGTERM, waits that long, then SIGKILL (lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html">07-01</a>). Never 0 for a StatefulSet.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="volumes">5. Volumes and failures</h2>
+  <div class="grid">
+    <div class="card"><h4>A volume per Pod, found by name</h4><p>"When StatefulSets create Pods, they also create any volumes the Pods require", and give them "special names that Kubernetes uses to connect them to the correct Pods" (the book's Figure 13.2).
+      The claim's name is <code>&lt;template name&gt;-&lt;Pod name&gt;</code>: a template <code>webroot</code> gives <code>webroot-tkb-sts-0</code>.</p></div>
+    <div class="card"><h4>A separate life</h4><p>The volumes are "still decoupled from Pods via the normal Persistent Volume Claim system". A Pod fails or is terminated: its volume is unaffected, and the replacement Pod connects to it, "even if Kubernetes schedules the replacement Pods to different cluster nodes".</p></div>
+    <div class="card"><h4>Scaling keeps the volumes</h4><p>A scale-down deletes the Pod, not its claim. A later scale-up attaches the new Pod to the surviving volume. "This behavior can be a lifesaver if you accidentally delete a StatefulSet Pod, especially if it's the last replica!"</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Failure</th><th>What the controller does</th><th>Good to know</th></tr>
+      <tr><td><b>A Pod fails</b> (the book: five replicas, <code>tkb-sts-3</code> fails)</td><td>starts a new Pod with the same name and attaches it to the surviving volume</td><td>The simple case. The Pod's IP changes; its DNS name does not.</td></tr>
+      <tr><td><b>A node fails</b></td><td>waits. It cannot tell a dead node from one that is cut off for a moment or rebooting</td><td>If Kubernetes replaced the Pods and the "failed" node then came back, "you'll end up with identical Pods trying to write to the same volume. This can result in data corruption."</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says "some older Kubernetes setups require manual intervention" on node failures and that "newer Kubernetes versions handle these situations better and quicker", without numbers. The numbers today:
+    a silent node is marked <code>NotReady</code> after <b>50 seconds</b> (40 seconds up to Kubernetes 1.31); its Pods tolerate that for <b>300 seconds</b> and are then marked for deletion.
+    But a deletion is only complete when the node's kubelet confirms it, and a dead node confirms nothing: the Pod stays <code>Terminating</code>, and the StatefulSet "cannot create a new pod with the same name".
+    The way out is <b>non-graceful node shutdown</b> handling, stable since Kubernetes 1.28: once <b>you</b> have verified that the node is really off, you add the taint <code>node.kubernetes.io/out-of-service</code> to it (planned node work, drain and PodDisruptionBudgets: lesson <a href="../07-beyond-the-book/07-13-node-maintenance.html#shutdown">07-13</a>).
+    Its Pods are then force-deleted and their volumes detached at once, so replacements can start elsewhere. You remove the taint when the node is back. Kubernetes still does not decide this for you.</div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="network">6. Network identity: the headless Service</h2>
+  <p>"StatefulSets are for applications that need Pods to be predictable and long-lived." Such apps often connect to <b>specific</b> Pods (the primary, replica 2) instead of letting a Service spread requests over all of them.
+    So each Pod needs a reliable DNS name of its own. A <b>headless Service</b> creates those names.</p>
+  <p class="code-label">the book's snippet (pages 201–202)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+  <span class="k">name</span>: mongo-prod
+<span class="k">spec</span>:
+  <span class="k">clusterIP</span>: None              <span class="cm"># make it a headless Service</span>
+  <span class="k">selector</span>:
+    <span class="k">app</span>: mongo
+    <span class="k">env</span>: prod
+---
+<span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: StatefulSet
+<span class="k">metadata</span>:
+  <span class="k">name</span>: sts-mongo
+<span class="k">spec</span>:
+  <span class="k">serviceName</span>: mongo-prod       <span class="cm"># the governing Service</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Term</th><th>What it is</th><th>Good to know</th></tr>
+      <tr><td><b>Headless Service</b></td><td>"a regular Kubernetes Service object without a ClusterIP address": <code>spec.clusterIP: None</code></td><td>No virtual IP, no load balancing by kube-proxy. Its DNS name answers with the Pods' own IPs.</td></tr>
+      <tr><td><b>Governing Service</b></td><td>a headless Service becomes a StatefulSet's governing Service "when you list it in the StatefulSet config under <code>spec.serviceName</code>"</td><td>It is "in charge of the DNS subdomain" of the StatefulSet. You must create it yourself; the StatefulSet does not.</td></tr>
+      <tr><td>The DNS records</td><td>the Service creates DNS <b>SRV</b> and <b>A</b> records "for every Pod matching the Service's label selector"</td><td>Per Pod: <code>&lt;pod-name&gt;.&lt;service-name&gt;.&lt;namespace&gt;.svc.cluster.local</code>, for example <code>sts-mongo-0.mongo-prod.default.svc.cluster.local</code>. Seen with <code>dig</code> in lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>.</td></tr>
+      <tr><td>What apps must do</td><td>"Other Pods and apps can then query DNS and get the names and IPs of all the StatefulSet Pods"</td><td>"Developers must code applications to query DNS like this." Kubernetes provides the names; using them is the app's job.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's snippet lists no <code>ports</code> on the Service: a headless Service may omit them (DNS A records are still created); SRV records need a named port, as in lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>'s <code>headless-svc.yml</code>.
+    The controller also sets each Pod's <code>hostname</code> to its name and its <code>subdomain</code> to the Service's name: that is where the per-Pod record comes from.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do clients reach "the database"?</h4><p>Writes usually go to one specific Pod (<code>tkb-sts-0.tkb-sts</code>) or to whatever the app's own protocol says is the primary. For reads from any replica, add a second, normal ClusterIP Service with the same selector.</p></div>
+    <div class="card"><h4>Does a StatefulSet replicate my data?</h4><p>No. It gives three Pods three empty volumes and stable names. Copying data between them, electing a primary, re-syncing a returning member: all of that is the application's (or an operator's) work.</p></div>
+    <div class="card"><h4>Why not always use a StatefulSet?</h4><p>Ordering makes everything slower: start, scale, update. Per-Pod volumes cost money and pin Pods to zones or nodes. A stuck Pod blocks the ones after it. For stateless apps a Deployment is simpler and faster.</p></div>
+    <div class="card"><h4>Where do the Pods run?</h4><p>Wherever the scheduler puts them. Identity is not location: <code>tkb-sts-1</code> may come back on another node. What limits it is the volume: a cloud disk's zone, or on kind the one node that holds the folder (lesson <a href="04-02-storage-hands-on.html">04-02</a>).</p></div>
+    <div class="card"><h4>What about rollbacks?</h4><p>The book's summary: StatefulSets self-heal, scale and do rollouts; "rollbacks require manual attention". Lesson <a href="04-06-statefulsets-hands-on.html">04-06</a> shows why: a bad update can block itself.</p></div>
+    <div class="card"><h4>One replica: still a StatefulSet?</h4><p>Often yes. A single PostgreSQL Pod with its own claim, a stable name and "never two at once" is exactly what a StatefulSet with <code>replicas: 1</code> gives you.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a StatefulSet is NOT</strong>
+    The book's last sentence on the topic: "StatefulSets are only a framework. Applications need to be written in ways that take advantage of the way StatefulSets behave."
+    Not a database cluster manager: no replication, no failover, no backup. Not a guarantee of an orderly end when you delete it. Not automatic recovery from a dead node. And not a way to clean up storage: its claims outlive it.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: watch the order and the names</h2>
+  <div class="book-vs"><b>The book; here</b> The book's theory section shows YAML and deploys nothing; its working example comes in the hands-on section (lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>). Here you already try the theory snippet of section 6, completed into a runnable file <code>mongo-prod.yml</code>:
+    the headless Service <code>mongo-prod</code> and the StatefulSet <code>sts-mongo</code> with three replicas of the book's image <code>mongo:latest</code>, without volumes. On a kind cluster.</div>
+  <pre class="code"><span class="pr">$ </span>kubectl api-resources | grep statefulsets
+<span class="out">statefulsets                        sts          apps/v1                           true         StatefulSet</span>
+<span class="pr">$ </span>kubectl apply -f mongo-prod.yml
+<span class="out">service/mongo-prod created
+statefulset.apps/sts-mongo created</span>
+<span class="pr">$ </span>kubectl get pods -l app=mongo --watch
+<span class="out">NAME          READY   STATUS              RESTARTS   AGE
+sts-mongo-0   0/1     ContainerCreating   0          2s
+sts-mongo-0   1/1     Running             0          21s
+sts-mongo-1   0/1     Pending             0          0s
+sts-mongo-1   0/1     ContainerCreating   0          0s
+sts-mongo-1   1/1     Running             0          4s
+sts-mongo-2   0/1     Pending             0          0s
+sts-mongo-2   0/1     ContainerCreating   0          1s
+sts-mongo-2   1/1     Running             0          5s</span>
+<span class="pr">$ </span>kubectl get sts sts-mongo
+<span class="out">NAME        READY   AGE
+sts-mongo   3/3     48s</span>
+<span class="pr">$ </span>kubectl get pods -l app=mongo -o custom-columns='NAME:.metadata.name,HOSTNAME:.spec.hostname,SUBDOMAIN:.spec.subdomain,INDEX:.metadata.labels.apps\.kubernetes\.io/pod-index,NODE:.spec.nodeName'
+<span class="out">NAME          HOSTNAME      SUBDOMAIN    INDEX   NODE
+sts-mongo-0   sts-mongo-0   mongo-prod   0       k8s-lab-worker
+sts-mongo-1   sts-mongo-1   mongo-prod   1       k8s-lab-worker2
+sts-mongo-2   sts-mongo-2   mongo-prod   2       k8s-lab-worker</span>
+<span class="pr">$ </span>kubectl get svc mongo-prod
+<span class="out">NAME         TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)   AGE
+mongo-prod   ClusterIP   None         &lt;none&gt;        &lt;none&gt;    52s</span></pre>
+  <p class="muted small">Example output from a kind cluster. The first Pod is slow because the node pulls the image; the next ones start only <b>after</b> the one before shows <code>1/1 Running</code>.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it shows</th><th>Good to know</th></tr>
+      <tr><td>api-resources | grep statefulsets</td><td>short name <code>sts</code>, group <code>apps/v1</code>, namespaced</td><td></td></tr>
+      <tr><td>get pods --watch</td><td>the ordered start: 0, then 1, then 2</td><td>A Deployment would show all three <code>ContainerCreating</code> in the same second.</td></tr>
+      <tr><td>get sts · READY 3/3</td><td>Ready Pods / desired Pods</td><td>No UP-TO-DATE or AVAILABLE columns as for a Deployment.</td></tr>
+      <tr><td>hostname · subdomain</td><td>set by the controller on each Pod: together they form the per-Pod DNS name</td><td><code>sts-mongo-0.mongo-prod.default.svc.cluster.local</code></td></tr>
+      <tr><td>CLUSTER-IP None</td><td>the Service is headless</td><td>TYPE still says <code>ClusterIP</code>: headless is that type with no IP.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A Pod that never becomes Ready blocks all the Pods after it</strong>
+    <p>Add a readiness probe that fails until a file exists (<code>readinessProbe: { exec: { command: ["test", "-f", "/tmp/ready"] } }</code>), delete the StatefulSet, and apply again.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=mongo
+<span class="out">NAME          READY   STATUS    RESTARTS   AGE
+sts-mongo-0   0/1     Running   0          3m10s</span>
+<span class="pr">$ </span>kubectl get sts sts-mongo
+<span class="out">NAME        READY   AGE
+sts-mongo   0/3     3m12s</span>
+<span class="pr">$ </span>kubectl describe pod sts-mongo-0 | tail -1
+<span class="out">  Warning  Unhealthy  5s (x21 over 3m)  kubelet  Readiness probe failed:</span></pre>
+    One Pod, <code>Running</code> but <code>0/1</code>. <code>sts-mongo-1</code> does not exist and will not: the rule says "only when the Pods before are Running and Ready". No error anywhere on the StatefulSet; it simply waits, forever.
+    <b>Fix:</b> make the Pod Ready: <code>kubectl exec sts-mongo-0 -- touch /tmp/ready</code>. Seconds later <code>sts-mongo-1</code> is created, and it waits for the same thing. In real life: read <code>kubectl describe pod</code> and <code>kubectl logs</code> of the <b>lowest</b> not-Ready ordinal; the missing Pods are a symptom.
+    <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. Delete the StatefulSet without scaling down</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete sts sts-mongo
+<span class="pr">$ </span>kubectl get pods -l app=mongo
+<span class="out">NAME          READY   STATUS        RESTARTS   AGE
+sts-mongo-0   1/1     Terminating   0          9m
+sts-mongo-1   1/1     Terminating   0          8m
+sts-mongo-2   1/1     Terminating   0          8m</span></pre>
+    All three at once, no order. For a real cluster member set that can mean lost writes. <b>Fix (next time):</b> <code>kubectl scale sts sts-mongo --replicas=0</code>, watch 2, 1, 0 go one by one, then delete.
+    <span class="muted small">Example output.</span>
+  </div>
+
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl scale sts sts-mongo --replicas=0
+<span class="pr">$ </span>kubectl delete -f mongo-prod.yml</pre>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the three parts of the sticky ID, and the rules that protect them. Each number is a step of <a href="#sticky-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A <b>stateful</b> app creates and saves valuable data. A <b>StatefulSet</b> is like a Deployment (self-healing, scaling, rollouts) plus a <b>sticky ID</b> per Pod: name, DNS hostname, volume.</li>
+      <li>Names: <code>&lt;StatefulSetName&gt;-&lt;ordinal&gt;</code>, from 0. A replacement Pod has the same name, the same DNS name and the same volume, maybe on another node, with a new IP.</li>
+      <li>Order: created one at a time, each after the one before is Running and Ready; removed highest first, one at a time. A not-Ready Pod blocks the ones after it.</li>
+      <li>Volumes: one claim per Pod, named <code>&lt;template&gt;-&lt;pod&gt;</code>, with its own life: it survives the Pod, a scale-down and the StatefulSet.</li>
+      <li>DNS: a <b>headless Service</b> (<code>clusterIP: None</code>) named in <code>spec.serviceName</code> is the governing Service: <code>&lt;pod&gt;.&lt;service&gt;.&lt;namespace&gt;.svc.cluster.local</code>.</li>
+      <li>Deleting a StatefulSet is not ordered: scale to 0 first. Give Pods time to stop: <code>terminationGracePeriodSeconds</code> of 10 or more.</li>
+      <li>A lost node: the controller waits rather than risk two Pods with one identity. After you verify the node is off: the <code>out-of-service</code> taint.</li>
+      <li>"StatefulSets are only a framework": replication and failover are the app's job.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/04-05_statefulset_theory/</code></strong>
+    You fill in <code>mongo-prod.yml</code> (the book's headless Service and StatefulSet), watch the three Pods start in order, read their names, hostnames and index labels, delete a Pod and see the same name come back.
+    Then you add a readiness probe that never passes, watch ordinal 0 block everything, and unblock it by hand.
+    <code>check.py</code> reads the Service, the StatefulSet and its Pods.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 13: "StatefulSets", "StatefulSet theory" (pages 197–202), and the chapter summary (page 213)</strong>
+    This lesson covers the theory half of the chapter; the hands-on half is lesson <a href="04-06-statefulsets-hands-on.html">04-06</a>. Added here, beyond the book: the side-by-side table, the two Pod labels and <code>ordinals.start</code>, the timeline of a node failure with today's numbers and the <code>out-of-service</code> taint,
+    <code>hostname</code> / <code>subdomain</code>, a runnable version of the theory snippet, and the two break-its.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 13 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/">kubernetes.io: StatefulSets</a> (limitations; stable network ID: <code>$(statefulset name)-$(ordinal)</code>, <code>$(podname).$(governing service domain)</code>; deployment and scaling guarantees; pod management policies;
+      pod index label "Stable since Kubernetes v1.32"; start ordinal "Stable since Kubernetes v1.31"; pod name label; ControllerRevisions) ·
+      <a href="https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/">kubernetes.io: Node Shutdowns</a> (non-graceful node shutdown handling, stable "since the 1.28 release"; StatefulSet Pods "stuck in terminating status"; the <code>node.kubernetes.io/out-of-service</code> taint) ·
+      <a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/">kubernetes.io: kube-controller-manager</a> (<code>--node-monitor-grace-period</code>, default 50s) ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/service/#headless-services">kubernetes.io: Headless Services</a> ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/">kubernetes.io: DNS for Services and Pods</a> (Pod hostname and subdomain).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="04-04-secrets.html"><small>◀ Back</small>04-04 · Secrets: what they protect and what they don't</a>
+    <a class="next" href="04-06-statefulsets-hands-on.html"><small>Next ▶</small>04-06 · StatefulSets hands-on: headless Service, PVC templates, peer discovery</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="04-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: three identities (K8sLab.scene) ──
+     Each inner frame is one sticky ID: the Pod tkb-sts-<n> and its volume. A step sets which Pods and volumes exist. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = { hidden: true };
+    const pod = (badge, tone = "actual", extra = {}) => ({ hidden: false, badge, badgeTone: tone, ...extra });
+    const vol = (badge = "Bound", tone = "actual") => ({ hidden: false, badge, badgeTone: tone });
+    const all = (p0, p1, p2, v0 = vol(), v1 = vol(), v2 = vol()) => ({ p0, p1, p2, v0, v1, v2 });
+    const mounts = (a, b, c) => ({ "p0-v0": a ? {} : hide, "p1-v1": b ? {} : hide, "p2-v2": c ? {} : hide, "c-p0": a ? {} : hide, "c-p1": b ? {} : hide, "c-p2": c ? {} : hide });
+    const nums = (want, ready, pvcs, order) => ({ want, ready, pvcs, order });
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f sts.yml")}
+statefulset.apps/tkb-sts created
+${S("ctl", "StatefulSet controller")}  wants 3, has 0
+  creates PVC  vol-tkb-sts-0
+  creates Pod  ${S("spec", "tkb-sts-0")}            ${S("sys", "# only this one")}
+${S("sys", "$ kubectl get pods")}
+NAME        READY   STATUS              AGE
+tkb-sts-0   0/1     ContainerCreating   3s`,
+      `${S("sys", "$ kubectl get sts --watch")}
+NAME      READY   AGE
+tkb-sts   0/3     14s
+tkb-sts   ${S("ok", "1/3")}     30s        ${S("sys", "# tkb-sts-0 Ready → tkb-sts-1 is created")}
+tkb-sts   ${S("ok", "2/3")}     60s        ${S("sys", "# tkb-sts-1 Ready → tkb-sts-2 is created")}
+tkb-sts   ${S("ok", "3/3")}     90s
+${S("sys", "a Deployment would create all three in the same second")}`,
+      `${S("sys", "the sticky ID of each replica:")}
+  Pod name     DNS hostname                                    volume
+  tkb-sts-0    ${S("svc", "tkb-sts-0.tkb-sts.default.svc.cluster.local")}   vol-tkb-sts-0
+  tkb-sts-1    ${S("svc", "tkb-sts-1.tkb-sts.default.svc.cluster.local")}   vol-tkb-sts-1
+  tkb-sts-2    ${S("svc", "tkb-sts-2.tkb-sts.default.svc.cluster.local")}   vol-tkb-sts-2
+${S("sys", "governing Service: tkb-sts  (clusterIP: None)")}`,
+      `${S("sys", "$ kubectl get pods -o wide")}
+NAME        READY   STATUS    IP            NODE
+tkb-sts-0   1/1     Running   10.244.1.5    node 1
+tkb-sts-1   0/1     ${S("bad", "Error")}     10.244.2.7    node 2
+tkb-sts-2   1/1     Running   10.244.1.6    node 1
+${S("sys", "$ kubectl get pvc")}
+vol-tkb-sts-1   ${S("ok", "Bound")}   …        ${S("sys", "# the volume is untouched")}`,
+      `${S("ctl", "StatefulSet controller")}  tkb-sts-1 is gone → create tkb-sts-1
+${S("sys", "$ kubectl get pods -o wide")}
+NAME        READY   STATUS    IP            NODE
+tkb-sts-0   1/1     Running   10.244.1.5    node 1
+tkb-sts-1   1/1     Running   ${S("spec", "10.244.1.9")}    ${S("spec", "node 1")}     ${S("sys", "# new IP, maybe a new node")}
+tkb-sts-2   1/1     Running   10.244.1.6    node 1
+${S("sys", "$ kubectl describe pod tkb-sts-1 | grep ClaimName")}
+    ClaimName:  ${S("ok", "vol-tkb-sts-1")}                ${S("sys", "# the same volume")}`,
+      `${S("sys", "$ kubectl scale sts tkb-sts --replicas=2")}
+statefulset.apps/tkb-sts scaled
+${S("sys", "$ kubectl get pods")}
+tkb-sts-0   1/1   Running
+tkb-sts-1   1/1   Running                ${S("sys", "# tkb-sts-2, the highest ordinal, is gone")}
+${S("sys", "$ kubectl get pvc")}
+vol-tkb-sts-0   Bound
+vol-tkb-sts-1   Bound
+vol-tkb-sts-2   ${S("ok", "Bound")}                   ${S("sys", "# kept: Used By <none>")}`,
+      `${S("sys", "$ kubectl scale sts tkb-sts --replicas=3")}
+${S("ctl", "StatefulSet controller")}  creates Pod tkb-sts-2
+  PVC vol-tkb-sts-2 already exists → ${S("ok", "reused, not created")}
+${S("sys", "$ kubectl describe pod tkb-sts-2 | grep ClaimName")}
+    ClaimName:  vol-tkb-sts-2
+${S("sys", "the data written before the scale-down is there")}`,
+      `${S("sys", "$ kubectl get nodes")}
+node-1   ${S("bad", "NotReady")}                         ${S("sys", "# silent for 50 s")}
+${S("sys", "5 minutes later:")}
+${S("sys", "$ kubectl get pods")}
+tkb-sts-0   1/1   ${S("bad", "Terminating")}              ${S("sys", "# nobody confirms it has stopped")}
+tkb-sts-1   1/1   Running
+tkb-sts-2   1/1   Running
+${S("ctl", "StatefulSet controller")}  a Pod named tkb-sts-0 still exists → ${S("bad", "waits")}`,
+      `${S("sys", "you checked: the machine is powered off")}
+${S("sys", "$ kubectl taint nodes node-1 \\")}
+${S("spec", "    node.kubernetes.io/out-of-service=nodeshutdown:NoExecute")}
+${S("sys", "→ its Pods are force-deleted, their volumes detached at once")}
+${S("sys", "$ kubectl get pods -o wide")}
+tkb-sts-0   1/1   ${S("ok", "Running")}   node 2             ${S("sys", "# same name, same volume")}
+${S("sys", "when the node is back:")}
+${S("sys", "$ kubectl taint nodes node-1 node.kubernetes.io/out-of-service-")}`,
+      `${S("sys", "$ kubectl delete sts tkb-sts")}
+statefulset.apps "tkb-sts" deleted
+${S("sys", "$ kubectl get pods")}
+tkb-sts-0   1/1   ${S("bad", "Terminating")}
+tkb-sts-1   1/1   ${S("bad", "Terminating")}
+tkb-sts-2   1/1   ${S("bad", "Terminating")}               ${S("sys", "# all at once, no order")}`,
+      `${S("sys", "$ kubectl scale sts tkb-sts --replicas=0")}
+${S("sys", "$ kubectl get pods --watch")}
+tkb-sts-2   1/1   Terminating           ${S("sys", "# highest first")}
+tkb-sts-1   1/1   Terminating           ${S("sys", "# only after tkb-sts-2 is gone")}
+tkb-sts-0   1/1   Terminating
+${S("sys", "$ kubectl get sts tkb-sts")}
+tkb-sts   ${S("ok", "0/0")}
+${S("sys", "$ kubectl delete sts tkb-sts")}`,
+      `${S("sys", "$ kubectl get sts,pods")}
+No resources found in default namespace.
+${S("sys", "$ kubectl get pvc")}
+NAME            STATUS   CAPACITY   STORAGECLASS
+vol-tkb-sts-0   ${S("ok", "Bound")}    10Gi       flash
+vol-tkb-sts-1   ${S("ok", "Bound")}    10Gi       flash
+vol-tkb-sts-2   ${S("ok", "Bound")}    10Gi       flash
+${S("sys", "create the StatefulSet again: the Pods find their old data")}
+${S("sys", "done for good:  kubectl delete pvc vol-tkb-sts-0 vol-tkb-sts-1 vol-tkb-sts-2")}`,
+    ];
+    K8sLab.scene($("sticky-scene"), {
+      id: "sticky", label: "kubectl; cluster DNS; a control plane with API server and StatefulSet controller; the StatefulSet tkb-sts with three identities, each a Pod and its volume",
+      size: { w: 624, h: 690 }, narrow: { layout: "column", gap: 92 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["dns", "cp", "sts"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "ctl"], narrow: { label: "Control plane" } },
+        { id: "sts", label: "StatefulSet tkb-sts", members: ["id0", "id1", "id2"], narrow: { label: "StatefulSet" } },
+        { id: "id0", label: "tkb-sts-0", kind: "workload", members: ["p0", "v0"] },
+        { id: "id1", label: "tkb-sts-1", kind: "workload", members: ["p1", "v1"] },
+        { id: "id2", label: "tkb-sts-2", kind: "workload", members: ["p2", "v2"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 270, y: 36, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you", labelAt: "right" },
+        { id: "dns", x: 100, y: 214, kind: "svcnet", icon: "dns", label: "Cluster DNS", sub: "headless Service" },
+        { id: "api", x: 270, y: 214, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "ctl", x: 430, y: 214, kind: "controller", icon: "controller", label: "StatefulSet", sub: "controller", badgeAt: [0, -52] },
+        { id: "p0", x: 140, y: 440, kind: "workload", icon: "pod", label: "Pod", sub: "tkb-sts-0" },
+        { id: "v0", x: 140, y: 596, kind: "actual", icon: "volume", label: "Volume", sub: "vol-tkb-sts-0" },
+        { id: "p1", x: 312, y: 440, kind: "workload", icon: "pod", label: "Pod", sub: "tkb-sts-1" },
+        { id: "v1", x: 312, y: 596, kind: "actual", icon: "volume", label: "Volume", sub: "vol-tkb-sts-1" },
+        { id: "p2", x: 484, y: 440, kind: "workload", icon: "pod", label: "Pod", sub: "tkb-sts-2" },
+        { id: "v2", x: 484, y: 596, kind: "actual", icon: "volume", label: "Volume", sub: "vol-tkb-sts-2" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-ctl", from: "api", to: "ctl", both: true },
+        { id: "api-dns", from: "api", to: "dns" },
+        { id: "c-p0", from: "ctl", to: "p0" },
+        { id: "c-p1", from: "ctl", to: "p1" },
+        { id: "c-p2", from: "ctl", to: "p2" },
+        { id: "p0-v0", from: "p0", to: "v0", both: true },
+        { id: "p1-v1", from: "p1", to: "v1", both: true },
+        { id: "p2-v2", from: "p2", to: "v2", both: true },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "desired state: the StatefulSet, a new replica count" },
+        make: { kind: "controller", label: "the controller creates or deletes a Pod" },
+        data: { kind: "actual", label: "data on the Pod's own volume" },
+      },
+      metrics: [
+        { id: "want", label: "Desired", unit: "Pods", kind: "spec" },
+        { id: "ready", label: "Ready", unit: "Pods", kind: "actual" },
+        { id: "pvcs", label: "Volumes" },
+        { id: "order", label: "Next" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { p0: hide, p1: hide, p2: hide, v0: hide, v1: hide, v2: hide } },
+      steps: [
+        { name: "Apply", title: "The controller starts with ordinal 0, and only with it",
+          body: ["You post the StatefulSet: three replicas. The StatefulSet controller sees desired 3, observed 0.", "It does not create three Pods. It creates the volume claim and the Pod for <b>ordinal 0</b>, named <code>tkb-sts-0</code>, and waits.", "The name is not random: StatefulSet name, a dash, a number that starts at zero."],
+          changes: [["+", "Pod <code>tkb-sts-0</code> and its volume"]],
+          metrics: nums(3, 0, 1, "wait for 0"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "ctl", "p0", "v0"], nodes: { p0: pod("starting", "plumbing"), v0: vol("new") }, wires: mounts(true, false, false),
+            cycle: 7, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-ctl", packet: "obj", once: true, delay: 1.3, period: 1 }, { wire: "c-p0", packet: "make", once: true, delay: 2.4, period: 1.4 }] } },
+        { name: "In order", title: "One at a time: each waits for the one before",
+          body: ["<code>tkb-sts-0</code> is Running and Ready. Only now is <code>tkb-sts-1</code> created. When that one is Ready: <code>tkb-sts-2</code>.", "<code>kubectl get sts --watch</code> shows it: 0/3, 1/3, 2/3, 3/3, with a pause between each.", "A clustered app needs this: member 0 can set the cluster up before members 1 and 2 join it."],
+          changes: [["+", "Pods <code>tkb-sts-1</code>, then <code>tkb-sts-2</code>, each with its own volume"]],
+          metrics: nums(3, 3, 3, "done"), detail: DETAIL[1],
+          state: { nodes: all(pod("Ready"), pod("Ready"), pod("Ready")), wires: mounts(true, true, true),
+            cycle: 8, flows: [{ wire: "c-p1", packet: "make", once: true, period: 1.4 }, { wire: "c-p2", packet: "make", once: true, delay: 2.4, period: 1.4 }] } },
+        { name: "Identity", tag: "idea", title: "The sticky ID: name, DNS hostname, volume",
+          body: ["Each frame is one identity. It has a <b>Pod name</b>, a <b>DNS hostname</b> built from that name, and a <b>volume</b> whose claim carries that name too.", "The DNS names come from a headless Service, the StatefulSet's <b>governing Service</b>. Cluster DNS publishes one record per Pod.", "Other Pods can ask DNS for the member list and talk to <code>tkb-sts-0.tkb-sts</code> directly, not to \"any replica\"."],
+          changes: [["+", "DNS: <code>tkb-sts-0.tkb-sts</code>, <code>tkb-sts-1.tkb-sts</code>, <code>tkb-sts-2.tkb-sts</code>"]],
+          metrics: nums(3, 3, 3, "done"), detail: DETAIL[2],
+          state: { focus: ["dns", "api", "p0", "p1", "p2", "v0", "v1", "v2"], groups: { id0: { lit: true }, id1: { lit: true }, id2: { lit: true } },
+            nodes: { ...all(pod("tkb-sts-0.tkb-sts", "svcnet"), pod("tkb-sts-1.tkb-sts", "svcnet"), pod("tkb-sts-2.tkb-sts", "svcnet")), dns: { badge: "one name per Pod", badgeTone: "svcnet" } },
+            wires: mounts(true, true, true), flows: [{ wire: "api-dns", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Pod fails", title: "A Pod fails. Its volume does not",
+          body: ["The container of <code>tkb-sts-1</code> crashes for good, or someone deletes the Pod.", "The volume is a separate object with a separate life: still Bound, still holding the data.", "Desired is 3, observed is 2. The controller notices."],
+          changes: [["-", "Pod <code>tkb-sts-1</code>"], ["~", "its volume: untouched"]],
+          metrics: nums(3, 2, 3, "replace 1"), detail: DETAIL[3],
+          state: { focus: ["ctl", "p1", "v1"], nodes: { ...all(pod("Ready"), hide, pod("Ready"), vol(), vol("Bound · waiting")), ctl: { badge: "3 wanted, 2 there", badgeTone: "controller" } },
+            wires: mounts(true, false, true) } },
+        { name: "Replaced", title: "The replacement: same name, same DNS name, same volume",
+          body: ["The controller creates a new Pod and calls it <code>tkb-sts-1</code> again. It mounts the claim <code>vol-tkb-sts-1</code>: the data is back.", "The scheduler may place it on another node, and its IP address is new. The DNS name is the same and now answers with the new IP.", "For the other members and for clients, replica 1 was away for a moment. It is the same member."],
+          changes: [["+", "a new Pod <code>tkb-sts-1</code>: new IP, same name, same volume"]],
+          metrics: nums(3, 3, 3, "done"), detail: DETAIL[4],
+          state: { focus: ["ctl", "dns", "p1", "v1"], groups: { id1: { lit: true } }, nodes: { ...all(pod("Ready"), pod("new Pod · new IP", "spec"), pod("Ready"), vol(), vol("same volume")) },
+            wires: mounts(true, true, true), cycle: 6, flows: [{ wire: "c-p1", packet: "make", once: true, period: 1.4 }, { wire: "p1-v1", packet: "data", once: true, delay: 1.6, period: 1.2 }] } },
+        { name: "Scale down", title: "Scale 3 → 2: the highest ordinal goes, its volume stays",
+          body: ["<code>kubectl scale sts tkb-sts --replicas=2</code>. The controller terminates the Pod with the <b>highest</b> ordinal, <code>tkb-sts-2</code>, and waits until it is completely gone.", "It deletes the Pod only. The claim <code>vol-tkb-sts-2</code> stays Bound, used by nobody.", "Scaling from 5 to 2 would remove 4, then 3, then 2: one at a time, never in parallel."],
+          changes: [["-", "Pod <code>tkb-sts-2</code>"], ["~", "volume <code>vol-tkb-sts-2</code>: kept"]],
+          metrics: nums(2, 2, 3, "done"), detail: DETAIL[5],
+          state: { focus: ["kubectl", "api", "ctl", "v2"], nodes: { ...all(pod("Ready"), pod("Ready"), hide, vol(), vol(), vol("kept · unused")) }, wires: mounts(true, true, false),
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Scale up", title: "Scale 2 → 3: the new Pod finds the old volume",
+          body: ["<code>--replicas=3</code> again. The controller creates <code>tkb-sts-2</code>.", "It would create the claim too, but a claim with that name already exists. So the new Pod simply mounts it, and finds the data from before.", "The book: \"a lifesaver if you accidentally delete a StatefulSet Pod, especially if it's the last replica\"."],
+          changes: [["+", "Pod <code>tkb-sts-2</code>, on the surviving volume"]],
+          metrics: nums(3, 3, 3, "done"), detail: DETAIL[6],
+          state: { focus: ["ctl", "p2", "v2"], groups: { id2: { lit: true } }, nodes: { ...all(pod("Ready"), pod("Ready"), pod("Ready"), vol(), vol(), vol("reused")) }, wires: mounts(true, true, true),
+            cycle: 6, flows: [{ wire: "c-p2", packet: "make", once: true, period: 1.4 }, { wire: "p2-v2", packet: "data", once: true, delay: 1.6, period: 1.2 }] } },
+        { name: "Node lost", tag: "problem", title: "Break it: the node under tkb-sts-0 goes silent",
+          body: ["The node stops reporting. After 50 seconds it is <code>NotReady</code>; five minutes later its Pods are marked for deletion.", "But a deletion is finished only when the node's kubelet confirms it, and this kubelet says nothing. <code>tkb-sts-0</code> hangs in <code>Terminating</code>.", "The controller does <b>not</b> start a new <code>tkb-sts-0</code>. The node may only be cut off, with the old Pod still writing. Two Pods with one identity on one volume is how data gets corrupted."],
+          tip: { label: "A Deployment would not wait", html: "Its Pods are interchangeable, so the ReplicaSet just creates another one. That is right for stateless Pods and dangerous for these." },
+          changes: [["!", "Pod <code>tkb-sts-0</code>: Terminating, forever"], ["!", "no replacement: Ready 2 of 3"]],
+          metrics: nums(3, { value: 2, tone: "fail" }, 3, { value: "blocked", tone: "fail" }), detail: DETAIL[7],
+          state: { focus: ["ctl", "p0", "v0"], groups: { id0: { tone: "fail" } }, nodes: { ...all(pod("Terminating · node silent", "fail", { tone: "fail" }), pod("Ready"), pod("Ready"), vol("still attached there", "fail")), ctl: { badge: "cannot be sure: waits", badgeTone: "fail" } },
+            wires: { ...mounts(true, true, true), "c-p0": { cut: true, tone: "fail" } } } },
+        { name: "Confirm", tag: "fix", title: "Fix: you confirm the node is dead",
+          body: ["If the node comes back, its kubelet removes the old Pod and the controller creates the new one. Nothing to do.", "If it does not: <b>first verify</b> that the machine is really off. Then mark it: the taint <code>node.kubernetes.io/out-of-service</code>. Its Pods are force-deleted and their volumes detached at once.", "Now the name is free. The controller creates <code>tkb-sts-0</code> on a healthy node, on the same volume."],
+          tip: { label: "On kind", html: "The volume is a folder on the lost node (lesson 04-02), so the new Pod has nowhere to go and stays Pending. Moving a StatefulSet Pod between nodes needs network storage." },
+          changes: [["~", "the old Pod: force-deleted; the volume: detached"], ["+", "a new <code>tkb-sts-0</code> on another node"]],
+          metrics: nums(3, 3, 3, "done"), detail: DETAIL[8],
+          state: { focus: ["kubectl", "api", "ctl", "p0", "v0"], groups: { id0: { lit: true } }, nodes: { ...all(pod("new Pod · other node", "spec"), pod("Ready"), pod("Ready"), vol("re-attached")) }, wires: mounts(true, true, true),
+            cycle: 7, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-ctl", packet: "obj", once: true, delay: 1.3, period: 1 }, { wire: "c-p0", packet: "make", once: true, delay: 2.4, period: 1.4 }] } },
+        { name: "Deleted", tag: "problem", title: "Break it: deleting the StatefulSet at full size",
+          body: ["<code>kubectl delete sts tkb-sts</code> with three Pods running.", "The ordering rule covers scaling, not deletion: the book warns that deleting a StatefulSet \"does not terminate its Pods in an orderly manner\". All three get their stop signal at the same moment.", "A database cluster that loses all members at once, mid-write, may not come back clean."],
+          changes: [["!", "three Pods Terminating at the same time"]],
+          metrics: nums("–", { value: 0, tone: "fail" }, 3, { value: "no order", tone: "fail" }), detail: DETAIL[9],
+          state: { groups: { sts: { tone: "fail" } }, nodes: { ...all(pod("Terminating", "fail"), pod("Terminating", "fail"), pod("Terminating", "fail")) }, wires: mounts(true, true, true),
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Scale to 0", tag: "fix", title: "Fix: scale to 0 first, then delete",
+          body: ["<code>kubectl scale sts tkb-sts --replicas=0</code>. Now the rule applies: 2 stops, then 1, then 0, each after the one before is gone.", "Each Pod gets its <code>terminationGracePeriodSeconds</code> to flush buffers and finish writes: the book advises at least 10 seconds.", "When <code>kubectl get sts</code> shows <code>0/0</code>, delete the object."],
+          changes: [["~", "Pods stop in the order 2, 1, 0"], ["-", "StatefulSet <code>tkb-sts</code>"]],
+          metrics: nums(0, 0, 3, "2 → 1 → 0"), detail: DETAIL[10],
+          state: { focus: ["kubectl", "api", "ctl", "p0", "p1"], nodes: { ...all(pod("stops last", "plumbing"), pod("stops after 2", "plumbing"), hide, vol(), vol(), vol("kept")) }, wires: mounts(true, true, false),
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Volumes stay", tag: "idea", title: "The StatefulSet is gone. The volumes are not",
+          body: ["No StatefulSet, no Pods. <code>kubectl get pvc</code> still lists three Bound claims.", "That is deliberate: data is worth more than tidiness. Create the StatefulSet again under the same name and every Pod finds its old data.", "It also means cleanup is yours: delete the claims when you are sure (on a cloud, they cost money until then). Lesson 04-06 shows the setting that can do it for you."],
+          changes: [["~", "3 claims and their data remain"]],
+          metrics: nums("–", "–", 3, "yours"), detail: DETAIL[11],
+          state: { focus: ["v0", "v1", "v2"], nodes: { ...all(hide, hide, hide, vol("kept"), vol("kept"), vol("kept")) }, wires: mounts(false, false, false) } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "04-05");
+
+  /* ── 4. The ordering rule: a "👁 See it" explainer (figure kind "html") ──
+     replicas Pods, created in order. stuck = an ordinal that runs but never becomes Ready (-1 = none). down = scale down to that many (-1 = no). */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const model = (S) => {
+      const parallel = S.policy === "Parallel", pods = [];
+      for (let k = 0; k < S.replicas; k += 1) {
+        if (S.down >= 0) pods.push(k >= S.down ? { state: "out", text: `deleted ${S.replicas - k}${["st", "nd", "rd"][S.replicas - k - 1] || "th"}`, made: true, ready: false, gone: true } : { state: "in", text: "Ready, stays", made: true, ready: true });
+        else if (k === S.stuck) pods.push({ state: "bad", text: "Running, never Ready", made: true, ready: false });
+        else if (!parallel && S.stuck >= 0 && k > S.stuck) pods.push({ state: "off", text: `not created: waits for ${k - 1 === S.stuck ? "it" : "ordinal " + S.stuck}`, made: false, ready: false });
+        else pods.push({ state: "in", text: "Ready", made: true, ready: true });
+      }
+      const left = pods.filter((p) => !p.gone);
+      return { pods, made: left.filter((p) => p.made).length, ready: left.filter((p) => p.ready).length, parallel,
+        how: S.down >= 0 ? (parallel ? "all deleted at the same time" : "highest ordinal first, one at a time") : parallel ? "all created at the same time" : "one at a time: 0, then 1, then 2 …" };
+    };
+    K8sLab.explain($("order-rule"), {
+      says: `A StatefulSet treats its Pods as a <b>queue by number</b>. Going up, a Pod is created only when all lower-numbered Pods are Running and Ready. Going down, a Pod is deleted only when all higher-numbered Pods are gone.`,
+      readAloud: [
+        [{ say: "Create Pod k", key: "create" }, "only when", { say: "Pods zero to k minus one", key: "before" }, "are Running and Ready"],
+        [{ say: "Delete Pod k", key: "delete" }, "only when", { say: "Pods k plus one to the last", key: "after" }, "are completely gone"],
+      ],
+      symbolsTitle: "Symbols and fields",
+      symbols: [
+        { symbol: "<i>k</i>", name: "the ordinal", say: "k", means: "The number at the end of the Pod's name.", example: "tkb-sts-2 → k = 2" },
+        { symbol: "<i>N</i>", name: "replicas", say: "N", means: "<code>spec.replicas</code>. Ordinals run from 0 to N − 1.", example: "3 → 0, 1, 2" },
+        { symbol: P("actual", "Running and Ready"), name: "the gate", key: "before", means: "All containers run and the readiness probe passes. With <code>minReadySeconds</code>: Ready for that long.", example: "READY 1/1" },
+        { symbol: P("spec", "podManagementPolicy"), name: "the switch", means: "<code>OrderedReady</code> (default): this rule. <code>Parallel</code>: create and delete all at once, names unchanged.", example: "Parallel" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> up = low numbers first; down = high numbers first. The rule covers <b>scaling</b>, not deleting the whole StatefulSet.`,
+      parts: [
+        { key: "create", fig: "pods", means: "Start-up and scale-up.", depends: "the Pods with smaller numbers" },
+        { key: "before", fig: "pods", means: "The predecessors. One of them not Ready stops everything behind it.", depends: "readiness" },
+        { key: "delete", fig: "pods", means: "Scale-down.", depends: "the Pods with bigger numbers" },
+        { key: "after", fig: "pods", means: "The successors: gone means fully terminated, not just told to stop.", depends: "the grace period" },
+      ],
+      figureTitle: "Watch the queue",
+      figure: { kind: "html", label: "The Pods of a StatefulSet by ordinal: which are created, which are Ready, which wait, in which order",
+        data: () => ({ replicas: 3, stuck: -1, down: -1, policy: "OrderedReady" }), stages: ["first", "second", "rest", "verdict"],
+        render: (S, shown, h) => {
+          const M = model(S), upto = shown >= 3 ? S.replicas : shown;
+          return h.cmd(S.down >= 0 ? `kubectl scale sts tkb-sts --replicas=${S.down}     # from ${S.replicas}, podManagementPolicy: ${S.policy}` : `kubectl apply -f sts.yml     # replicas: ${S.replicas}, podManagementPolicy: ${S.policy}`)
+            + h.cards(M.pods.map((p, k) => h.card({ fig: "pods", at: Math.min(k + 1, 3), title: `tkb-sts-${k}`, lines: [p.text], state: k < upto ? p.state : "off", kind: "workload" })))
+            + (shown >= 4 ? h.out({ fig: "verdict", at: 4, tone: S.stuck >= 0 && !M.parallel ? "bad" : S.stuck >= 0 ? "plain" : "", html: `<b>${M.ready}</b> Ready of ${S.down >= 0 ? S.down : S.replicas} wanted · ${M.made} Pod(s) exist`, note: M.how }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { ready: M.ready, "ready.before": B.ready, made: M.made, "made.before": B.made, how: M.how, n: S.replicas, stuck: S.stuck, down: S.down }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "Pods that exist", kind: "workload", value: M.made, before: B ? B.made : undefined }, { label: "Ready", kind: "actual", value: M.ready, before: B ? B.ready : undefined }]; } },
+      steps: [
+        { stage: "first", title: "Ordinal 0", html: `The first Pod. Nothing is in front of it.` },
+        { stage: "second", title: "Ordinal 1", html: `Created only after ordinal 0 is Running and Ready.` },
+        { stage: "rest", title: "The rest", html: `And so on, up to ordinal {n} − 1.` },
+        { stage: "verdict", title: "Result", html: `<b>{ready}</b> Ready, {made} Pod(s) exist: {how}.` },
+      ],
+      whatIf: [
+        { label: "tkb-sts-1 never becomes Ready", set: { stuck: 1 }, step: 3, html: `Ordinal 1 runs but fails its readiness probe. Ordinal 2 is <b>not created</b>: {made} Pods exist (before: {made.before}), {ready} Ready. The StatefulSet reports no error; it waits.` },
+        { label: "tkb-sts-0 never becomes Ready", set: { stuck: 0 }, step: 3, html: `The very first Pod blocks the whole set: <b>{made}</b> Pod exists, {ready} Ready. Break-it A.` },
+        { label: "the same, with podManagementPolicy: Parallel", set: { stuck: 1, policy: "Parallel" }, step: 3, html: `All Pods are created at once, so the broken one blocks nobody: {made} exist, <b>{ready}</b> Ready. Names and volumes are still per ordinal. The price: no start order.` },
+        { label: "5 replicas", set: { replicas: 5 }, step: 3, html: `Five Pods, tkb-sts-0 to tkb-sts-4, still one at a time: {how}.` },
+        { label: "scale 5 → 2", set: { replicas: 5, down: 2 }, step: 3, html: `Deleted in the order 4, 3, 2, each only when the one before is completely gone. {ready} stay Ready. Their volumes stay too.` },
+      ],
+      whatIfReset: "Back to 3 replicas, all healthy",
+      whatIfHint: "Pick one. Gray = not created; red = created but not Ready.",
+      why: [
+        `<b>Why wait for Ready, not just Running?</b> A database member that runs but has not joined the cluster yet is not a base to build on. Ready is the app saying "I am part of it".`,
+        `<b>Why highest first on the way down?</b> So the set always looks like 0 … k: the oldest members, usually including the one that bootstrapped the cluster, go last.`,
+        `<b>Why offer Parallel at all?</b> Some apps only need the stable names and volumes, not the order (many web-scale stores find their peers by themselves). They start much faster in parallel.`,
+      ],
+      again: [
+        { href: "#sticky-2", label: "Scene, step 2", note: "0/3, 1/3, 2/3, 3/3." },
+        { href: "#break-it", label: "Break-it A", note: "one not-Ready Pod, two missing Pods." },
+        { href: "04-06-statefulsets-hands-on.html#policy", label: "04-06: podManagementPolicy", note: "the field, and what it does not change." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

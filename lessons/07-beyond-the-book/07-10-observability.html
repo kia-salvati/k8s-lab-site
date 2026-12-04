@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-10 · Observability: logs, metrics, events</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Your app: blue. What is observed and kept (logs, events, samples): green.
+       The kubelet, API server, agents and stores: gray. Prometheus (it scrapes in a loop): purple. Red only where a signal is lost. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 10 · ~60 min</span>
+  <h1>Observability: logs, metrics, events</h1>
+  <p class="lede">Something broke last night. Can you still find out what? Kubernetes gives you three signals out of the box: <b>logs</b> (what the app said), <b>events</b> (what the cluster did) and <b>metrics</b> (how much it used). All three are short-lived by default.
+    This lesson shows where each one lives, how long it survives, how to read it with <code>kubectl</code>, and what you add to keep it: a log pipeline, Prometheus, and traces.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the app</span>
+    <span class="chip c-actual">observed state: logs, events, metric samples</span>
+    <span class="chip c-plumbing">plumbing: kubelet, API server, metrics-server, log agent, stores</span>
+    <span class="chip c-controller">Prometheus: scrapes its targets in a loop</span>
+    <span class="chip c-fail">failure: a signal that is gone when you need it</span>
+  </div>
+  <p class="muted small">Beyond the book. The book's last security chapter mentions retaining "logs of terminated Pods", application logs on "stdout/stderr", and "specialized tools" for the volume of log data (<a href="../05-api-and-security/05-10-isolation-iam-audit.html#monitoring">05-10</a> covers its security view and the audit log); here in full: the three signals, where they live, and the tools.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="obs-flow">1. See it: three signals, three lifetimes</h2>
+  <div class="card">
+    <div id="obs-scene"></div>
+    <p class="muted small">One worker node, one app Pod. The scene follows a log line, an event and a metric sample from where they are born to where you read them, and shows when each one disappears.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Logs</h4><p>Text your app writes to stdout and stderr. Kept in a file on the node. Answer: <b>what did the app say?</b></p></div>
+    <div class="card"><h4>Events</h4><p>Small API objects written by the kubelet, scheduler and controllers. Kept for one hour. Answer: <b>what did the cluster do to my Pod?</b></p></div>
+    <div class="card"><h4>Metrics</h4><p>Numbers over time: CPU, memory, requests per second. metrics-server keeps only the newest value. Answer: <b>how much, and since when?</b></p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Pods are replaced all the time (<a href="../02-workloads/02-01-pod-theory.html#mortal">02-01</a>). A deleted Pod takes its log file with it. The events that explain a crash expire after an hour. And <code>kubectl top</code> shows now, never 03:00 last night.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>Kubernetes stays small: it gives each signal a standard place and a standard way to read it, and leaves storage, search and alerting to tools you choose. "Kubernetes does not provide a native storage solution for log data."</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every incident: first <code>kubectl logs</code> and <code>kubectl events</code>, then a dashboard, then a search in the log store. And before incidents: alerts that fire on metrics so that you hear about it before your users do.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="logs">3. Logs</h2>
+  <div class="grid">
+    <div class="card comp c-actual">
+      <h4>Container logs</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>Everything a container writes to <b>stdout</b> and <b>stderr</b>. The container runtime catches both streams and writes them to a file on the node.</dd>
+        <dt>Why built</dt><dd>One convention for every language and every image: the app does not need to know where logs go.</dd>
+        <dt>Where</dt><dd>On the node: <code>/var/log/pods/&lt;namespace&gt;_&lt;pod&gt;_&lt;uid&gt;/&lt;container&gt;/0.log</code>. One line per log line, with a timestamp and the stream name in front.</dd>
+        <dt>How</dt><dd><code>kubectl logs</code> asks the API server, which asks the node's kubelet, which reads that file. The kubelet rotates the file by size.</dd>
+        <dt>Not for</dt><dd>Keeping. The files belong to the Pod: deleted with it. An app that writes to its own file inside the container is invisible to <code>kubectl logs</code>.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>What survives what</h4>
+      <div class="table-scroll">
+        <table class="fields">
+          <tr><th>Happens</th><th>Logs</th></tr>
+          <tr><td>container restarts</td><td>the previous container's log is kept: <code>kubectl logs --previous</code>. One generation back, not more.</td></tr>
+          <tr><td>file reaches 10 Mi</td><td>rotated. <code>kubectl logs</code> shows only the newest file.</td></tr>
+          <tr><td>Pod deleted, replaced, evicted</td><td>gone.</td></tr>
+          <tr><td>node lost</td><td>gone, with every Pod's logs on it.</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+  <h3 id="kubectl-logs">kubectl logs, flag by flag</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>kubectl logs web-1</td><td>the log of the Pod's container, from the start of the newest file</td><td></td><td>A Pod with several containers: the default container is used and kubectl tells you which.</td></tr>
+      <tr><td>-c, --container</td><td>pick one container</td><td>the default container</td><td>Works for init containers and ephemeral debug containers too. <code>--all-containers</code> prints all of them.</td></tr>
+      <tr><td>-p, --previous</td><td>the log of the container instance <b>before</b> the current one</td><td>off</td><td>The flag for CrashLoopBackOff: the current container has just started and said nothing yet; the answer is in the one that died.</td></tr>
+      <tr><td>-f, --follow</td><td>stream new lines as they come</td><td>off</td><td>Ctrl-C to stop.</td></tr>
+      <tr><td>--tail=N</td><td>only the last N lines</td><td>-1 (all); 10 when you use <code>-l</code></td><td>Use it. A busy container's file is megabytes.</td></tr>
+      <tr><td>--since=10m · --since-time=…</td><td>only lines newer than a duration, or than an RFC 3339 time</td><td>all</td><td>Only one of the two.</td></tr>
+      <tr><td>--timestamps</td><td>puts the time the runtime received the line in front of it</td><td>off</td><td>Useful when the app logs no time itself, and to line logs up with events.</td></tr>
+      <tr><td>-l, --selector app=web</td><td>logs of all Pods with that label</td><td></td><td>Add <code>--prefix</code> to see which Pod said what. Following more than 5 Pods needs <code>--max-log-requests</code>.</td></tr>
+      <tr><td>deployment/web · job/hello</td><td>pick Pods through their owner</td><td></td><td>One Pod is chosen, unless you add <code>--all-pods</code>.</td></tr>
+      <tr><td>--limit-bytes=N</td><td>stop after N bytes</td><td>no limit</td><td></td></tr>
+    </table>
+  </div>
+  <div class="formula wrap rule" id="log-rule">
+    <span class="eq"><code>kubectl logs</code> reaches back at most <span class="s-plumbing" data-sym="size">containerLogMaxSize</span> ÷ <span class="s-workload" data-sym="rate">the app's log rate</span> &nbsp;·&nbsp; the node keeps at most <span class="s-plumbing" data-sym="files">containerLogMaxFiles</span> × that &nbsp;·&nbsp; a deleted Pod: <span class="s-fail" data-sym="zero">nothing</span></span>
+  </div>
+  <p class="muted small"><code>containerLogMaxSize</code> (default <code>10Mi</code>) and <code>containerLogMaxFiles</code> (default 5) are kubelet settings, per container. "Only the contents of the latest log file are available through <code>kubectl logs</code>."</p>
+  <div class="grid">
+    <div class="card"><h4>Structured logs</h4><p>One JSON object per line instead of free text: <code>{"ts":"2026-12-02T10:15:04Z","level":"error","msg":"payment failed","order":"A-1042","ms":812}</code>. A log store can then filter <code>level=error</code> and <code>order=A-1042</code> without regular expressions. Log to stdout, one event per line, no secrets, no multi-line stack traces if you can avoid them.</p></div>
+    <div class="card"><h4>Many Pods at once</h4><p><code>kubectl logs -l app=web -f --prefix --max-log-requests 10</code> follows up to 10 Pods. The community tool <b>stern</b> does this better: it takes a name pattern, colors each Pod, and picks up Pods that start later. Both read the same node files.</p></div>
+    <div class="card"><h4>System logs</h4><p>The kubelet and the container runtime are not Pods: on a systemd node their logs are in the journal (<code>journalctl -u kubelet</code>). Control-plane static Pods log like any Pod: <code>kubectl -n kube-system logs kube-apiserver-&lt;node&gt;</code>.</p></div>
+  </div>
+  <h3 id="log-pipeline">Keeping logs: the node agent</h3>
+  <p>The standard design: a <b>DaemonSet</b> (<a href="07-05-daemonsets.html">07-05</a>) runs one log agent per node. It mounts <code>/var/log/pods</code> read-only, follows every file, adds the Pod's name, Namespace and labels, and sends the lines to a store outside the Pod's life.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Part</th><th>Job</th><th>Common choices</th></tr>
+      <tr><td>agent (collector)</td><td>tail the node's files, enrich, forward</td><td>Fluent Bit, Vector, Grafana Alloy, the OpenTelemetry Collector</td></tr>
+      <tr><td>store</td><td>keep, index, search</td><td>Loki, Elasticsearch / OpenSearch, a cloud provider's logging service</td></tr>
+      <tr><td>UI</td><td>query and dashboards</td><td>Grafana, Kibana / OpenSearch Dashboards</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Other patterns from the Kubernetes documentation: a sidecar that streams an app's log file to its own stdout (for apps that cannot log to stdout), and apps that push logs straight to the store (couples every app to the store).</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="events">4. Events</h2>
+  <div class="grid">
+    <div class="card comp c-actual">
+      <h4>Event <code>events.k8s.io/v1</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A small API object: "this happened to that object". Type <code>Normal</code> or <code>Warning</code>, a reason (<code>Scheduled</code>, <code>Pulled</code>, <code>BackOff</code>, <code>FailedScheduling</code>, <code>Unhealthy</code>, <code>OOMKilling</code>), a message, a count.</dd>
+        <dt>Why built</dt><dd>The components that act on your Pod (scheduler, kubelet, controllers) have no other way to tell you why.</dd>
+        <dt>Where</dt><dd>In the Namespace of the object they are about. Shown at the bottom of <code>kubectl describe</code>.</dd>
+        <dt>How</dt><dd>Stored in etcd like everything else, with a time to live: the API server's <code>--event-ttl</code>, default <b>1 hour</b>.</dd>
+        <dt>Not for</dt><dd>History or alerting. They are best effort: repeated events are counted together, and under load some are dropped.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Reading them</h4>
+      <div class="table-scroll">
+        <table class="fields">
+          <tr><th>Command</th><th>Shows</th></tr>
+          <tr><td>kubectl events</td><td>this Namespace's events, oldest first</td></tr>
+          <tr><td>--for pod/web-1</td><td>only events about one object</td></tr>
+          <tr><td>--types=Warning</td><td>only warnings: the fast way to "what is wrong here?"</td></tr>
+          <tr><td>-A · -w</td><td>all Namespaces · keep watching</td></tr>
+          <tr><td>kubectl get events --sort-by=.lastTimestamp</td><td>the older command; unsorted without the flag</td></tr>
+          <tr><td>kubectl describe pod web-1</td><td>the object plus its events</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl events --for pod/crasher --types=Warning
+<span class="out">LAST SEEN            TYPE      REASON    OBJECT        MESSAGE
+12s (x7 over 2m3s)   Warning   BackOff   Pod/crasher   Back-off restarting failed container app in pod crasher_obs(…)</span></pre>
+  <p class="muted small">Example output. <code>x7 over 2m3s</code>: the same event seen 7 times, stored once. To keep events, an agent watches the Events API and writes each one to the log store (the OpenTelemetry Collector's Kubernetes events receiver, or a small "event exporter" Deployment).</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="metrics">5. Metrics</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>metrics-server</th><th>Prometheus</th></tr>
+      <tr><td>built for</td><td>autoscaling (HPA, VPA) and <code>kubectl top</code></td><td>monitoring, dashboards, alerting</td></tr>
+      <tr><td>what it has</td><td>CPU and memory of nodes, Pods, containers</td><td>anything a target exposes: thousands of metrics from kubelets, the API server, exporters and your apps</td></tr>
+      <tr><td>how far back</td><td>the latest sample only</td><td>days to weeks (default retention 15 days), longer with remote storage</td></tr>
+      <tr><td>where the data comes from</td><td>each kubelet's <code>/metrics/resource</code></td><td>HTTP <code>/metrics</code> endpoints it scrapes on a timer</td></tr>
+      <tr><td>how you ask</td><td><code>kubectl top</code>, the Metrics API <code>metrics.k8s.io</code></td><td>PromQL, Grafana dashboards, alert rules</td></tr>
+      <tr><td>in a new cluster</td><td>not installed in kind or kubeadm (<a href="07-03-autoscaling.html#metrics-server">07-03</a> installs it)</td><td>not installed</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl top node
+<span class="out">NAME                    CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)
+k8s-lab-control-plane   182m         2%       1120Mi          7%
+k8s-lab-worker          61m          0%       410Mi           2%</span>
+<span class="pr">$ </span>kubectl top pod -n obs --containers --sort-by=memory
+<span class="out">POD                      NAME   CPU(cores)   MEMORY(bytes)
+chatty-7b9f8d6c5-2kq8x   app    3m           1Mi</span>
+<span class="pr">$ </span>kubectl top pod                      <span class="cm"># without metrics-server</span>
+<span class="out">error: Metrics API not available</span></pre>
+  <p class="muted small">Example output. CPU is an average over the last scrape window (in millicores, <a href="07-02-resources-qos.html#units">07-02</a>); memory is the working set at that instant. <code>CPU(%)</code> of a node is against its allocatable CPU; a kind node reports the whole host's CPUs.</p>
+  <h3 id="prometheus">The Prometheus model</h3>
+  <div class="grid">
+    <div class="card comp c-controller">
+      <h4>Prometheus</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A time-series database that <b>pulls</b>: every 15 to 60 seconds it sends an HTTP GET to each target's <code>/metrics</code> and stores the numbers with a timestamp.</dd>
+        <dt>Why built</dt><dd>Pull makes "the target is down" visible (the scrape fails: metric <code>up == 0</code>) and needs no configuration in the apps.</dd>
+        <dt>Where</dt><dd>Usually in its own Namespace, installed as the kube-prometheus-stack Helm chart (<a href="07-08-helm.html">07-08</a>) with Grafana and Alertmanager.</dd>
+        <dt>How</dt><dd>It finds targets through the Kubernetes API (service discovery): new Pods are scraped without anyone editing a list. With the Prometheus Operator you declare targets as <code>ServiceMonitor</code> objects.</dd>
+        <dt>Not for</dt><dd>Logs or single events. Exact billing data. Storing forever on one disk.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Who exposes what</h4>
+      <div class="table-scroll">
+        <table class="fields">
+          <tr><th>Target</th><th>Tells you</th></tr>
+          <tr><td>kubelet (cAdvisor)</td><td>per container: CPU seconds, memory working set, throttled periods, network, filesystem</td></tr>
+          <tr><td>kube-state-metrics</td><td>the <b>state of API objects</b> as numbers: desired vs ready replicas, Pod phase, restart counts, last termination reason, Job failures</td></tr>
+          <tr><td>node-exporter (a DaemonSet)</td><td>the node's OS: load, disk space, memory, network errors</td></tr>
+          <tr><td>API server, etcd, scheduler, CoreDNS</td><td>request rates, latencies, errors of the control plane</td></tr>
+          <tr><td>your app</td><td>what only it knows: requests, errors, durations, queue length (through a client library)</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+  <p class="code-label">what a target answers, and three questions in PromQL</p>
+  <pre class="code"><span class="pr">$ </span>curl -s http://web:8080/metrics | head -4
+<span class="out"># HELP http_requests_total Total HTTP requests.
+# TYPE http_requests_total counter
+http_requests_total{method="GET",code="200"} 18423
+http_requests_total{method="GET",code="500"} 7</span>
+
+<span class="cm"># errors per second over the last 5 minutes, per Pod</span>
+sum by (pod) (rate(http_requests_total{code=~"5.."}[5m]))
+<span class="cm"># containers restarted in the last hour (from kube-state-metrics)</span>
+increase(kube_pod_container_status_restarts_total[1h]) &gt; 0
+<span class="cm"># memory working set as a share of the limit (from cAdvisor and kube-state-metrics)</span>
+container_memory_working_set_bytes / on (namespace, pod, container) kube_pod_container_resource_limits{resource="memory"}</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it is</th><th>Good to know</th></tr>
+      <tr><td>http_requests_total{code="500"} 7</td><td>one time series: a name, labels, a current value</td><td>Each distinct label set is its own series. A label with unbounded values (a user ID) creates millions of series.</td></tr>
+      <tr><td>counter · gauge · histogram</td><td>only goes up · goes up and down · counts in buckets (for latencies)</td><td>A counter resets to 0 when the container restarts; <code>rate()</code> handles that.</td></tr>
+      <tr><td>rate(x[5m])</td><td>per-second increase of a counter over 5 minutes</td><td>The window should span at least a few scrapes.</td></tr>
+      <tr><td>Alertmanager</td><td>receives firing alert rules from Prometheus; groups, silences and routes them to chat, e-mail or a pager</td><td>Alert on symptoms users feel (error rate, latency), not on every cause.</td></tr>
+      <tr><td>Grafana</td><td>dashboards on top of Prometheus (and Loki, Tempo)</td><td></td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="traces">6. Traces and OpenTelemetry</h2>
+  <div class="grid">
+    <div class="card"><h4>A trace</h4><p>One request followed through every service it touches. Each hop records a <b>span</b>: who, what, start, duration, parent. Together they show where the 800 ms went. Logs and metrics per Pod cannot answer that.</p></div>
+    <div class="card"><h4>OpenTelemetry (OTel)</h4><p>A CNCF standard for all three signals: language SDKs that create them, one wire protocol (<b>OTLP</b>, gRPC on port 4317, HTTP on 4318), and the <b>Collector</b>, an agent that receives, processes and forwards to any backend.</p></div>
+    <div class="card"><h4>In a cluster</h4><p>The Collector as a DaemonSet (node logs, kubelet metrics) and as a Deployment (a gateway for traces). Backends: Tempo or Jaeger for traces, Prometheus for metrics, Loki for logs. Kubernetes itself can emit traces: the API server and the kubelet export OTLP spans when given a tracing configuration.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="which">7. Which signal answers which question</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Question</th><th>Signal</th><th>First command</th><th>Kept by default</th></tr>
+      <tr><td>What did the app say before it died?</td><td>logs</td><td><code>kubectl logs POD --previous</code></td><td>until the Pod is gone</td></tr>
+      <tr><td>Why is the Pod Pending or restarting?</td><td>events</td><td><code>kubectl events --for pod/POD</code></td><td>1 hour</td></tr>
+      <tr><td>How much CPU and memory right now?</td><td>metrics</td><td><code>kubectl top pod</code></td><td>the latest sample</td></tr>
+      <tr><td>Since when is it slow? Is it getting worse?</td><td>metrics with history</td><td>a Grafana dashboard, PromQL</td><td>not at all</td></tr>
+      <tr><td>Which service made this request slow?</td><td>traces</td><td>the trace UI</td><td>not at all</td></tr>
+      <tr><td>Who changed or deleted that object?</td><td>the audit log</td><td><a href="../05-api-and-security/05-10-isolation-iam-audit.html#read-log">05-10</a></td><td>off unless configured</td></tr>
+    </table>
+  </div>
+  <div class="callout">
+    <strong>The book's five points, deepened</strong>
+    The book (ch 17) asks you to keep "logs of terminated Pods" (section 3: only a log pipeline does), to know whether each app logs to stdout/stderr or to its own files (section 3: only stdout/stderr reaches <code>kubectl logs</code>), to log every API request (the audit log, <a href="../05-api-and-security/05-10-isolation-iam-audit.html#audit-policy">05-10</a>), to ship logs to a secure central place, and to use specialized tools for the volume. It also mentions forensic checkpointing of containers, covered in <a href="../05-api-and-security/05-10-isolation-iam-audit.html#monitoring">05-10</a>.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How much of this do I need on day one?</h4><p>metrics-server (for <code>kubectl top</code> and autoscaling) and a way to keep logs. Then Prometheus with the default dashboards and a handful of alerts. Traces when you have several services calling each other.</p></div>
+    <div class="card"><h4>Why does <code>kubectl logs</code> say nothing?</h4><p>The app logs to a file, not stdout. Or the container has just restarted: add <code>--previous</code>. Or it buffers output (Python without <code>-u</code>). Or you are reading the wrong container: <code>-c</code>.</p></div>
+    <div class="card"><h4>Where do OOM kills show up?</h4><p>Not in the app's log: the kernel kills it without warning. In <code>kubectl describe pod</code> (<code>Last State: Terminated, Reason: OOMKilled</code>), and in kube-state-metrics (<a href="07-02-resources-qos.html#throttle-oom">07-02</a>, <a href="07-11-debugging-playbook.html">07-11</a>).</p></div>
+    <div class="card"><h4>What does all this cost?</h4><p>RAM and disk. A Prometheus stack needs 1 to 2 GiB even on a small cluster; a log store more. On a 15 GiB machine with kind, install them only to learn, and delete them after.</p></div>
+    <div class="card"><h4>Monitoring or observability?</h4><p>Monitoring answers questions you prepared for (a dashboard, an alert). Observability means the signals are rich enough to answer a question nobody prepared for.</p></div>
+    <div class="card"><h4>Can I see logs of a Pod on a NotReady node?</h4><p>No: <code>kubectl logs</code> needs that node's kubelet to answer. Another reason to ship logs off the node.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What these tools are NOT</strong>
+    <code>kubectl logs</code> is not a log archive. Events are not an audit trail (they say what the cluster did, not who asked). metrics-server is not monitoring. Prometheus is not a log store and not highly durable by itself. Probes (<a href="07-01-probes-lifecycle.html">07-01</a>) are not monitoring either: they act, they do not record.
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="hands-on">9. Hands-on: read all three signals</h2>
+  <p class="code-label">obs.yml: a chatty app with structured logs, and a container that crashes</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>: { name: chatty }
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 2
+  <span class="k">selector</span>: { matchLabels: { app: chatty } }
+  <span class="k">template</span>:
+    <span class="k">metadata</span>: { labels: { app: chatty } }
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: app
+        <span class="k">image</span>: busybox
+        <span class="k">command</span>: ["sh", "-c"]
+        <span class="k">args</span>:
+        - |
+          i=0
+          while true; do
+            i=$((i+1))
+            echo "{\"ts\":\"$(date -u +%FT%TZ)\",\"level\":\"info\",\"msg\":\"request served\",\"n\":$i,\"pod\":\"$HOSTNAME\"}"
+            sleep 1
+          done
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>: { name: crasher }
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: app
+    <span class="k">image</span>: busybox
+    <span class="k">command</span>: ["sh", "-c", "echo '{\"level\":\"error\",\"msg\":\"cannot open /etc/app/config.yaml\"}'; exit 1"]</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl create namespace obs &amp;&amp; kubectl -n obs apply -f obs.yml
+<span class="pr">$ </span>kubectl -n obs logs deploy/chatty --tail=2
+<span class="out">Found 2 pods, using pod/chatty-7b9f8d6c5-2kq8x
+{"ts":"2026-12-02T10:15:04Z","level":"info","msg":"request served","n":41,"pod":"chatty-7b9f8d6c5-2kq8x"}
+{"ts":"2026-12-02T10:15:05Z","level":"info","msg":"request served","n":42,"pod":"chatty-7b9f8d6c5-2kq8x"}</span>
+<span class="pr">$ </span>kubectl -n obs logs -l app=chatty --prefix --tail=1
+<span class="out">[pod/chatty-7b9f8d6c5-2kq8x/app] {"ts":"…","level":"info","msg":"request served","n":44,…}
+[pod/chatty-7b9f8d6c5-m4wzt/app] {"ts":"…","level":"info","msg":"request served","n":43,…}</span>
+<span class="pr">$ </span>kubectl -n obs get pod crasher
+<span class="out">NAME      READY   STATUS             RESTARTS      AGE
+crasher   0/1     CrashLoopBackOff   3 (21s ago)   70s</span>
+<span class="pr">$ </span>kubectl -n obs logs crasher --previous
+<span class="out">{"level":"error","msg":"cannot open /etc/app/config.yaml"}</span>
+<span class="pr">$ </span>kubectl -n obs events --for pod/crasher --types=Warning
+<span class="out">LAST SEEN           TYPE      REASON    OBJECT        MESSAGE
+8s (x6 over 65s)    Warning   BackOff   Pod/crasher   Back-off restarting failed container app in pod crasher_obs(…)</span>
+<span class="pr">$ </span>kubectl -n obs top pod              <span class="cm"># needs metrics-server (lesson 07-03)</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>echo "{\"ts\": … }"</td><td>one JSON object per line on stdout</td><td>A real app uses its logging library's JSON formatter.</td></tr>
+      <tr><td>logs deploy/chatty</td><td>kubectl picks one Pod of the Deployment and says which</td><td><code>--all-pods</code> for all of them.</td></tr>
+      <tr><td>--prefix</td><td><code>[pod/…/container]</code> in front of each line</td><td>Needed as soon as lines of several Pods are mixed.</td></tr>
+      <tr><td>logs crasher --previous</td><td>the last words of the container that exited</td><td>Without <code>--previous</code> you may get the same line (the new container already printed it) or nothing (it is waiting in back-off).</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. On the node, the files behind these commands: <code>/var/log/pods/obs_crasher_&lt;uid&gt;/app/</code> holds <code>3.log</code> (current) and <code>2.log</code> (previous): the number is the restart count. On kind you can look with <code>podman exec k8s-lab-worker ls /var/log/pods</code>.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Delete the Pod, lose the evidence</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n obs delete pod crasher
+<span class="pr">$ </span>kubectl -n obs logs crasher --previous
+<span class="out">error: error from server (NotFound): pods "crasher" not found</span></pre>
+    The log files went with the Pod. In an hour its events are gone too. <b>Fix (the habit):</b> read <code>logs --previous</code> and <code>describe</code> <b>before</b> you delete or redeploy a broken Pod. <b>Fix (the system):</b> a log agent DaemonSet that had already shipped the line.
+  </div>
+  <div class="tryit">
+    <strong>B. Logs that never reach stdout</strong>
+    Change the chatty container to write to a file: <code>… &gt;&gt; /tmp/app.log</code>. Apply. <code>kubectl logs</code> prints nothing; the app runs fine.
+    <b>Fix:</b> log to stdout. For an app you cannot change: a sidecar that runs <code>tail -F /tmp/app.log</code> on a shared <code>emptyDir</code> (<a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>), or a symlink from the log file to <code>/dev/stdout</code>, as the official nginx image does.
+  </div>
+  <div class="tryit">
+    <strong>C. "What happened an hour ago?"</strong>
+    Wait an hour (or come back tomorrow) and run <code>kubectl -n obs events</code>: the scheduling and pull events of your first <code>apply</code> are gone; only events that still repeat are listed. Nothing to fix in the cluster: this is the TTL. What you need is an exporter that had kept them.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete namespace obs</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: where each signal is born, who reads it, and where it is kept. Each number is a step of <a href="#obs-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Logs</b> = stdout and stderr, written by the runtime to <code>/var/log/pods/…</code> on the node. <code>kubectl logs</code> reads them through the kubelet. <code>--previous</code> for the container that crashed, <code>-c</code> for a container, <code>-l … --prefix</code> for many Pods, <code>--tail</code>, <code>--since</code>, <code>-f</code>.</li>
+      <li>Rotation at 10 Mi, 5 files; <code>kubectl logs</code> sees the newest file only. Pod deleted = logs deleted.</li>
+      <li><b>Events</b> = what the cluster did. <code>kubectl events --for pod/X --types=Warning</code>. Gone after 1 hour.</li>
+      <li><b>Metrics</b>: metrics-server = CPU and memory, now, for <code>kubectl top</code> and autoscaling. Prometheus = everything, with history: it scrapes kubelets, kube-state-metrics, node-exporter and your apps; Grafana shows, Alertmanager pages.</li>
+      <li>To keep logs and events: a node agent (DaemonSet) ships them to a store.</li>
+      <li><b>Traces</b> follow one request across services. OpenTelemetry is the common standard: SDKs, OTLP, the Collector.</li>
+      <li>"Who did it?" is the audit log (<a href="../05-api-and-security/05-10-isolation-iam-audit.html">05-10</a>), not any of these.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-10_observability/</code></strong>
+    You finish <code>obs.yml</code> (a Deployment that logs JSON lines, a Pod that crashes), read logs with every important flag, find the crash's last words with <code>--previous</code>, read the events, look at the log files on a kind node, and use <code>kubectl top</code> if metrics-server from lab 07-03 is installed.
+    Break-its: delete the Pod and lose the logs, logging to a file, the event TTL. <code>check.py</code> reads the Pods' states and restart counts. An optional part documents installing a Prometheus stack with Helm (a large download; not needed for the checks).
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book treats logs only as a security topic, in one page of its last chapter: container and Pod lifecycle events are noisy and "you'll want to retain the logs of terminated Pods", applications log to "stdout/stderr" or to "proprietary" files, all API requests should be logged and shipped to a secure aggregator, and the volume needs "specialized tools" (ch 17, pages 287–289). It never runs <code>kubectl logs</code> with flags, <code>kubectl events</code> or <code>kubectl top</code>, and does not mention Prometheus or OpenTelemetry.
+    The book; today: <code>kubectl events</code> is a newer command than the book's <code>kubectl get events</code> style; kubelet tracing has become stable since.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 287–289 ·
+      <a href="https://kubernetes.io/docs/concepts/cluster-administration/logging/">kubernetes.io: Logging Architecture</a> (stdout/stderr and the CRI logging format; <code>containerLogMaxSize</code> 10Mi, <code>containerLogMaxFiles</code> 5; "Only the contents of the latest log file are available through kubectl logs"; "the kubelet keeps one terminated container with its logs"; evicted Pods lose their logs; "Kubernetes does not provide a native storage solution for log data"; node agent, sidecar and direct-push patterns) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_logs/">kubectl logs</a> (flags and defaults) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_events/">kubectl events</a> ·
+      <a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-apiserver/">kube-apiserver</a> (<code>--event-ttl</code>, default 1h0m0s) ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/resource-metrics-pipeline/">kubernetes.io: Resource metrics pipeline</a> (the Metrics API, <code>/metrics/resource</code>, CPU as a rate over a window, memory as working set; "only offers the minimum CPU and memory metrics to enable automatic scaling") ·
+      <a href="https://kubernetes.io/docs/concepts/cluster-administration/system-traces/">kubernetes.io: Traces For Kubernetes System Components</a> (OTLP, port 4317, API server and kubelet spans) ·
+      <a href="https://prometheus.io/docs/introduction/overview/">prometheus.io: Overview</a> · <a href="https://github.com/kubernetes/kube-state-metrics">kube-state-metrics</a> · <a href="https://opentelemetry.io/docs/collector/">opentelemetry.io: Collector</a> · <a href="https://github.com/stern/stern">stern</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-09-kustomize.html"><small>◀ Back</small>07-09 · Kustomize: overlays without templates</a>
+    <a class="next" href="07-11-debugging-playbook.html"><small>Next ▶</small>07-11 · Debugging playbook</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-10-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a log line, an event and a metric sample, from birth to where they are kept (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const nums = (logs, events, metrics, traces) => ({ logs, events, metrics, traces });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const loop = (wire, packet, phase) => ({ wire, packet, count: 1, period: 2.6, phase: phase || 0 });
+    const once = (wire, packet, delay) => ({ wire, packet, once: true, delay: delay || 0, period: 1.2 });
+    const DETAIL = [
+      `${S("sys", "the app:")}     console.log(JSON.stringify({ level: "info", msg: "request served" }))
+${S("sys", "on the node:")} /var/log/pods/shop_web-1_6f0c…/app/0.log
+2026-12-02T10:15:04.118Z stdout F {"level":"info","msg":"request served"}
+${S("sys", "            time the runtime got it · stream · F = a full line · your line")}`,
+      `${S("sys", "$ kubectl logs web-1 --tail=2 --timestamps")}
+2026-12-02T10:15:04.118Z {"level":"info","msg":"request served"}
+2026-12-02T10:15:05.120Z {"level":"info","msg":"request served"}
+${S("sys", "path: kubectl → API server → kubelet of the Pod's node → the file")}
+${S("sys", "nothing is copied to the control plane: it is read from the node each time")}`,
+      `${S("sys", "03:12  the node runs low on memory; the kubelet evicts web-1. A new Pod starts elsewhere.")}
+${S("sys", "09:00  you:")}
+${S("sys", "$ kubectl logs web-1 --previous")}
+${S("bad", "error: error from server (NotFound): pods \"web-1\" not found")}
+${S("sys", "the Pod's directory under /var/log/pods was removed with the Pod")}`,
+      `${S("sys", "DaemonSet log-agent: one Pod per node")}
+  volumeMounts: [ { name: varlogpods, mountPath: /var/log/pods, readOnly: true } ]
+${S("sys", "each line leaves the node within seconds, with the Pod's metadata added:")}
+{ namespace: "shop", pod: "web-1", container: "app", node: "worker", level: "info", msg: "request served" }
+${S("sys", "09:00, in the log UI:")}  {namespace="shop", pod="web-1"}  ${S("ok", "→ every line up to 03:12")}`,
+      `${S("sys", "$ kubectl events --for pod/web-1")}
+LAST SEEN   TYPE      REASON      OBJECT      MESSAGE
+4m          Normal    Scheduled   Pod/web-1   Successfully assigned shop/web-1 to k8s-lab-worker
+4m          Normal    Pulled      Pod/web-1   Container image "nginx" already present on machine
+4m          Normal    Started     Pod/web-1   Started container app
+${S("sys", "written by the scheduler and the kubelet, stored in etcd through the API server")}`,
+      `${S("sys", "03:12  Warning  Evicted  Pod/web-1  The node was low on resource: memory. …")}
+${S("sys", "09:00  you:")}
+${S("sys", "$ kubectl events -n shop --types=Warning")}
+${S("bad", "No events found in shop namespace.")}
+${S("sys", "kube-apiserver --event-ttl=1h0m0s (the default): the event was deleted at 04:12")}`,
+      `${S("sys", "an events exporter (or the agent's Kubernetes events receiver) watches the Events API")}
+${S("sys", "and writes each event as a log line to the same store:")}
+{ kind: "Event", type: "Warning", reason: "Evicted", object: "Pod/web-1", message: "The node was low on resource: memory." }
+${S("sys", "09:00, in the log UI:")}  {kind="Event", type="Warning"}  ${S("ok", "→ 03:12 Evicted")}`,
+      `${S("sys", "$ kubectl top pod web-1 --containers")}
+POD     NAME   CPU(cores)   MEMORY(bytes)
+web-1   app    12m          148Mi
+${S("sys", "kubelet /metrics/resource → metrics-server → Metrics API (metrics.k8s.io) → kubectl top")}
+${S("sys", "the same numbers the HorizontalPodAutoscaler reads (07-03)")}`,
+      `${S("sys", "\"how much memory did web-1 use at 03:00?\"")}
+${S("sys", "$ kubectl top pod web-1")}
+web-1   12m   148Mi          ${S("bad", "# now. There is no flag for \"then\".")}
+${S("sys", "metrics-server holds one sample per container, in memory. CPU and memory only.")}
+${S("sys", "without metrics-server:")}  ${S("bad", "error: Metrics API not available")}`,
+      `${S("sys", "Prometheus scrapes every 30 s:")}  kubelet/cAdvisor · kube-state-metrics · node-exporter · your app's /metrics
+${S("sys", "PromQL:")}  container_memory_working_set_bytes{pod="web-1"}[6h]
+02:40  150Mi    02:50  310Mi    03:00  ${S("ok", "498Mi")}    03:10  ${S("ok", "511Mi")}  ${S("sys", "→ a leak, then the eviction")}
+${S("sys", "alert rule:")}  working set &gt; 90% of the limit for 10m → Alertmanager → your phone, at 03:05`,
+      `${S("sys", "trace 4bf92f…  GET /checkout   total 812 ms")}
+  web        GET /checkout          812 ms
+  └ api      POST /orders           790 ms
+    └ db     INSERT orders          ${S("bad", "742 ms")}      ${S("sys", "← here")}
+${S("sys", "each service's OpenTelemetry SDK sends its span over OTLP (port 4317) to a Collector")}`,
+    ];
+    K8sLab.scene($("obs-scene"), {
+      id: "obs", label: "You with kubectl outside the cluster; in the cluster the API server, a worker node with an app Pod, the kubelet, the node's log files and a log agent, and a monitoring Namespace with metrics-server, Prometheus and a log store",
+      size: { w: 640, h: 650 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w", "mon"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["api"] },
+        { id: "w", label: "Worker node", members: ["pod", "kubelet", "logf", "agent"] },
+        { id: "pod", label: "Pod web-1", kind: "workload", members: ["app"] },
+        { id: "mon", label: "Namespace monitoring", members: ["ms", "prom", "store"], narrow: { label: "ns monitoring" } },
+      ],
+      nodes: [
+        { id: "you", x: 60, y: 34, kind: "plumbing", icon: "user", label: "You", sub: "kubectl, dashboards", labelAt: "right" },
+        { id: "api", x: 270, y: 200, kind: "plumbing", icon: "apiserver", label: "API server", sub: "events live here, 1 h" },
+        { id: "app", x: 110, y: 410, kind: "workload", icon: "container", label: "app", sub: "writes to stdout" },
+        { id: "kubelet", x: 270, y: 410, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "logs, events, cAdvisor" },
+        { id: "logf", x: 110, y: 570, kind: "actual", icon: "text", label: "Log files", sub: "/var/log/pods/…", shape: "flat" },
+        { id: "agent", x: 270, y: 570, kind: "plumbing", icon: "search", label: "Log agent", sub: "DaemonSet Pod" },
+        { id: "ms", x: 540, y: 200, kind: "plumbing", icon: "table", label: "metrics-server", sub: "latest sample only" },
+        { id: "prom", x: 540, y: 410, kind: "controller", icon: "loop", label: "Prometheus", sub: "scrapes, keeps history" },
+        { id: "store", x: 540, y: 570, kind: "plumbing", icon: "db", label: "Log store", sub: "logs and events, kept", shape: "cylinder" },
+      ],
+      wires: [
+        { id: "y-a", from: "you", to: "api", labelAt: 0.5, labelOffset: [34, -8] },
+        { id: "a-k", from: "api", to: "kubelet", both: true, labelOffset: [40, 0] },
+        { id: "app-f", from: "app", to: "logf", labelOffset: [-34, 0] },
+        { id: "k-f", from: "kubelet", to: "logf", labelAt: 0.5, labelOffset: [26, -6] },
+        { id: "f-ag", from: "logf", to: "agent", labelOffset: [0, -12] },
+        { id: "ag-s", from: "agent", to: "store", labelOffset: [0, -12] },
+        { id: "ms-k", from: "ms", to: "kubelet", labelAt: 0.45, labelOffset: [30, -8] },
+        { id: "a-ms", from: "api", to: "ms", labelOffset: [0, -12] },
+        { id: "p-k", from: "prom", to: "kubelet", labelOffset: [0, -12] },
+      ],
+      packets: {
+        log: { kind: "actual", label: "log lines, events" },
+        ask: { kind: "plumbing", label: "a question (kubectl, a scrape)" },
+        metric: { kind: "controller", label: "metric samples" },
+        no: { kind: "fail", label: "a signal that is gone" },
+      },
+      metrics: [
+        { id: "logs", label: "Logs kept" },
+        { id: "events", label: "Events kept" },
+        { id: "metrics", label: "Metrics" },
+        { id: "traces", label: "Traces" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { agent: { hidden: true }, store: { hidden: true }, prom: { hidden: true }, ms: { hidden: true } } },
+      steps: [
+        { name: "Stdout", title: "A log line: from stdout to a file on the node",
+          body: ["The app writes a line to stdout. It does not open a log file and knows nothing about Kubernetes.", "The container runtime catches the stream and appends each line, with a timestamp, to a file under <code>/var/log/pods</code> on the node.", "The kubelet rotates that file at 10 Mi and keeps 5."],
+          metrics: nums("on the node", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["app", "logf"], nodes: { logf: { badge: "0.log" } }, wires: { "app-f": quiet("stdout") }, flows: [loop("app-f", "log")] } },
+        { name: "kubectl logs", title: "kubectl logs: through the API server to the node's kubelet",
+          body: ["<code>kubectl logs web-1</code> goes to the API server, which forwards the request to the kubelet of the Pod's node.", "The kubelet reads the newest log file and streams it back.", "So logs work only while the Pod exists and its node answers."],
+          changes: [["+", "the last lines, on your screen"]],
+          metrics: nums("on the node", "–", "–", "–"), detail: DETAIL[1],
+          state: { focus: ["you", "api", "kubelet", "logf", "app"], nodes: { logf: { badge: "0.log" } }, wires: { "y-a": quiet("kubectl logs"), "k-f": quiet("read") },
+            flows: [once("y-a", "ask"), once("a-k", "ask", 1), once("k-f", "ask", 2), once("-a-k", "log", 3.2), once("-y-a", "log", 4.2)], cycle: 7 } },
+        { name: "Gone", tag: "problem", title: "Break it: the Pod is replaced, its logs are deleted",
+          body: ["At night the node runs low on memory and evicts the Pod. The Deployment starts a new one on another node.", "The old Pod's log directory is removed with it. In the morning there is nothing to read.", "The same happens on every rollout, scale-down and node drain. The Pod you want to ask is usually the one that no longer exists."],
+          changes: [["!", "Pod <code>web-1</code> deleted: its log files too"]],
+          metrics: nums(bad("gone"), "–", "–", "–"), detail: DETAIL[2],
+          state: { focus: ["you", "api", "kubelet", "logf", "app"], groups: { pod: { tone: "fail", label: "Pod web-1 · evicted" } },
+            nodes: { app: { tone: "fail", badge: "evicted", badgeTone: "fail" }, logf: { tone: "fail", badge: "deleted", badgeTone: "fail" } },
+            wires: { "app-f": { cut: true }, "k-f": { tone: "fail", cut: true }, "y-a": { tone: "fail", ...quiet("NotFound") } }, flows: [{ wire: "y-a", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Ship", tag: "fix", title: "Fix: a log agent on every node ships the lines away",
+          body: ["A DaemonSet runs one agent Pod per node. It mounts <code>/var/log/pods</code> read-only and follows every file.", "Each line is sent within seconds to a log store, tagged with Namespace, Pod, container and node.", "The store has its own retention. A Pod's death no longer deletes what it said."],
+          changes: [["+", "DaemonSet log agent"], ["+", "a log store"], ["~", "logs kept: until Pod deletion → 30 days"]],
+          metrics: nums("30 d", "–", "–", "–"), detail: DETAIL[3],
+          state: { nodes: { agent: { hidden: false, badge: "tails files" }, store: { hidden: false, ...okB("kept 30 days") }, logf: { badge: "0.log" } },
+            wires: { "f-ag": quiet("tail"), "ag-s": quiet("ship") }, flows: [loop("app-f", "log"), loop("f-ag", "log", 0.3), loop("ag-s", "log", 0.6)] } },
+        { name: "Events", title: "Events: the cluster's own notes about your Pod",
+          body: ["The scheduler, the kubelet and the controllers write <b>Event</b> objects through the API server: Scheduled, Pulled, Started, BackOff, Unhealthy, Evicted.", "<code>kubectl events --for pod/web-1</code> lists them; <code>kubectl describe pod</code> shows them at the bottom.", "They tell you what was done to the Pod from outside, which no app log can."],
+          changes: [["+", "Event objects in the Pod's Namespace"]],
+          metrics: nums("30 d", "1 h", "–", "–"), detail: DETAIL[4],
+          state: { focus: ["you", "api", "kubelet"], nodes: { agent: { hidden: false }, store: { hidden: false }, api: { badge: "Events" } },
+            wires: { "a-k": quiet("events"), "y-a": quiet("kubectl events") }, flows: [loop("-a-k", "log"), once("y-a", "ask", 1)], cycle: 5 } },
+        { name: "Expired", tag: "problem", title: "Break it: after one hour the events are gone",
+          body: ["The eviction at 03:12 left a clear Warning event with the reason.", "Events are stored with a time to live: one hour by default. At 09:00 the list is empty.", "The most useful sentence about last night's incident existed, and was deleted on schedule."],
+          changes: [["!", "event <code>Evicted</code> expired at 04:12"]],
+          metrics: nums("30 d", bad("expired"), "–", "–"), detail: DETAIL[5],
+          state: { focus: ["you", "api"], groups: { cp: { tone: "fail", label: "Control plane · events expired" } },
+            nodes: { agent: { hidden: false }, store: { hidden: false }, api: { tone: "fail", badge: "No events found", badgeTone: "fail" } },
+            wires: { "y-a": { tone: "fail", ...quiet("kubectl events") } }, flows: [{ wire: "y-a", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Export", tag: "fix", title: "Fix: export events to the same store",
+          body: ["An exporter watches the Events API and writes every event as a structured log line.", "Now the store has both stories side by side: what the app said, and what the cluster did to it, with the same Pod name on both.", "Search <code>type=Warning</code> for last night and the eviction is there."],
+          changes: [["+", "events exporter"], ["~", "events kept: 1 h → 30 days"]],
+          metrics: nums("30 d", "30 d", "–", "–"), detail: DETAIL[6],
+          state: { focus: ["api", "kubelet", "agent", "store", "logf"], nodes: { agent: { hidden: false, badge: "logs + events" }, store: { hidden: false, ...okB("logs + events") } },
+            wires: { "ag-s": quiet("ship") }, flows: [loop("-a-k", "log"), loop("f-ag", "log", 0.3), loop("ag-s", "log", 0.6)] } },
+        { name: "Top", title: "Metrics now: kubelet → metrics-server → kubectl top",
+          body: ["The kubelet (with cAdvisor built in) measures every container's CPU and memory from the cgroup files (<a href=\"07-02-resources-qos.html#enforcement\">07-02</a>).", "<b>metrics-server</b> collects those numbers from every kubelet and serves them as the Metrics API.", "<code>kubectl top</code> and the HorizontalPodAutoscaler read that API."],
+          changes: [["+", "metrics-server"], ["+", "<code>kubectl top</code> works"]],
+          metrics: nums("30 d", "30 d", "now only", "–"), detail: DETAIL[7],
+          state: { focus: ["you", "api", "ms", "kubelet"], nodes: { agent: { hidden: false }, store: { hidden: false }, ms: { hidden: false, badge: "12m · 148Mi" } },
+            wires: { "ms-k": quiet("scrape"), "a-ms": quiet("Metrics API"), "y-a": quiet("kubectl top") },
+            flows: [loop("ms-k", "ask"), loop("-ms-k", "metric", 0.5), once("y-a", "ask"), once("a-ms", "ask", 1)], cycle: 5 } },
+        { name: "No history", tag: "problem", title: "Break it: \"what was it at 03:00?\" has no answer",
+          body: ["metrics-server keeps one sample per container, in memory. It is built for autoscaling, where only \"now\" matters.", "It knows CPU and memory, nothing else: no restarts, no request rates, no disk.", "You cannot see the leak that led to the eviction, and nothing could have warned you at 03:05."],
+          changes: [["!", "no history, no alerts"]],
+          metrics: nums("30 d", "30 d", bad("now only"), "–"), detail: DETAIL[8],
+          state: { focus: ["you", "api", "ms"], nodes: { agent: { hidden: false }, store: { hidden: false }, ms: { hidden: false, tone: "fail", badge: "1 sample", badgeTone: "fail" } },
+            wires: { "a-ms": { tone: "fail" }, "y-a": quiet("03:00?") }, flows: [{ wire: "y-a", packet: "ask", count: 1, period: 2.6 }, { wire: "a-ms", packet: "no", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Prometheus", tag: "fix", title: "Fix: Prometheus scrapes everything and keeps it",
+          body: ["Prometheus pulls <code>/metrics</code> from its targets on a timer: every kubelet, kube-state-metrics (the state of API objects as numbers), node-exporter (the node's OS), and your app.", "It stores each sample with its time. PromQL asks about any moment in the retention window; Grafana draws it.", "Alert rules run on the same data: Alertmanager would have paged you while memory was still climbing."],
+          changes: [["+", "Prometheus, kube-state-metrics, node-exporter"], ["~", "metrics: now only → 15 days"]],
+          metrics: nums("30 d", "30 d", "15 d", "–"), detail: DETAIL[9],
+          state: { focus: ["you", "prom", "kubelet", "ms", "api"], nodes: { agent: { hidden: false }, store: { hidden: false }, ms: { hidden: false }, prom: { hidden: false, ...okB("history + alerts") } },
+            wires: { "p-k": quiet("scrape /metrics") }, flows: [loop("p-k", "ask"), loop("-p-k", "metric", 0.5), loop("ms-k", "ask", 0.2)] } },
+        { name: "Traces", tag: "idea", title: "The third pillar: a trace follows one request",
+          body: ["Logs and metrics are per Pod. A slow checkout crosses three services: which one lost the time?", "With OpenTelemetry each service records a <b>span</b> and passes a trace ID along with the request. A Collector (often the same agent) receives the spans.", "The trace view shows the request as a tree with durations: the slow hop is the widest bar."],
+          changes: [["+", "spans over OTLP to a Collector"]],
+          metrics: nums("30 d", "30 d", "15 d", "sampled"), detail: DETAIL[10],
+          state: { focus: ["app", "agent", "store", "you"], nodes: { agent: { hidden: false, label: "Collector", badge: "OTLP :4317" }, store: { hidden: false, ...okB("logs, events, traces") }, ms: { hidden: false }, prom: { hidden: false } },
+            wires: { "ag-s": quiet("spans") }, flows: [loop("app-f", "log"), loop("f-ag", "log", 0.3), loop("ag-s", "log", 0.6)] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-10");
+
+  /* ── 3. how far back can you read: a "👁 See it" explainer (figure kind "ladder") ──
+     window of kubectl logs ≤ containerLogMaxSize ÷ log rate; on the node ≤ containerLogMaxFiles × that. Defaults 10Mi and 5 (kubernetes.io, Logging Architecture). */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const span = (hours) => (hours >= 48 ? `${Math.round(hours / 24)} days` : hours >= 1 ? `${Math.round(hours * 10) / 10} h` : `${Math.max(1, Math.round(hours * 60))} min`);
+    K8sLab.explain($("log-rule"), {
+      says: `The kubelet rotates a container's log file when it reaches <code>containerLogMaxSize</code> and keeps <code>containerLogMaxFiles</code> files. <code>kubectl logs</code> reads only the newest file. So how far back you can read depends on how fast the app writes.`,
+      readAloud: ["kubectl logs reaches back at most", { say: "the maximum log size", key: "size" }, "divided by", { say: "the app's log rate;", key: "rate" }, "the node keeps at most", { say: "the maximum number of files", key: "files" }, "times that; a deleted Pod:", { say: "nothing", key: "zero" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("workload", "log rate"), name: "how much the app writes", key: "rate", means: "MiB per hour to stdout and stderr. A line of 200 bytes, 3 times a second, is about 2 MiB per hour.", example: "2 MiB/h" },
+        { symbol: P("plumbing", "containerLogMaxSize"), name: "rotate at this file size", key: "size", means: "A kubelet setting, per container. Default 10Mi.", example: "10Mi" },
+        { symbol: P("plumbing", "containerLogMaxFiles"), name: "files kept per container", key: "files", means: "A kubelet setting. Default 5. Older files are deleted.", example: "5" },
+        { symbol: P("fail", "nothing"), name: "after the Pod is deleted", key: "zero", means: "All of the Pod's files are removed, whatever these settings say.", example: "0" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "at most": right after a rotation the newest file is nearly empty, so <code>kubectl logs</code> may show only the last few seconds.`,
+      parts: [
+        { key: "rate", fig: "rate", means: "The app's side.", depends: "log level, traffic" },
+        { key: "size", fig: "size window", means: "One file.", depends: "the node's kubelet configuration" },
+        { key: "files", fig: "files node", means: "All files of this container.", depends: "the node's kubelet configuration" },
+        { key: "zero", fig: "node", means: "The hard limit of node-local logs.", depends: "the Pod's life" },
+      ],
+      buildTitle: "How the window is built",
+      buildSteps: [
+        { math: `one file = ${P("plumbing", "10 Mi")} ÷ ${P("workload", "2 MiB/h")} = 5 h`, caption: "The newest file holds at most five hours: that is all kubectl logs can show.", step: 2, key: "size" },
+        { math: `on the node = ${P("plumbing", "5")} × 5 h = 25 h`, caption: "With the rotated files: about a day, readable only on the node or by an agent.", step: 4, key: "files" },
+      ],
+      figure: { kind: "ladder", label: "From the app's log rate and the kubelet's rotation settings to how far back kubectl logs and the node's files reach", digits: 1,
+        data: () => ({ rate: 2, size: 10, files: 5 }),
+        rows: [
+          { key: "rate", label: "log rate", kind: "workload", calc: (d) => d.rate, format: (v) => `${v} MiB/h` },
+          { key: "size", label: "max file size", kind: "plumbing", calc: (d) => d.size, format: (v) => `${v} Mi` },
+          { key: "window", label: "kubectl logs", kind: "actual", unit: "h", total: true, calc: (d) => d.size / d.rate, how: (d, v, t) => `${t(d.size)} ÷ ${t(d.rate)}`, format: (v) => `at most ${span(v)}` },
+          { key: "files", label: "max files", kind: "plumbing", calc: (d) => d.files, full: () => 10 },
+          { key: "node", label: "on the node", kind: "actual", unit: "h", total: true, calc: (d, v) => d.files * v.window, how: (d, v, t) => `${t(d.files)} × ${t(v.window)}`, format: (v) => `at most ${span(v)}` },
+        ],
+        results: [{ token: "window", label: "kubectl logs reaches back", kind: "actual" }, { token: "node", label: "the node's files reach back", kind: "actual" }] },
+      steps: [
+        { stage: "rate", title: "The app", html: `It writes <b>{rate.text}</b>.` },
+        { stage: "size", title: "One file", html: `The kubelet rotates at <b>{size.text}</b>.` },
+        { stage: "window", title: "What kubectl logs sees", html: `Only the newest file: <b>{window.text}</b>.` },
+        { stage: "files", title: "Files kept", html: `<b>{files}</b> files per container.` },
+        { stage: "node", title: "On the node", html: `All files together: <b>{node.text}</b>. Until the Pod is deleted.` },
+      ],
+      whatIf: [
+        { label: "a busy service: 60 MiB/h", set: { rate: 60 }, step: 4, html: `<code>kubectl logs</code>: <b>{window.text}</b> (before: {window.text.before}). The node: <b>{node.text}</b>. An error from this morning has already been rotated away.` },
+        { label: "debug logging left on: 600 MiB/h", set: { rate: 600 }, step: 4, html: `<b>{window.text}</b> of history in <code>kubectl logs</code>, <b>{node.text}</b> on the node. And 600 MiB an hour of disk writes.` },
+        { label: "containerLogMaxSize: 100Mi", set: { rate: 60, size: 100 }, step: 4, html: `For the busy service: <b>{window.text}</b> and <b>{node.text}</b>. Ten times more reach, ten times more node disk per container: up to 500 Mi each.` },
+        { label: "containerLogMaxFiles: 2", set: { files: 2 }, step: 4, html: `<code>kubectl logs</code> is unchanged (<b>{window.text}</b>): it reads one file anyway. The node keeps <b>{node.text}</b> (before: {node.text.before}).` },
+        { label: "a quiet app: 0.1 MiB/h", set: { rate: 0.1 }, step: 4, html: `<b>{window.text}</b> in one file. Rotation is not your problem; Pod deletion is: one rollout and all of it is gone.` },
+      ],
+      whatIfReset: "Back to 2 MiB/h and the defaults",
+      whatIfHint: "Change the app's rate or a kubelet setting and watch both windows.",
+      why: [
+        `<b>Why rotate at all?</b> Logs are written to the node's disk. Without a limit one noisy container fills it, and a full disk makes the kubelet evict Pods (07-02).`,
+        `<b>Why does kubectl logs read one file only?</b> It is a debugging tool for "what is this container doing now", kept simple. History is the job of a log store.`,
+        `<b>Why per container, not per Pod?</b> So that a chatty sidecar cannot push the app container's lines out of the window.`,
+      ],
+      again: [
+        { href: "#obs-3", label: "Scene, step 3", note: "the hard limit: the Pod is deleted." },
+        { href: "07-02-resources-qos.html#eviction", label: "07-02: node-pressure eviction", note: "what a full node disk leads to." },
+        { href: "07-05-daemonsets.html", label: "07-05 DaemonSets", note: "how the log agent gets onto every node." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

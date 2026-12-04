@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>00-01 · Apps, VMs and containers</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: apps, containers and images are blue (your workload); the kernel, a hypervisor, a guest OS and
+       shared libraries are gray (plumbing). Red only where something breaks. */
+    .stacks { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); align-items: end; }
+    .stacks .anatomy { grid-template-columns: minmax(0, 1fr); margin: 0; }
+    .stacks h4 { margin: 0 0 6px; }
+    .stacks .an-box p { margin: 2px 0 0; }
+    .vs td:first-child { font-weight: 700; white-space: nowrap; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="00-01-why-containers.html">00-01 Why containers</a>
+  <a href="00-02-images-registries.html">00-02 Images</a>
+  <a href="00-03-namespaces-cgroups.html">00-03 Namespaces + cgroups</a>
+  <a href="00-04-run-and-build.html">00-04 Run + build</a>
+  <a href="00-05-why-orchestration.html">00-05 Why orchestration</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 00 · Lesson 01 · ~35 min</span>
+  <h1>Apps, VMs and containers</h1>
+  <p class="lede">Kubernetes runs <b>containers</b>. Before any of it makes sense you need one picture in your head:
+    a container is an ordinary Linux process that brings its own files and <b>shares the host's kernel</b>. A virtual machine brings its own kernel.
+    Everything else in this module follows from that one difference.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: apps, containers, images</span>
+    <span class="chip c-plumbing">plumbing: kernel, hypervisor, guest OS, shared libraries</span>
+    <span class="chip c-actual">running, healthy</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Module 00 is a prerequisite: <i>The Kubernetes Book</i> assumes you already know containers and spends half a page on them (chapter 1).
+    These five lessons build that knowledge from zero, with real Linux tools. The book's own sentences about containers and VMs are covered here.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="stacks">1. See it: three ways to run two apps on one server</h2>
+  <p>Read each stack from the bottom up. Count the kernels.</p>
+  <div class="card" data-anim>
+    <div class="stacks">
+      <div>
+        <h4>A. Bare: straight on the OS</h4>
+        <div class="anatomy">
+          <div class="an-box a" style="--i:0"><b>Server</b>
+            <div class="an-box c-plumbing a" style="--i:1"><b>Host OS: 1 kernel</b>
+              <div class="an-box c-plumbing a" style="--i:2"><b>Shared libraries</b><p>one copy of each, for everyone</p>
+                <div class="an-row">
+                  <div class="an-box c-workload a" style="--i:3"><b>App A</b></div>
+                  <div class="an-box c-workload a" style="--i:4"><b>App B</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <h4>B. Virtual machines</h4>
+        <div class="anatomy">
+          <div class="an-box a" style="--i:5"><b>Server</b>
+            <div class="an-box c-plumbing a" style="--i:6"><b>Host OS / hypervisor</b><p>fakes hardware for each VM</p>
+              <div class="an-row">
+                <div class="an-box c-plumbing a" style="--i:7"><b>VM 1: guest OS</b><p>its own kernel + libraries</p>
+                  <div class="an-box c-workload a" style="--i:8"><b>App A</b></div></div>
+                <div class="an-box c-plumbing a" style="--i:9"><b>VM 2: guest OS</b><p>its own kernel + libraries</p>
+                  <div class="an-box c-workload a" style="--i:10"><b>App B</b></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <h4>C. Containers</h4>
+        <div class="anatomy">
+          <div class="an-box a" style="--i:11"><b>Server</b>
+            <div class="an-box c-plumbing a" style="--i:12"><b>Host OS: 1 kernel, shared</b><p>walls between containers: namespaces + cgroups</p>
+              <div class="an-row">
+                <div class="an-box c-workload a" style="--i:13"><b>Container 1</b><p>App A + its own libraries</p></div>
+                <div class="an-box c-workload a" style="--i:14"><b>Container 2</b><p>App B + its own libraries</p></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">A: 1 kernel, 1 set of libraries. B: 3 kernels (host + 2 guests). C: 1 kernel, and each app carries its own libraries.
+      "Libraries" here means everything an app needs besides its own code: the C library, OpenSSL, a Python or Java runtime, CA certificates, config files.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="ship-flow">2. See it: the same server, from 2 apps to 14</h2>
+  <p>One server, 16 GiB of RAM. Follow what goes wrong at each stage, and what the industry built to fix it. Eight steps.</p>
+  <div class="card">
+    <div id="ship-scene"></div>
+    <p class="muted small"><b>Round numbers, to keep the math visible:</b> every app needs 1 GiB, the host OS 1 GiB, a guest OS 1 GiB, and a container adds about 10 MiB of its own.
+      Real numbers depend on the OS and the app; the shape of the result does not. The math is in <a href="#density">section 4</a>.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>A VM virtualizes hardware</h4><p>The hypervisor shows each VM fake CPUs, RAM, disks and network cards. A full OS boots on them.
+      The wall between two VMs is the hypervisor: small, and hard to climb.</p></div>
+    <div class="card"><h4>A container virtualizes the OS</h4><p>There is no fake hardware and no second kernel. The one kernel shows each container its own process list,
+      its own filesystem, its own network. The wall is the kernel itself.</p></div>
+    <div class="card"><h4>A container is a process</h4><p>From the host, a container is a normal process: it has a PID, you see it in <code>ps</code>, you can <code>kill</code> it.
+      You prove that in <a href="#hands-on">section 7</a>. How the kernel builds the walls is <a href="00-03-namespaces-cgroups.html">lesson 00-03</a>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p><b>"It works on my machine."</b> The developer's laptop had Python 3.12 and OpenSSL 3; the server had Python 3.9 and OpenSSL 1.1.
+      Two apps on one server wanted two versions of the same library. Every deploy was a document of manual steps. This is <b>dependency hell</b>.</p></div>
+    <div class="card"><h4>Why containers were built</h4><p>To ship the app <b>together with everything it needs</b> as one file-like thing (an <b>image</b>), and run it the same way everywhere a Linux kernel runs.
+      VMs solved this earlier, but each VM pays for a whole OS. Containers pay almost nothing.</p></div>
+    <div class="card"><h4>Where you meet them</h4><p>Everywhere new software runs: CI pipelines, every cloud's "run my container" service, your own machine (<code>podman</code>, <code>docker</code>), and
+      every Kubernetes cluster. A Kubernetes <b>Pod</b> is one or more containers (<a href="../02-workloads/02-01-pod-theory.html">lesson 02-01</a>).</p></div>
+  </div>
+  <div class="callout why">
+    <strong>Why not just "VMs, but smaller"?</strong>
+    The book says it is useful to think of containers as the next generation of VMs: both package and run apps, and containers are <b>smaller, faster and more portable</b>.
+    Hold on to the difference too. A VM is a <b>machine</b>: you patch it, log in to it, keep it for years. A container is a <b>process</b>: you start a fresh one from an image and throw it away.
+    That is why an orchestrator can kill and replace containers all day (<a href="00-05-why-orchestration.html">lesson 00-05</a>).
+  </div>
+  <div class="book-vs"><b>The book</b> Chapter 1 defines containerization as "the process of packaging an application and dependencies as an image and then running it as a container",
+    and adds: "containers haven't replaced VMs, and it's common for them to run side-by-side in most cloud-native environments. However, containers are the first-choice solution for most new applications."
+    Step 8 of the scene shows the side-by-side part. Images are the next lesson.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="density">4. How many fit? The cost of one OS per app</h2>
+  <p>The scene's numbers come from one small rule. Every instance pays for the app <b>plus</b> whatever isolation costs. For a VM that is a whole guest OS. For a container it is nearly nothing.</p>
+  <div class="formula wrap rule" id="fit-formula">
+    <span class="eq"><span class="s-actual" data-sym="fit">instances that fit</span> = ⌊ ( <span class="s-plumbing" data-sym="ram">server RAM</span> − <span class="s-plumbing" data-sym="host">host OS</span> )
+      ÷ ( <span class="s-workload" data-sym="app">app RAM</span> + <span class="s-plumbing" data-sym="over">overhead per instance</span> ) ⌋</span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields vs" style="min-width: 560px">
+      <tr><th></th><th>Virtual machine</th><th>Container</th></tr>
+      <tr><td>Isolates with</td><td>a hypervisor: fake hardware per VM</td><td>the kernel: namespaces (what a process sees) + cgroups (what it may use)</td></tr>
+      <tr><td>Kernel</td><td>its own, any OS (Linux, Windows, BSD)</td><td>the host's. A Linux container needs a Linux kernel</td></tr>
+      <tr><td>Carries</td><td>a full OS: kernel, init system, services, your app</td><td>your app + its libraries. No kernel, usually no init system</td></tr>
+      <tr><td>Size on disk</td><td>gigabytes (a disk image)</td><td>megabytes to a few hundred (an image made of shared layers)</td></tr>
+      <tr><td>Start</td><td>boots an OS: seconds to minutes</td><td>starts a process: typically under a second</td></tr>
+      <tr><td>Overhead in RAM</td><td>a guest OS per VM</td><td>almost none: only the app's own memory</td></tr>
+      <tr><td>Portable</td><td>a disk image, tied to a hypervisor format</td><td>an OCI image: runs on podman, Docker, containerd, any cloud</td></tr>
+      <tr><td>Lifetime</td><td>long: patched and kept</td><td>short: replaced, never patched in place</td></tr>
+      <tr><td>Wall strength</td><td>strong: a guest must break the hypervisor</td><td>weaker: every container talks to the same kernel</td></tr>
+    </table>
+  </div>
+  <p class="muted small">"Seconds to minutes" and "under a second" are typical orders of magnitude, not promises. You measure your own container start time in <a href="#hands-on">section 7</a>.
+    Small, fast-booting "microVMs" (Firecracker, Kata Containers) narrow the gap on purpose: <a href="#ship-8">step 8</a>.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="parts">5. The two ideas, part by part</h2>
+  <div class="pair">
+    <div class="card comp c-plumbing" id="vm">
+      <h4>Virtual machine <code>KVM · VMware · Hyper-V</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A whole computer made of software. A <b>hypervisor</b> gives it virtual CPUs, memory, disks and network cards; a normal operating system boots inside.</dd>
+        <dt>Why built</dt><dd>One physical server per app wasted most of the hardware. VMs let many isolated "servers" share one machine, each with its own OS and its own libraries.</dd>
+        <dt>Where</dt><dd>Every cloud: an EC2 instance, a Compute Engine VM, a Linode is a VM. Kubernetes <b>nodes</b> are usually VMs.</dd>
+        <dt>How</dt><dd>The CPU has hardware support for running a guest kernel safely (Intel VT-x, AMD-V). On Linux, the kernel itself is the hypervisor (KVM); a helper program emulates the devices.</dd>
+        <dt>Not for</dt><dd>Packaging one small service. You would ship, boot and patch an entire OS to run one process.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-workload" id="container">
+      <h4>Container <code>podman · Docker · containerd</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>One or more ordinary processes that the kernel shows a <b>private view</b> of the system (own files, own process list, own network) and gives a <b>budget</b> (CPU, memory).</dd>
+        <dt>Why built</dt><dd>To get a VM's "my own machine, my own libraries" feeling without paying for a guest OS, and to make the package (the image) the unit you build, test and ship.</dd>
+        <dt>Where</dt><dd>On any Linux host with a container engine. On macOS and Windows the engine quietly runs a small Linux VM first, because containers need a Linux kernel.</dd>
+        <dt>How</dt><dd>An engine unpacks an <b>image</b> into a directory, asks the kernel for new <b>namespaces</b> and a <b>cgroup</b>, and starts your program inside them. No emulation: the app's system calls go straight to the host kernel.</dd>
+        <dt>Not for</dt><dd>Running another OS's kernel, loading kernel modules, or holding hostile code apart with VM-grade walls. And not for keeping data: a container's own files die with it.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Image</h4><p>The package: a read-only bundle of files (app + libraries) plus a little metadata ("run this command"). A container is a running instance of an image,
+      as a process is a running instance of a program. <a href="00-02-images-registries.html">Lesson 00-02</a>.</p></div>
+    <div class="card"><h4>Engine and runtime</h4><p>The program that pulls images and starts containers. On your machine: <b>podman</b> or Docker. On a Kubernetes node: <b>containerd</b> or CRI-O,
+      driven by the kubelet (<a href="../01-big-picture/01-02-architecture.html#runtime">lesson 01-02</a>). All of them hand the last step to a small tool such as <code>runc</code> or <code>crun</code>.</p></div>
+    <div class="card"><h4>OCI</h4><p>The <b>Open Container Initiative</b>: open standards for the image format and for how a runtime starts a container. It is why an image built with Docker runs under podman and on any Kubernetes cluster.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How can an Alpine container run on a Fedora host?</h4><p>A Linux "distribution" is a kernel plus a pile of files. The container brings Alpine's <b>files</b>; the kernel stays Fedora's.
+      Linux keeps its system-call interface stable, so old and new userlands run on one kernel.</p></div>
+    <div class="card"><h4>Why are containers so fast to start?</h4><p>Nothing boots. The kernel is already running. Starting a container is: prepare a directory, create namespaces, start a process.</p></div>
+    <div class="card"><h4>Where is the catch?</h4><p>The shared kernel. A kernel bug that lets a process escape affects every container on the host. A container cannot run a Windows app on Linux,
+      or need kernel 6.x features on a 4.x host.</p></div>
+    <div class="card"><h4>So which one do I use?</h4><p>Both. New apps: containers first (the book's words). Under them: VMs, as the machines your containers run on, and wherever you need another OS or stronger walls.</p></div>
+    <div class="card"><h4>Is a container a "lightweight VM"?</h4><p>As a first picture, fine. As a mental model for debugging, no: there is no second kernel, no boot, no init system by default. <code>ps</code> on the host shows the container's processes.</p></div>
+    <div class="card"><h4>Do containers need Docker?</h4><p>No. Docker made containers popular (2013); the kernel features are older. Today podman, containerd and CRI-O run the same OCI images. This course uses <b>podman</b>.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a container is NOT</strong>
+    Not a machine: do not SSH into it and patch it; build a new image. Not a security boundary you can lean on alone: add least privilege, and VMs between tenants.
+    Not persistent: files written inside are gone when the container is removed (volumes fix that: <a href="00-04-run-and-build.html">lesson 00-04</a>).
+    Not magic portability across CPU types or operating systems: an image is built for one OS and one architecture (<a href="#break-it">break-it A</a>).
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: prove that a container shares your kernel</h2>
+  <div class="book-vs"><b>The book; here</b> The book has no container commands: it starts at Kubernetes. Here you use <b>podman</b>, the container engine that ships with Fedora
+    (rootless: no daemon, no <code>sudo</code>). On another system, <code>docker</code> takes the same commands: replace the word <code>podman</code>.</div>
+
+  <h3>One command, one container</h3>
+  <pre class="code"><span class="pr">$ </span>podman run --rm docker.io/library/busybox:1.37 echo "hello from a container"
+<span class="out">Trying to pull docker.io/library/busybox:1.37...
+Getting image source signatures
+Copying blob 90b9666d4aed done   |
+Copying config ff7a7936e9 done   |
+Writing manifest to image destination
+hello from a container</span></pre>
+  <p class="muted small">Example output; the blob and config IDs depend on the image version. The pull happens once; the second run prints only the last line.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>podman run</td><td>create a container from an image and start it</td><td></td><td>If the image is not on your machine yet, it is pulled first.</td></tr>
+      <tr><td>--rm</td><td>remove the container when its process exits</td><td>off: the stopped container stays (<code>podman ps -a</code>)</td><td>Without it, every test run leaves a dead container behind.</td></tr>
+      <tr><td>docker.io/library/busybox:1.37</td><td>the image: registry / repository : tag</td><td>no tag = <code>latest</code></td><td>A tiny image (about 2 MB compressed) with a shell and the basic Unix tools. Names in full: <a href="00-02-images-registries.html">lesson 00-02</a>.</td></tr>
+      <tr><td>echo "hello…"</td><td>the command to run inside, instead of the image's default</td><td>the image's own default command</td><td>When this process exits, the container is over. A container lives exactly as long as its main process.</td></tr>
+    </table>
+  </div>
+
+  <h3>Same kernel, different files</h3>
+  <pre class="code"><span class="pr">$ </span>uname -r                                                    <span class="cm"># the host's kernel</span>
+<span class="out">6.17.8-300.fc43.x86_64</span>
+<span class="pr">$ </span>podman run --rm docker.io/library/alpine:3.22 uname -r      <span class="cm"># the "Alpine" container's kernel</span>
+<span class="out">6.17.8-300.fc43.x86_64</span>
+<span class="pr">$ </span>podman run --rm docker.io/library/alpine:3.22 cat /etc/os-release
+<span class="out">NAME="Alpine Linux"
+ID=alpine
+VERSION_ID=3.22.2
+…</span></pre>
+  <p class="muted small">Example output from a Fedora 43 host; your kernel version differs, and it is the <b>same in both lines</b>. That is the whole lesson in two commands:
+    Alpine's files, your kernel. A VM would print its own kernel.</p>
+
+  <h3>A container is a process on your host</h3>
+  <pre class="code"><span class="pr">$ </span>podman run -d --name sleeper docker.io/library/busybox:1.37 sleep 600
+<span class="out">3f1c0b6a9d2e…</span>
+<span class="pr">$ </span>podman ps
+<span class="out">CONTAINER ID  IMAGE                           COMMAND    CREATED        STATUS        PORTS  NAMES
+3f1c0b6a9d2e  docker.io/library/busybox:1.37  sleep 600  4 seconds ago  Up 4 seconds         sleeper</span>
+<span class="pr">$ </span>podman inspect sleeper --format '{{.State.Pid}}'            <span class="cm"># its PID as the host sees it</span>
+<span class="out">48211</span>
+<span class="pr">$ </span>ps -o pid,user,comm -p 48211
+<span class="out">    PID USER     COMMAND
+  48211 you      sleep</span>
+<span class="pr">$ </span>podman exec sleeper ps                                      <span class="cm"># the same process, seen from inside</span>
+<span class="out">PID   USER     TIME  COMMAND
+    1 root      0:00 sleep 600
+    2 root      0:00 ps</span></pre>
+  <p class="muted small">Example output; your IDs and PIDs differ. One process, two numbers: <b>48211</b> on the host, <b>1</b> inside. And two names: your user outside, <code>root</code> inside.
+    Both tricks are namespaces (<a href="00-03-namespaces-cgroups.html">lesson 00-03</a>).</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>-d</td><td>detached: run in the background, print the container ID</td><td>foreground, attached to your terminal</td><td>Servers run with <code>-d</code>; one-shot commands without.</td></tr>
+      <tr><td>--name sleeper</td><td>a name you choose, to use instead of the ID</td><td>a random two-word name</td><td>Names are unique: a second <code>--name sleeper</code> fails until the first is removed.</td></tr>
+      <tr><td>podman ps</td><td>list running containers</td><td>running only</td><td><code>-a</code> adds stopped ones.</td></tr>
+      <tr><td>podman inspect … --format</td><td>everything podman knows about the container, as JSON; <code>--format</code> picks one field</td><td>the whole JSON</td><td><code>.State.Pid</code> is the host PID of the container's main process.</td></tr>
+      <tr><td>podman exec sleeper ps</td><td>start one more process <b>inside</b> the running container</td><td></td><td>It joins the container's namespaces. Kubernetes has the same idea: <code>kubectl exec</code>.</td></tr>
+    </table>
+  </div>
+
+  <h3>How fast, how small</h3>
+  <pre class="code"><span class="pr">$ </span>time podman run --rm docker.io/library/busybox:1.37 true
+<span class="out">real    0m0.31s</span>
+<span class="pr">$ </span>podman images
+<span class="out">REPOSITORY                 TAG     IMAGE ID      CREATED       SIZE
+docker.io/library/busybox  1.37    ff7a7936e930  5 weeks ago   4.52 MB
+docker.io/library/alpine   3.22    9234e8fb04c4  6 weeks ago   8.61 MB</span>
+<span class="pr">$ </span>podman stop sleeper &amp;&amp; podman rm sleeper</pre>
+  <p class="muted small">Example output. Times and sizes are from one run on the course's reference machine class and will differ on yours; expect a fraction of a second and a few MB.
+    Compare: a minimal cloud VM image is hundreds of MB and boots in tens of seconds.
+    <code>podman stop</code> sends SIGTERM, waits 10 seconds, then SIGKILL. busybox's <code>sleep</code> runs as PID 1 and ignores SIGTERM, so expect the full 10 seconds: a first taste of "PID 1 is special".</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. An image for the wrong CPU</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --rm --arch arm64 docker.io/library/busybox:1.37 uname -m      <span class="cm"># on an x86-64 machine</span>
+<span class="out">exec container process `/bin/uname`: Exec format error</span></pre>
+    A container is a process on <b>your</b> CPU, under <b>your</b> kernel: there is no emulated hardware in between, so an ARM program cannot start on an x86-64 machine.
+    (If your system has <code>qemu-user-static</code> installed, the kernel quietly emulates it and prints <code>aarch64</code>: slow, and still your kernel.)
+    <b>Fix:</b> drop <code>--arch</code>; podman then picks the image that matches your machine. How one name can hold images for several CPUs: <a href="00-02-images-registries.html">lesson 00-02</a>.
+    Afterwards, remove the foreign image: <code>podman rmi docker.io/library/busybox:1.37</code>, then pull it again without <code>--arch</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. "I installed it yesterday": a container forgets</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --name scratchpad docker.io/library/alpine:3.22 sh -c 'echo important &gt; /note.txt; cat /note.txt'
+<span class="out">important</span>
+<span class="pr">$ </span>podman rm scratchpad
+<span class="pr">$ </span>podman run --rm docker.io/library/alpine:3.22 cat /note.txt
+<span class="out">cat: can't open '/note.txt': No such file or directory</span></pre>
+    Each container gets its own thin writable layer on top of the read-only image. Remove the container and the layer is gone; a new container starts from the image again.
+    <b>Fix:</b> what must be in every container belongs in the <b>image</b> (build it: <a href="00-04-run-and-build.html">lesson 00-04</a>); what must survive belongs in a <b>volume</b>.
+  </div>
+  <div class="tryit">
+    <strong>C. The name is taken</strong>
+    <pre class="code"><span class="pr">$ </span>podman run --name hello docker.io/library/busybox:1.37 true
+<span class="pr">$ </span>podman run --name hello docker.io/library/busybox:1.37 true
+<span class="out">Error: creating container storage: the container name "hello" is already in use by 5d0e…. You have to remove that container to be able to reuse that name: that name is already in use</span></pre>
+    The first container exited, but without <code>--rm</code> it still exists (<code>podman ps -a</code> shows <code>Exited (0)</code>). <b>Fix:</b> <code>podman rm hello</code>, or use <code>--rm</code> for throwaway runs,
+    or <code>--replace</code> to remove the old one in the same command. Example output; the wording may differ between podman versions.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: one server, the three ways to run apps on it, and what each costs. Screenshot it or print it.
+    Each number is a step of <a href="#ship-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Dependency hell</b>: apps on one OS share one set of libraries; two apps that need two versions cannot both win.</li>
+      <li><b>VM</b> = virtual hardware + a full guest OS with its own kernel. Strong walls, any OS; costs a whole OS in RAM, disk, boot time and patching.</li>
+      <li><b>Container</b> = a process (or a few) with a private view of the system and a budget, on the <b>host's kernel</b>. It carries its own libraries, starts in a fraction of a second, costs almost nothing extra.</li>
+      <li><b>Image</b> = the package (app + dependencies). <b>Containerization</b> = package as an image, run as a container.</li>
+      <li>Instances that fit = ⌊(server RAM − host OS) ÷ (app RAM + overhead per instance)⌋. The smaller the app, the more a guest OS per app hurts.</li>
+      <li>The catch: one shared kernel. Wrong CPU architecture or wrong OS = it will not start. A kernel bug is everyone's bug.</li>
+      <li>Containers did not replace VMs. They run <b>side by side</b>: containers inside VMs is the normal cloud setup, and containers are the first choice for new apps.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/00-01_why_containers/</code></strong>
+    You run your first containers with podman and collect the evidence from this lesson on your own machine: the same kernel inside and outside, one process with two PIDs,
+    a container that exits with code 0 and one that keeps running. <code>check.py</code> reads podman and <code>/proc</code> (read-only) and prints ✓ for each piece of evidence.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book: assumed knowledge (chapter 1, "Containerization", page 3–4)</strong>
+    <i>The Kubernetes Book</i> gives containers four sentences and moves on; every later chapter assumes you know what a container is, above all chapter 4 (Pods) and chapter 2 (the runtime on each node).
+    This lesson covers the book's rows: containers versus VMs (both package and run apps; containers are smaller, faster, more portable) and "containers have not replaced VMs; they run side by side; first choice for new apps".
+    Added here, beyond the book: dependency hell, the three stacks, the density rule, the shared-kernel catch, and all of section 7.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 1 ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html">docs.podman.io: podman-run</a> (<code style="white-space: nowrap">--rm</code>, <code>-d</code>, <code style="white-space: nowrap">--name</code>, <code style="white-space: nowrap">--arch</code>, <code style="white-space: nowrap">--replace</code>) ·
+      <a href="https://docs.podman.io/en/latest/markdown/podman-stop.1.html">docs.podman.io: podman-stop</a> (SIGTERM, then SIGKILL after 10 s) ·
+      <a href="https://opencontainers.org/about/overview/">opencontainers.org: About the OCI</a> ·
+      <a href="https://man7.org/linux/man-pages/man7/namespaces.7.html">man7.org: namespaces(7)</a> ·
+      <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">kernel.org: Control Group v2</a> ·
+      <a href="https://docs.kernel.org/virt/kvm/index.html">kernel.org: KVM</a> ·
+      <a href="https://hub.docker.com/_/busybox">Docker Hub: busybox</a> (tag <code>1.37</code>, checked 2026-12-02).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../../index.html"><small>◀ Back</small>Course map</a>
+    <a class="next" href="00-02-images-registries.html"><small>Next ▶</small>00-02 · Images, layers and registries</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="00-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, num } = K8sLab;
+
+  /* ── 2. One server, from 2 apps to 14: a stepped system scene (K8sLab.scene) ──
+     Round numbers, said on the page: server 16 GiB, host OS 1 GiB, app 1 GiB, guest OS 1 GiB, container overhead ~10 MiB. */
+  {
+    const SERVER = 16, HOST = 1, APP = 1, GUEST = 1;
+    const used = (gib, text) => ({ bar: Math.min(1, gib / SERVER), barText: text || `${num(gib, 1)} of ${SERVER} GiB` });
+    const m = (apps, kernels, start, osram) => ({ apps, kernels, start, osram });
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: true }]));
+    const VM = ["xA", "gA", "xB", "gB", "hyp"], CT = ["pA", "pB"], BARE = ["a", "b", "libs"];
+
+    K8sLab.scene($("ship-scene"), {
+      id: "ship", label: "One server: two apps straight on the OS, then one virtual machine per app on a hypervisor, then one container per app on the shared kernel",
+      size: { w: 624, h: 700 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "server", label: "One server · 16 GiB RAM", members: ["a", "b", "libs", "vmA", "vmB", "hyp", "cA", "cB", "kernel"], narrow: { label: "Server · 16 GiB" } },
+        { id: "vmA", label: "VM 1", kind: "plumbing", members: ["xA", "gA"] },
+        { id: "vmB", label: "VM 2", kind: "plumbing", members: ["xB", "gB"] },
+        { id: "cA", label: "Container 1", kind: "workload", members: ["pA"] },
+        { id: "cB", label: "Container 2", kind: "workload", members: ["pB"] },
+      ],
+      nodes: [
+        { id: "a", x: 84, y: 128, kind: "workload", icon: "container", label: "App A", sub: "OpenSSL 1.1", labelAt: "above" },
+        { id: "b", x: 196, y: 128, kind: "workload", icon: "container", label: "App B", sub: "OpenSSL 3", labelAt: "above" },
+        { id: "libs", x: 140, y: 236, kind: "plumbing", icon: "doc", label: "Shared libs", sub: "one OpenSSL for all" },
+        { id: "xA", x: 322, y: 128, kind: "workload", icon: "container", label: "App A", sub: "+ its libraries", labelAt: "above" },
+        { id: "gA", x: 322, y: 236, kind: "plumbing", icon: "server", label: "Guest OS", sub: "own kernel" },
+        { id: "xB", x: 478, y: 128, kind: "workload", icon: "container", label: "App B", sub: "+ its libraries", labelAt: "above" },
+        { id: "gB", x: 478, y: 236, kind: "plumbing", icon: "server", label: "Guest OS", sub: "own kernel" },
+        { id: "hyp", x: 400, y: 356, kind: "plumbing", icon: "knobs", label: "Hypervisor", sub: "fake hardware", labelAt: "right" },
+        { id: "pA", x: 226, y: 610, kind: "workload", icon: "container", label: "App A", sub: "+ OpenSSL 1.1" },
+        { id: "pB", x: 386, y: 610, kind: "workload", icon: "container", label: "App B", sub: "+ OpenSSL 3" },
+        { id: "kernel", x: 300, y: 448, kind: "plumbing", icon: "node", label: "Linux kernel", sub: "host OS", labelAt: "right",
+          bar: { label: "server RAM", kind: "workload", w: 120 }, barAt: [-170, 4], badgeAt: [0, -50] },
+      ],
+      wires: [
+        { id: "a-libs", from: "a", to: "libs" },
+        { id: "b-libs", from: "b", to: "libs" },
+        { id: "libs-k", from: "libs", to: "kernel" },
+        { id: "xA-gA", from: "xA", to: "gA" },
+        { id: "xB-gB", from: "xB", to: "gB" },
+        { id: "gA-hyp", from: "gA", to: "hyp" },
+        { id: "gB-hyp", from: "gB", to: "hyp" },
+        { id: "hyp-k", from: "hyp", to: "kernel" },
+        { id: "pA-k", from: "pA", to: "kernel" },
+        { id: "pB-k", from: "pB", to: "kernel" },
+      ],
+      packets: { call: { kind: "workload", label: "system calls (open a file, send a packet)" }, emu: { kind: "plumbing", label: "virtual hardware" } },
+      legend: [{ kind: "workload", label: "RAM in use", shape: "bar" }],
+      metrics: [
+        { id: "apps", label: "Apps running", kind: "actual" },
+        { id: "kernels", label: "Kernels", unit: "" },
+        { id: "start", label: "Start time" },
+        { id: "osram", label: "RAM for OSes", unit: "GiB" },
+      ],
+      detailTitle: "On the server", detailClass: "wire",
+      state: { nodes: { ...hide(...VM, ...CT) } },
+      steps: [
+        { name: "Bare", title: "Two apps, one OS, one set of libraries",
+          body: ["The classic server. App A and App B are installed straight onto the host OS.", "They share <b>everything</b>: the kernel, the filesystem, the process list, the network ports, and one copy of each library.", "Cheap and fast. It works as long as both apps agree on every shared thing."],
+          changes: [["+", "App A, App B"], ["~", "1 kernel, 1 OpenSSL"]],
+          metrics: m(2, 1, "instant", 1),
+          detail: `${S("sys", "$ ls /usr/lib64/libssl*")}\n/usr/lib64/libssl.so.1.1\n\n${S("wl", "app-a")}  → libssl.so.1.1  ${S("ok", "✓")}\n${S("wl", "app-b")}  → libssl.so.1.1  ${S("ok", "✓ (for now)")}`,
+          state: { nodes: { kernel: used(HOST + 2 * APP) }, flows: [{ path: ["a-libs", "libs-k"], packet: "call", count: 2, period: 2.6 }, { path: ["b-libs", "libs-k"], packet: "call", count: 2, period: 2.6, phase: 0.5 }] } },
+        { name: "Clash", tag: "problem", title: "Break it: App B needs a newer library",
+          body: ["App B's new release needs OpenSSL 3. You upgrade the server's package.", "App A was built against OpenSSL 1.1 and <b>stops starting</b>. Downgrade, and App B breaks instead.", "This is <b>dependency hell</b>: one shared copy, two apps, two needs. It is also why \"it works on my machine\" fails on the server."],
+          tip: { label: "Also shared", html: "Port 80, <code>/etc</code>, <code>/tmp</code>, the Python version, the user accounts. Any of them can clash the same way." },
+          changes: [["~", "OpenSSL 1.1 → 3"], ["!", "App A: cannot load <code>libssl.so.1.1</code>"]],
+          metrics: m({ value: 1, tone: "fail" }, 1, "instant", 1),
+          detail: `${S("sys", "$ sudo dnf upgrade openssl")}\n${S("sys", "$ systemctl status app-a")}\n${S("bad", "app-a: error while loading shared libraries:")}\n${S("bad", "libssl.so.1.1: cannot open shared object file")}\n\n${S("wl", "app-b")}  → libssl.so.3    ${S("ok", "✓")}`,
+          state: { focus: ["a", "b", "libs"], nodes: { a: { tone: "fail", badge: "won't start" }, libs: { sub: "now OpenSSL 3", badge: "upgraded" }, kernel: used(HOST + APP) },
+            flows: [{ path: ["b-libs", "libs-k"], packet: "call", count: 2, period: 2.6 }], wires: { "a-libs": { tone: "fail", cut: true } } } },
+        { name: "VMs", tag: "fix", title: "Fix, the 2000s way: one virtual machine per app",
+          body: ["A <b>hypervisor</b> shows each VM its own fake hardware. A complete guest OS boots in each: own kernel, own libraries.", "App A's VM keeps OpenSSL 1.1; App B's VM has 3. They cannot see each other at all.", "The price: every app now carries a whole operating system."],
+          changes: [["+", "hypervisor, 2 guest OSes"], ["~", "kernels 1 → 3"], ["~", "RAM for OSes 1 → 3 GiB"]],
+          metrics: m(2, 3, "~40 s", 3),
+          detail: `${S("sys", "VM 1")}  guest kernel + systemd + sshd + …   ${S("sys", "1 GiB")}\n      ${S("wl", "app-a")} + libssl 1.1                   ${S("wl", "1 GiB")}\n${S("sys", "VM 2")}  guest kernel + systemd + sshd + …   ${S("sys", "1 GiB")}\n      ${S("wl", "app-b")} + libssl 3                     ${S("wl", "1 GiB")}\n${S("sys", "host OS / hypervisor")}                      ${S("sys", "1 GiB")}\n\nboot: firmware → guest kernel → init → app`,
+          state: { nodes: { ...hide(...BARE), ...Object.fromEntries(VM.map((id) => [id, { hidden: false }])), kernel: used(HOST + 2 * (APP + GUEST)) },
+            flows: [{ path: ["xA-gA", "gA-hyp", "hyp-k"], packet: "emu", count: 2, period: 3 }, { path: ["xB-gB", "gB-hyp", "hyp-k"], packet: "emu", count: 2, period: 3, phase: 0.5 }] } },
+        { name: "Sprawl", tag: "problem", title: "Break it: the server fills up with operating systems",
+          body: ["The team splits its software into more, smaller services. Each gets a VM.", "A VM costs 1 GiB for the app <b>and</b> 1 GiB for its guest OS. The 16 GiB server is full after <b>7 VMs</b>. The eighth app does not fit.", "Seven of the 16 GiB run guest operating systems, not your code. And you now patch eight kernels."],
+          tip: { label: "Not only RAM", html: "Each VM also costs disk (a full OS image), boot time, a license for some OSes, and an entry on the patch list." },
+          changes: [["~", "apps 2 → 7, then stuck"], ["!", "app 8: not enough RAM"], ["~", "RAM for OSes 3 → 8 GiB"]],
+          metrics: m({ value: 7, tone: "fail" }, 8, "~40 s", { value: 8, tone: "fail" }),
+          detail: `server RAM                  16 GiB\n− host OS / hypervisor       ${S("sys", "1 GiB")}\n= for VMs                   15 GiB\n\nper VM: ${S("wl", "1 GiB app")} + ${S("sys", "1 GiB guest OS")} = 2 GiB\n⌊ 15 ÷ 2 ⌋ = ${S("bad", "7 VMs")}   (1 GiB left over, unusable)`,
+          state: { focus: ["xA", "gA", "xB", "gB", "hyp", "kernel"], groups: { server: { tone: "fail", label: "One server · full at 7 VMs", narrow: { label: "Server · full" } }, vmB: { label: "VM 2 … VM 7" } },
+            nodes: { ...hide(...BARE), ...Object.fromEntries(VM.map((id) => [id, { hidden: false }])), hyp: { badge: "VM 8: no room", badgeTone: "fail" }, kernel: used(15, "15 of 16 GiB · 8 for OSes") },
+            flows: [{ path: ["xA-gA", "gA-hyp", "hyp-k"], packet: "emu", count: 2, period: 3 }, { path: ["xB-gB", "gB-hyp", "hyp-k"], packet: "emu", count: 3, period: 3, phase: 0.5 }] } },
+        { name: "Containers", tag: "fix", title: "Fix: one container per app, on the shared kernel",
+          body: ["Drop the guest OS. Each app is packaged with <b>its own libraries</b> as an image and started as a normal process.", "The kernel gives each one a private view: own files (so own OpenSSL), own process list, own network. That private view is a <b>container</b>.", "System calls go straight to the one host kernel. Nothing is emulated, nothing boots."],
+          changes: [["-", "hypervisor, guest OSes"], ["+", "2 containers"], ["~", "kernels 8 → 1"], ["~", "start ~40 s → under 1 s"]],
+          metrics: m(2, 1, "< 1 s", 1),
+          detail: `${S("wl", "container 1")}  /usr/lib/libssl.so.1.1   ${S("wl", "app-a")}  ${S("ok", "✓")}\n${S("wl", "container 2")}  /usr/lib/libssl.so.3     ${S("wl", "app-b")}  ${S("ok", "✓")}\n\n${S("sys", "$ ps -e | grep app-")}       ← on the host: two ordinary processes\n  48211 ?  00:00:02 app-a\n  48377 ?  00:00:01 app-b`,
+          state: { nodes: { ...hide(...BARE), pA: { hidden: false, badge: "running", badgeTone: "actual" }, pB: { hidden: false, badge: "running", badgeTone: "actual" }, kernel: used(HOST + 2 * APP) },
+            flows: [{ wire: "pA-k", packet: "call", count: 2, period: 2 }, { wire: "pB-k", packet: "call", count: 2, period: 2, phase: 0.5 }] } },
+        { name: "Density", tag: "idea", title: "The same server now holds 14 apps",
+          body: ["A container's overhead is about 10 MiB of bookkeeping, not a 1 GiB guest OS.", "15 GiB ÷ (1 GiB + 0.01 GiB) = <b>14 containers</b>, where 7 VMs fit before. With smaller apps the gap grows: at 250 MiB per app it is 57 against 12.", "One kernel to patch. And a new copy of an app starts in well under a second: the base for scaling up and down on demand."],
+          changes: [["~", "apps 7 → 14"], ["~", "RAM for OSes 8 → 1 GiB"]],
+          metrics: m(14, 1, "< 1 s", 1),
+          detail: `server RAM                  16 GiB\n− host OS                    ${S("sys", "1 GiB")}\n= for containers            15 GiB\n\nper container: ${S("wl", "1 GiB app")} + ${S("sys", "0.01 GiB")} = 1.01 GiB\n⌊ 15 ÷ 1.01 ⌋ = ${S("ok", "14 containers")}`,
+          state: { groups: { cB: { label: "Containers 2 … 14" } },
+            nodes: { ...hide(...BARE), pA: { hidden: false }, pB: { hidden: false, label: "13 more apps", sub: "each + its libraries", badge: "14 running", badgeTone: "actual" }, kernel: used(15.14, "15.1 of 16 GiB · 1 for the OS") },
+            flows: [{ wire: "pA-k", packet: "call", count: 2, period: 2 }, { wire: "pB-k", packet: "call", count: 5, period: 2, phase: 0.3 }] } },
+        { name: "One kernel", tag: "problem", title: "Break it: everything shares one kernel",
+          body: ["The wall between containers <b>is</b> the kernel. A kernel bug that lets one process escape exposes every container on the server.", "And the kernel is fixed: a Windows app, a kernel module, or an image built for another CPU cannot run here.", "A noisy container can also starve its neighbors unless you give each a budget (cgroups, lesson 00-03)."],
+          tip: { label: "How to see it", html: "<code>uname -r</code> prints the same kernel version on the host and inside every container." },
+          changes: [["!", "one kernel = one shared attack surface"], ["!", "wrong OS or CPU: <code>Exec format error</code>"]],
+          metrics: m(14, { value: 1, tone: "fail" }, "< 1 s", 1),
+          detail: `${S("sys", "$ uname -r")}                          ${S("sys", "# host")}\n6.17.8-300.fc43.x86_64\n${S("sys", "$ podman run --rm alpine uname -r")}   ${S("sys", "# container")}\n6.17.8-300.fc43.x86_64                ${S("bad", "← the same kernel")}\n\n${S("sys", "$ podman run --rm --arch arm64 busybox uname -m")}\n${S("bad", "exec container process `/bin/uname`: Exec format error")}`,
+          state: { focus: ["pA", "pB", "kernel"], groups: { cB: { label: "Containers 2 … 14" } },
+            nodes: { ...hide(...BARE), pA: { hidden: false }, pB: { hidden: false, label: "13 more apps", sub: "each + its libraries" }, kernel: { ...used(15.14, "15.1 of 16 GiB"), tone: "fail", badge: "shared by all 14", badgeTone: "fail" } },
+            wires: { "pA-k": { tone: "fail" }, "pB-k": { tone: "fail" } },
+            flows: [{ wire: "pA-k", packet: "call", count: 2, period: 2 }, { wire: "pB-k", packet: "call", count: 5, period: 2, phase: 0.3 }] } },
+        { name: "Both", tag: "fix", title: "Fix: VMs and containers, side by side",
+          body: ["Use each for what it is good at. <b>VMs</b> draw the strong lines: between customers, between teams, between operating systems. <b>Containers</b> package and pack every other app.", "Here: 2 apps in VMs (2 GiB each) + 10 containers = <b>12 apps</b> in 15.1 GiB.", "In a cloud, the \"server\" your containers run on is itself a VM. A Kubernetes node is usually exactly that.", "Need VM-grade walls per container? Sandboxed runtimes (Kata Containers, gVisor) put a small VM or a second kernel layer around each one."],
+          tip: { label: "The book", html: "\"Containers haven't replaced VMs, and it's common for them to run side-by-side … However, containers are the first-choice solution for most new applications.\"" },
+          changes: [["+", "VMs for strong isolation and other OSes"], ["+", "containers next to them for everything else"]],
+          metrics: m(12, 3, "< 1 s", 3),
+          detail: `server RAM                  16 GiB\n− host OS                    ${S("sys", "1 GiB")}\n− VM 1: Windows app          ${S("sys", "2 GiB")}\n− VM 2: other tenant         ${S("sys", "2 GiB")}\n= for containers            11 GiB\n\n⌊ 11 ÷ 1.01 ⌋ = ${S("ok", "10 containers")}\n2 apps in VMs + 10 = ${S("ok", "12 apps")}\nused: 1 + 4 + 10.1 = 15.1 GiB`,
+          state: { groups: { vmA: { label: "VM 1 · Windows app" }, vmB: { label: "VM 2 · other tenant" }, cB: { label: "Containers 2 … 10" } },
+            nodes: { ...hide(...BARE), ...Object.fromEntries(VM.map((id) => [id, { hidden: false }])), xA: { hidden: false, label: "Legacy app", sub: "needs Windows" }, gA: { hidden: false, sub: "Windows kernel" },
+              xB: { hidden: false, label: "Their apps", sub: "must not see yours" }, pA: { hidden: false }, pB: { hidden: false, label: "9 more apps", sub: "each + its libraries", badge: "10 running", badgeTone: "actual" }, kernel: used(HOST + 2 * (APP + GUEST) + 10 * 1.01, "15.1 of 16 GiB") },
+            flows: [{ path: ["xA-gA", "gA-hyp", "hyp-k"], packet: "emu", count: 1, period: 3 }, { path: ["xB-gB", "gB-hyp", "hyp-k"], packet: "emu", count: 1, period: 3, phase: 0.5 },
+              { wire: "pA-k", packet: "call", count: 2, period: 2 }, { wire: "pB-k", packet: "call", count: 4, period: 2, phase: 0.3 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 00-01-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "00-01");
+
+  /* ── 4. How many fit: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("fit-formula"), {
+      says: `Take the server's memory, subtract what the host OS needs, and divide the rest by what <b>one instance</b> costs: the app itself plus the price of isolating it.`,
+      readAloud: [{ say: "instances that fit", key: "fit" }, "equals", { say: "server RAM", key: "ram" }, "minus", { say: "the host OS", key: "host" }, "divided by",
+        { say: "the app's RAM", key: "app" }, "plus", { say: "the overhead per instance", key: "over" }, "rounded down"],
+      symbolsTitle: "Symbols and words",
+      symbols: [
+        { symbol: P("plumbing", "server RAM"), name: "server RAM", key: "ram", means: "The machine's memory.", example: "16 GiB" },
+        { symbol: P("plumbing", "host OS"), name: "host OS", key: "host", means: "What the host's kernel and services use before any app runs.", example: "1 GiB" },
+        { symbol: P("workload", "app RAM"), name: "app RAM", key: "app", means: "What one copy of your app needs.", example: "1 GiB" },
+        { symbol: P("plumbing", "overhead"), name: "overhead per instance", key: "over", means: "The price of the wall around one copy. VM: a guest OS. Container: a few MiB of kernel bookkeeping.", example: "1 GiB / 0.01 GiB" },
+        { symbol: "⌊ ⌋", name: "floor", say: "rounded down", means: "Half an instance does not run.", example: "⌊7.5⌋ = 7" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the only term that differs between a VM and a container is the <b>overhead</b>. Everything else is the same server and the same app.`,
+      parts: [
+        { key: "ram", fig: "ram free", means: "Fixed by the hardware you bought.", depends: "your budget" },
+        { key: "host", fig: "free", means: "Paid once per server.", depends: "the host OS" },
+        { key: "app", fig: "vm ct", means: "Paid once per copy, in both worlds.", depends: "your code" },
+        { key: "over", fig: "vm ct", means: "Paid once per copy. This is the whole difference.", depends: "VM or container" },
+        { key: "fit", fig: "vmfit ctfit", means: "How many copies the server holds.", depends: "all of the above" },
+      ],
+      buildTitle: "How the numbers are built",
+      buildSteps: [
+        { math: `16 − 1 = 15 GiB`, caption: "What is left for apps after the host OS.", step: 1, key: "host" },
+        { math: `VM: 1 + 1 = 2 GiB each → ⌊15 ÷ 2⌋ = ${P("actual", "7")}`, caption: "Every VM carries a 1 GiB guest OS.", step: 3, key: "over" },
+        { math: `container: 1 + 0.01 = 1.01 GiB each → ⌊15 ÷ 1.01⌋ = ${P("actual", "14")}`, caption: "A container carries about 10 MiB of overhead.", step: 5, key: "fit" },
+      ],
+      figure: { kind: "ladder", label: "From server RAM to how many virtual machines and how many containers fit", digits: 2,
+        data: () => ({ ram: 16, host: 1, app: 1, guest: 1, ctover: 0.01 }),
+        rows: [
+          { key: "ram", label: "server RAM", kind: "plumbing", unit: "GiB", digits: 0, calc: (d) => d.ram },
+          { key: "free", label: "for apps", kind: "plumbing", unit: "GiB", digits: 0, calc: (d) => d.ram - d.host, how: (d, v, t) => `${t(d.ram)} − ${t(d.host)}` },
+          { key: "vm", label: "one VM", kind: "plumbing", unit: "GiB", total: true, calc: (d) => d.app + d.guest, how: (d, v, t) => `${t(d.app)} app + ${t(d.guest)} guest OS` },
+          { key: "vmfit", label: "VMs that fit", kind: "actual", unit: "n", digits: 0, calc: (d, v) => Math.floor(v.free / v.vm), how: (d, v, t) => `⌊${t(v.free)} ÷ ${t(v.vm)}⌋`, full: (d, v) => Math.floor(v.free / (d.app + d.ctover)) },
+          { key: "ct", label: "one container", kind: "workload", unit: "GiB", total: true, calc: (d) => d.app + d.ctover, how: (d, v, t) => `${t(d.app)} app + ${t(d.ctover)}` },
+          { key: "ctfit", label: "containers fit", kind: "actual", unit: "n", digits: 0, calc: (d, v) => Math.floor(v.free / v.ct), how: (d, v, t) => `⌊${t(v.free)} ÷ ${num(v.ct, 2)}⌋` },
+        ],
+        results: [{ token: "vmfit", label: "VMs", kind: "plumbing" }, { token: "ctfit", label: "containers", kind: "actual" }] },
+      steps: [
+        { stage: "ram", title: "The server", html: `<b>{ram|0} GiB</b> of RAM.` },
+        { stage: "free", title: "Minus the host OS", html: `{ram|0} − {host} = <b>{free|0} GiB</b> for apps.` },
+        { stage: "vm", title: "One VM costs", html: `The app ({app} GiB) plus a guest OS ({guest} GiB) = <b>{vm} GiB</b>.` },
+        { stage: "vmfit", title: "VMs that fit", html: `{free|0} ÷ {vm}, rounded down: <b class="s-actual">{vmfit}</b>.` },
+        { stage: "ct", title: "One container costs", html: `The app ({app} GiB) plus about {ctover} GiB of bookkeeping = <b>{ct} GiB</b>.` },
+        { stage: "ctfit", title: "Containers that fit", html: `{free|0} ÷ {ct}, rounded down: <b class="s-actual">{ctfit}</b>, against {vmfit} VMs.` },
+      ],
+      whatIf: [
+        { label: "Small apps: 0.25 GiB each", set: { app: 0.25 }, step: 5, html: `VMs: <b>{vmfit}</b> (before: {vmfit.before}). Containers: <b>{ctfit}</b> (before: {ctfit.before}). The smaller the app, the more the guest OS dominates: this is why microservices and containers arrived together.` },
+        { label: "One big app: 8 GiB", set: { app: 8 }, step: 5, html: `VMs: <b>{vmfit}</b>. Containers: <b>{ctfit}</b>. For one large app the guest OS is small change: density is no reason to containerize it. Packaging and fast restarts still are.` },
+        { label: "A heavier guest OS: 2 GiB", set: { guest: 2 }, step: 3, html: `One VM now costs {vm} GiB, so only <b>{vmfit}</b> fit (before: {vmfit.before}). The container count does not move: {ctfit}.` },
+        { label: "A 64 GiB server", set: { ram: 64 }, step: 5, html: `{free|0} GiB for apps: <b>{vmfit}</b> VMs or <b>{ctfit}</b> containers. The ratio stays about 1 : 2; more hardware does not shrink the per-instance tax.` },
+      ],
+      whatIfReset: "Back to 16 GiB, 1 GiB apps",
+      whatIfHint: "Pick one. The bars and the two results change.",
+      why: [
+        `<b>Why does a VM need a whole OS?</b> It is given fake hardware, and only an operating system kernel knows how to drive hardware.`,
+        `<b>Why is a container's overhead so small?</b> No second kernel runs. The host kernel only keeps a few extra tables (namespaces, a cgroup) for the process.`,
+        `<b>RAM is the easy number.</b> The same per-instance tax applies to disk, boot time and patching.`,
+      ],
+      again: [
+        { href: "#ship-4", label: "Scene, step 4", note: "7 VMs fill the server." },
+        { href: "#ship-6", label: "Scene, step 6", note: "14 containers on the same server." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

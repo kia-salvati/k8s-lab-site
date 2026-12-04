@@ -1,0 +1,863 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-05 · Namespaces: virtual clusters</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A Namespace is a neutral frame (like a cluster or a node): it is a boundary, not a workload. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .iso { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); }
+    .iso .an-row { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+    /* the "which Namespace" figure of the explainer: plain HTML rows, so it wraps on a phone */
+    .hfig { display: grid; gap: 8px; padding: 10px; font-size: 13.5px; }
+    .hfig .hf-row { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 1.5px solid var(--line);
+      border-radius: 8px; padding: 7px 10px; background: var(--bg-raised); transition: opacity .25s, border-color .25s; }
+    .hfig .hf-row i { font: 700 12px var(--mono); font-style: normal; color: var(--text-dim); }
+    .hfig .hf-row b { font-weight: 600; }
+    .hfig .hf-row code { font-size: 12.5px; overflow-wrap: anywhere; }
+    .hfig .hf-row.off { opacity: .28; }
+    .hfig .hf-row.skip code { color: var(--text-dim); }
+    .hfig .hf-row.win { border-color: var(--actual); box-shadow: 0 0 0 1px var(--actual) inset; }
+    .hfig .hf-row.clash { border-color: var(--fail); box-shadow: 0 0 0 1px var(--fail) inset; }
+    .hfig .hf-cmd { font: 12.5px var(--mono); color: var(--text-dim); overflow-wrap: anywhere; }
+    .hfig .hf-out { border-radius: 8px; padding: 8px 10px; background: color-mix(in srgb, var(--actual) 12%, var(--bg-raised)); border: 1.5px solid var(--actual); }
+    .hfig .hf-out.bad { background: color-mix(in srgb, var(--fail) 12%, var(--bg-raised)); border-color: var(--fail); }
+    .hfig .hf-out code { overflow-wrap: anywhere; }
+    .hfig.ex-dim [data-fig]:not(.ex-glow) { opacity: .25; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 05 · ~40 min</span>
+  <h1>Namespaces: virtual clusters</h1>
+  <p class="lede">A <b>Namespace</b> cuts one cluster into several <b>virtual clusters</b>. Each one has its own names, and can have its own users, quotas and policies.
+    It is a soft wall: good for teams that trust each other, <b>not</b> a security boundary.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the YAML you write</span>
+    <span class="chip c-actual">actual state: Active, Running</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-plumbing">plumbing and settings: API server, ServiceAccount, kubeconfig</span>
+    <span class="chip c-svcnet">a Service and its stable name</span>
+    <span class="chip c-extnet">external traffic: load balancer, users</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 5, "Virtual clusters with Namespaces". A Namespace is drawn as a plain frame: it is a boundary around objects, not an object that runs.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="map">1. See it: one cluster, several virtual clusters</h2>
+  <p>Most objects live <b>inside</b> a Namespace. A few belong to the whole cluster. Every new cluster already has four Namespaces.</p>
+  <div class="card" data-anim>
+    <div class="anatomy" style="grid-template-columns: minmax(0, 1fr)">
+      <div class="an-box a" style="--i:0">
+        <b>Cluster</b>
+        <p>one control plane, one set of nodes, shared by every Namespace</p>
+        <div class="an-row">
+          <div class="an-box a" style="--i:1"><b>default</b><p>where objects go when you name no Namespace</p></div>
+          <div class="an-box a" style="--i:2"><b>kube-system</b><p>the cluster's own parts: DNS, kube-proxy, the control plane Pods</p></div>
+          <div class="an-box a" style="--i:3"><b>kube-public</b><p>readable by everyone, even without a login. Almost empty</p></div>
+          <div class="an-box a" style="--i:4"><b>kube-node-lease</b><p>one Lease per node: the kubelets' heartbeats</p></div>
+          <div class="an-box a" style="--i:5"><b>shield</b><p>one you create
+            <span class="an-box c-plumbing" style="display:block"><b>ServiceAccount</b></span>
+            <span class="an-box c-svcnet" style="display:block"><b>Service</b></span>
+            <span class="an-box c-workload" style="display:block"><b>Pod</b></span></p></div>
+        </div>
+        <div class="an-box c-plumbing a" style="--i:6"><b>Cluster-scoped: in no Namespace</b>
+          <p>Nodes · PersistentVolumes · StorageClasses · ClusterRoles · CustomResourceDefinitions · the Namespaces themselves</p></div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+
+  <h3 id="soft-hard">Soft isolation or hard isolation</h3>
+  <div class="iso" data-anim>
+    <div class="an-box a" style="--i:0">
+      <b>Soft: one cluster, two Namespaces</b>
+      <div class="an-row">
+        <div class="an-box"><b>Namespace A</b><p><span class="s-workload">Pods of team A</span></p></div>
+        <div class="an-box"><b>Namespace B</b><p><span class="s-workload">Pods of team B</span></p></div>
+      </div>
+      <div class="an-box c-plumbing"><b>Shared</b><p>the same nodes, the same Linux kernels, the same control plane, the same Pod network</p></div>
+      <p>Cheap, light, easy to manage. A compromised workload in A <b>can</b> hurt B.</p>
+    </div>
+    <div class="an-box a" style="--i:1">
+      <b>Hard: two clusters</b>
+      <div class="an-row">
+        <div class="an-box"><b>Cluster A</b><p><span class="s-workload">Pods of tenant A</span></p><div class="an-box c-plumbing"><b>Own</b><p>nodes, control plane</p></div></div>
+        <div class="an-box"><b>Cluster B</b><p><span class="s-workload">Pods of tenant B</span></p><div class="an-box c-plumbing"><b>Own</b><p>nodes, control plane</p></div></div>
+      </div>
+      <p>Costs more, more to manage. Nothing is shared, so nothing leaks across.</p>
+    </div>
+  </div>
+  <p class="muted small">Own drawing of the idea in the book's Figure 5.1: soft isolation on the left, hard isolation on the right. The trade is always cost against isolation.</p>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="ns-flow">2. See it: create a Namespace, deploy into it, lose it, find it, delete it</h2>
+  <p>The book's whole chapter in one picture: the Namespace <code>shield</code>, an app of three objects inside it, and the three ways people get stuck.</p>
+  <div class="card">
+    <div id="ns-scene"></div>
+    <p class="muted small">The files are the book's <code>shield-ns.yml</code> and <code>app.yml</code>. <b>The book; here:</b> on the book's Docker Desktop cluster the load balancer is <code>localhost</code>;
+      on kind it is a small proxy container that <code>cloud-provider-kind</code> starts for the Service (<a href="#reach">section 5</a>).
+      The Pod <code>jump</code> in <code>default</code> is added here to show what a Namespace does not stop.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>One cluster, five teams, everything in one flat list. Two teams both call their Service <code>api</code>: the second apply overwrites the first.
+      <code>kubectl get pods</code> prints 400 lines. One team's load test eats every CPU. And "delete everything of project X" means hunting objects one by one.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>To let <b>several tenants share one cluster</b> without stepping on each other. A Namespace is a scope for four things:
+      <b>names</b> (unique per Namespace), <b>permissions</b> (RBAC rules per Namespace), <b>resource limits</b> (quotas per Namespace) and <b>policies</b> (network, security).
+      It costs nothing: no new machines, no new control plane.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Everywhere. Per <b>environment</b>: <code>dev</code>, <code>test</code>, <code>qa</code>. Per <b>team or department</b>: the book's example is
+      <code>finance</code>, <code>hr</code>, <code>corporate-ops</code>. Per <b>app</b>. And every add-on you install brings its own (<code>kube-system</code>, <code>ingress</code>, <code>monitoring</code>…).</p></div>
+  </div>
+  <div class="callout why">
+    <strong>Who is a "tenant"?</strong>
+    A loose word: one app, one team, one department, or an outside customer. You decide. The common case is <b>tenants inside one organization</b>: Finance apps go to <code>finance</code>, HR apps to <code>hr</code>,
+    and each Namespace gets its own users, permissions, resource quotas and policies. <b>Outside customers</b> are rarely split by Namespace: the wall is too soft (see <a href="#ns-8">step 8</a>).
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="questions">4. Questions</h2>
+  <div class="pair">
+    <div class="card comp" id="what-is">
+      <h4>Namespace <code>v1 · kind: Namespace · short name ns</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>An API object that divides a cluster into virtual clusters. Other objects are created <b>in</b> it.</dd>
+        <dt>Why built</dt><dd>So many teams and apps can share one cluster: separate names, and a place to hang users, RBAC rules, quotas and policies.</dd>
+        <dt>Where</dt><dd>In every cluster. It is in the core <code>v1</code> API: stable, old, well understood. You can create one with a command or with YAML.</dd>
+        <dt>How</dt><dd>A Namespace is only a record in etcd. The API server puts it in every namespaced object's path: <code>/api/v1/namespaces/shield/pods/triskelion</code>. Nothing is "running".</dd>
+        <dt>Not for</dt><dd><b>Hard multi-tenancy.</b> It does not stop a compromised workload from reaching or harming other Namespaces. Not for nesting either: a Namespace cannot be inside another.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Two things called "namespace"</h4>
+      <div class="table-scroll">
+        <table class="fields" style="min-width: 0">
+          <tr><th></th><th>Kernel namespace</th><th>Kubernetes Namespace</th></tr>
+          <tr><td>Divides</td><td>one operating system</td><td>one Kubernetes cluster</td></tr>
+          <tr><td>Into</td><td>virtual operating systems: <b>containers</b></td><td>virtual clusters: <b>Namespaces</b></td></tr>
+          <tr><td>Made by</td><td>the Linux kernel (pid, net, mnt…)</td><td>the API server (a record in etcd)</td></tr>
+          <tr><td>Isolation</td><td>real: a process cannot see outside</td><td>soft: mostly names and rules</td></tr>
+        </table>
+      </div>
+      <p class="muted small">The book writes the Kubernetes one with a capital <b>N</b>, like every API object (Pod, Service). This course does the same.</p>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h4>What does a Namespace give me?</h4><p><b>Names:</b> two Pods called <code>web</code> can exist, one per Namespace. <b>A DNS part:</b> a Service is <code>the-bus.shield.svc.cluster.local</code>.
+      <b>A target for rules:</b> RBAC Roles, ResourceQuotas, LimitRanges, NetworkPolicies and Pod Security levels are all set <b>per Namespace</b>. <b>One delete:</b> remove the Namespace and everything in it goes.</p></div>
+    <div class="card"><h4>What does it NOT give me?</h4><p>No network wall: by default any Pod can call any Pod in any Namespace. No separate nodes: Pods of all Namespaces share machines and kernels.
+      No separate control plane. No hiding of cluster-scoped objects (Nodes, PersistentVolumes). Each of these needs something extra; none is on by default.</p></div>
+    <div class="card"><h4>Which objects are namespaced?</h4><p>Most: Pods, Services, Deployments, ConfigMaps, Secrets, ServiceAccounts, PersistentVolumeClaims.
+      <b>Cluster-scoped</b> (in no Namespace): Nodes, PersistentVolumes, StorageClasses, ClusterRoles, and Namespaces themselves. Ask the cluster: <code>kubectl api-resources</code> (<a href="#hands-on">section 5</a>).</p></div>
+    <div class="card"><h4>When should I not bother?</h4><p>A cluster with a handful of users and one app works fine in a few Namespaces. Do not make a Namespace per version of one app
+      (<code>v1</code>, <code>v2</code>): that is what <b>labels</b> are for. And in production, keep your apps out of <code>default</code>: give each a named home.</p></div>
+  </div>
+
+  <h3 id="four">The four Namespaces every cluster starts with</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Namespace</th><th>What is in it</th><th>Good to know</th></tr>
+      <tr><td>default</td><td>Whatever you create without naming a Namespace.</td><td>Starts empty, apart from the Service <code>kubernetes</code> (the API server's address inside the cluster).</td></tr>
+      <tr><td>kube-system</td><td>Control plane components and system add-ons: the internal DNS (CoreDNS), kube-proxy, the network plugin; a metrics server if one is installed.</td><td>Do not deploy your apps here. Do not delete things here.</td></tr>
+      <tr><td>kube-public</td><td>Objects that anyone may read, <b>including clients that are not logged in</b>. On a kubeadm cluster: one ConfigMap, <code>cluster-info</code>, used when a node joins.</td><td>"Public" is a convention plus one RBAC rule. Never put anything secret here.</td></tr>
+      <tr><td>kube-node-lease</td><td>One <b>Lease</b> object per node. The kubelet renews it every 10 s: the node's heartbeat.</td><td>Small, cheap heartbeats instead of rewriting the big Node object.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Names that start with <code>kube-</code> are reserved for Kubernetes: do not create your own. A Namespace name must be a DNS label: lowercase letters, digits and <code>-</code>, at most 63 characters, because it becomes part of DNS names.
+    <b>The book; here:</b> the book's cluster lists these four. A kind cluster shows a fifth, <code>local-path-storage</code>, which holds kind's storage add-on.</p>
+
+  <h3 id="which">Which Namespace does a kubectl command use?</h3>
+  <p>Every request for a namespaced object needs exactly one Namespace. kubectl finds it in this order:</p>
+  <div class="formula wrap rule" id="ns-rule">
+    <span class="eq"><span class="s-actual" data-sym="ns">Namespace used</span> = <span class="s-spec" data-sym="flag">the <code>-n</code> flag</span>, else
+      <span class="s-spec" data-sym="file"><code>metadata.namespace</code> in the file</span>, else <span class="s-plumbing" data-sym="ctx">the namespace of your kubeconfig context</span>, else
+      <span class="s-plumbing" data-sym="def"><code>default</code></span></span>
+  </div>
+  <p class="muted small">One exception: when the flag and the file both name a Namespace and they differ, kubectl refuses. Open "See it" and try the what-ifs.</p>
+
+  <div class="callout">
+    <strong>What a Namespace is NOT</strong>
+    Not a security boundary: no protection from a compromised workload. Not a network segment. Not a way to give a customer "their own cluster".
+    Not nestable. Not needed to separate two versions of one app. And not a kernel namespace: that word belongs to containers.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="hands-on">5. Hands-on: the book's commands and files, one by one</h2>
+  <div class="book-vs"><b>The book; here</b> The book clones its GitHub repo and works in the folder <code>namespaces</code>. Here nothing is cloned: the two files are small and are shown in full below
+    (the book prints <code>app.yml</code> without its Pod; the missing lines are from the book's repo, read on 2026-11-25). Context name: the book's is <code>tkb</code>; the course's kind cluster is <code>kind-k8s-lab</code>.</div>
+
+  <h3>Namespaced or not?</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl api-resources
+<span class="out">NAME                     SHORTNAMES   APIVERSION   NAMESPACED   KIND
+namespaces               ns           v1           false        Namespace
+nodes                    no           v1           false        Node
+persistentvolumeclaims   pvc          v1           true         PersistentVolumeClaim
+persistentvolumes        pv           v1           false        PersistentVolume
+pods                     po           v1           true         Pod
+podtemplates                          v1           true         PodTemplate
+replicationcontrollers   rc           v1           true         ReplicationController
+resourcequotas           quota        v1           true         ResourceQuota
+secrets                               v1           true         Secret
+serviceaccounts          sa           v1           true         ServiceAccount
+services                 svc          v1           true         Service
+…</span></pre>
+  <p class="muted small">Example output, shortened to the rows the book prints (plus <code>namespaces</code>). The full list has about 60 rows.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>api-resources</td><td>asks the API server for every kind of object it serves</td><td>all kinds</td><td>The answer depends on the cluster: installed add-ons add rows.</td></tr>
+      <tr><td>NAME</td><td>the plural name you type after <code>kubectl get</code></td><td></td><td></td></tr>
+      <tr><td>SHORTNAMES</td><td>a shorter word for the same thing</td><td>none</td><td>The book's list: <code>no</code> nodes, <code>pvc</code>, <code>pv</code>, <code>po</code> pods, <code>rc</code>, <code>quota</code>, <code>sa</code>, <code>svc</code>. And <code>ns</code> for namespaces.</td></tr>
+      <tr><td>APIVERSION</td><td>the API group and version of the kind</td><td></td><td><code>v1</code> = the core group. Not in the book's printout (it snips this column).</td></tr>
+      <tr><td>KIND</td><td>the object's type name, exactly as you write it after <code>kind:</code> in a YAML file</td><td></td><td>Singular and CamelCase: <code>Pod</code>, <code>PersistentVolumeClaim</code>. NAME is for the command line (<code>kubectl get pods</code>), KIND is for manifests (<code>kind: Pod</code>).</td></tr>
+      <tr><td>NAMESPACED</td><td><code>true</code> = lives in a Namespace. <code>false</code> = cluster-scoped</td><td></td><td>A cluster-scoped object cannot be isolated to a Namespace: quotas and Namespace rules do not apply to it.</td></tr>
+      <tr><td>--namespaced=false</td><td>lists only cluster-scoped kinds (<code>=true</code>: only namespaced ones)</td><td>both</td><td>The quick way to answer "is this in a Namespace?".</td></tr>
+    </table>
+  </div>
+
+  <h3>Look at the Namespaces you already have</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get namespaces
+<span class="out">NAME                 STATUS   AGE
+default              Active   2d
+kube-node-lease      Active   2d
+kube-public          Active   2d
+kube-system          Active   2d
+local-path-storage   Active   2d</span>
+<span class="pr">$ </span>kubectl describe ns default
+<span class="out">Name:         default
+Labels:       kubernetes.io/metadata.name=default
+Annotations:  &lt;none&gt;
+Status:       Active
+
+No resource quota.
+
+No LimitRange resource.</span></pre>
+  <p class="muted small">Example output from a kind cluster (the fifth row is kind's own; the book shows four).</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>get namespaces</td><td>lists the Namespace objects</td><td></td><td><code>ns</code> works everywhere instead of <code>namespace</code> / <code>namespaces</code>.</td></tr>
+      <tr><td>STATUS</td><td><code>Active</code> = usable. <code>Terminating</code> = being deleted: its objects are being removed, nothing new can be created in it</td><td>Active</td><td></td></tr>
+      <tr><td>Labels: kubernetes.io/metadata.name</td><td>the control plane sets this label on every Namespace; its value is the Namespace's name. You cannot change it</td><td>always there</td><td>Policies that select Namespaces by label (NetworkPolicy, admission rules) can count on it.</td></tr>
+      <tr><td>No resource quota.</td><td>no <b>ResourceQuota</b> object: the Namespace may use as much CPU, memory and as many objects as the cluster has</td><td>none</td><td>One greedy Namespace can starve the others.</td></tr>
+      <tr><td>No LimitRange resource.</td><td>no <b>LimitRange</b> object: Pods here get no default requests or limits, and no per-Pod minimum or maximum</td><td>none</td><td>Requests and limits: lesson <a href="../07-beyond-the-book/07-02-resources-qos.html">07-02</a>; ResourceQuota and LimitRange: lesson <a href="../05-api-and-security/05-07-stride-disclosure-dos.html#dos">05-07</a>.</td></tr>
+    </table>
+  </div>
+
+  <pre class="code"><span class="pr">$ </span>kubectl get svc --namespace kube-system
+<span class="out">NAME       TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)                  AGE
+kube-dns   ClusterIP   10.96.0.10   &lt;none&gt;        53/UDP,53/TCP,9153/TCP   2d</span>
+<span class="pr">$ </span>kubectl get pods --all-namespaces        <span class="cm"># short: -A</span></pre>
+  <p class="muted small">Example output from a kind cluster. <b>The book; here:</b> the book's output comes from another kind of cluster and also lists <code>metrics-server</code> and two <code>traefik</code> Services; yours shows what your cluster runs.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>-n, --namespace &lt;name&gt;</td><td>run this one command against that Namespace</td><td>your context's Namespace, else <code>default</code></td><td>You look in the wrong place: "No resources found in default namespace."</td></tr>
+      <tr><td>-A, --all-namespaces</td><td>return objects from every Namespace; adds a NAMESPACE column</td><td>off</td><td>You see one Namespace at a time. Only for reading (<code>get</code>, <code>describe</code>…).</td></tr>
+    </table>
+  </div>
+
+  <h3>Create, list, delete: imperative and declarative</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl create ns hydra                  <span class="cm"># imperative: a command</span>
+<span class="out">namespace/hydra created</span></pre>
+  <p class="code-label">shield-ns.yml (the book's file, complete)</p>
+  <pre class="code"><span class="k">kind</span>: Namespace
+<span class="k">apiVersion</span>: v1
+<span class="k">metadata</span>:
+  <span class="k">name</span>: shield
+  <span class="k">labels</span>:
+    <span class="k">env</span>: marvel</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>kind: Namespace</td><td>the kind of object to create</td><td>none</td><td>kubectl cannot tell what the file is.</td></tr>
+      <tr><td>apiVersion: v1</td><td>the core API group, version 1: stable since the first Kubernetes release</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>metadata.name</td><td>the Namespace's name: a DNS label, unique in the cluster</td><td>none</td><td>Rejected. Uppercase, <code>_</code> or a dot are rejected too.</td></tr>
+      <tr><td>metadata.labels</td><td>your own tags on the Namespace. <code>env: marvel</code> is the book's example</td><td>only <code>kubernetes.io/metadata.name</code></td><td>Nothing breaks. Labels matter when a policy selects Namespaces by label.</td></tr>
+      <tr><td>(no metadata.namespace)</td><td>a Namespace is cluster-scoped: it is not inside a Namespace</td><td></td><td></td></tr>
+      <tr><td>(no spec)</td><td>there is nothing to configure: a Namespace only exists</td><td></td><td></td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f shield-ns.yml           <span class="cm"># declarative: a file</span>
+<span class="out">namespace/shield created</span>
+<span class="pr">$ </span>kubectl get ns
+<span class="out">NAME     STATUS   AGE
+…
+hydra    Active   49s
+shield   Active   3s</span>
+<span class="pr">$ </span>kubectl delete ns hydra
+<span class="out">namespace "hydra" deleted</span></pre>
+  <p class="muted small">Example output. The book's joke: in the Marvel films Shield and Hydra are enemies. Enemies should never share a cluster with only Namespaces between them.</p>
+
+  <h3 id="set-context">Stop typing <code>-n</code>: set the context's Namespace</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config set-context --current --namespace shield
+<span class="out">Context "kind-k8s-lab" modified.</span>
+<span class="pr">$ </span>kubectl config view --minify | grep namespace:
+<span class="out">    namespace: shield</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">No resources found in shield namespace.</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>config set-context</td><td>edits one context in your kubeconfig file. Nothing is sent to the cluster</td><td></td><td></td></tr>
+      <tr><td>--current</td><td>edit the context you are using now</td><td>you name a context</td><td>You must type the context's name.</td></tr>
+      <tr><td>--namespace shield</td><td>stores <code>namespace: shield</code> in that context: every later command uses it</td><td>no namespace stored = <code>default</code></td><td>You add <code>-n shield</code> to every command.</td></tr>
+      <tr><td>config view --minify</td><td>prints only the current context's part of the kubeconfig</td><td>the whole file</td><td>You cannot see which Namespace is stored.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">It is a setting on <b>your machine</b>. A teammate's kubectl still points at their own Namespace. kubectl does not check that the Namespace exists.</p>
+
+  <h3 id="app-yml">Deploy into a Namespace: <code>app.yml</code>, field by field</h3>
+  <p>Two ways to say where an object goes. <b>Imperative:</b> add <code>-n shield</code> to the command. <b>Declarative:</b> write <code>metadata.namespace</code> in the manifest. The book's file does the second.</p>
+  <p class="code-label">app.yml (the book's file; three objects, separated by <code>---</code>)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: ServiceAccount
+<span class="k">metadata</span>:
+<span class="s-spec">  namespace: shield</span>
+  <span class="k">name</span>: default
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Service
+<span class="k">metadata</span>:
+<span class="s-spec">  namespace: shield</span>
+  <span class="k">name</span>: the-bus
+<span class="k">spec</span>:
+  <span class="k">type</span>: LoadBalancer
+  <span class="k">ports</span>:
+  - <span class="k">port</span>: 8080
+    <span class="k">targetPort</span>: 8080
+  <span class="k">selector</span>:
+    <span class="k">env</span>: marvel
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+<span class="s-spec">  namespace: shield</span>
+  <span class="k">name</span>: triskelion
+  <span class="k">labels</span>:
+    <span class="k">env</span>: marvel
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+  - <span class="k">image</span>: nigelpoulton/k8sbook:shield-01
+    <span class="k">name</span>: bus-ctr
+    <span class="k">ports</span>:
+    - <span class="k">containerPort</span>: 8080
+    <span class="k">imagePullPolicy</span>: Always</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>---</td><td>YAML's document separator: one file, three objects, applied in order</td><td></td><td>Without it the three objects would be one broken document.</td></tr>
+      <tr><td>metadata.namespace: shield</td><td>the Namespace the object is created in. Written on <b>each</b> object</td><td>the <code>-n</code> flag, else your context's Namespace, else <code>default</code></td><td>The object lands wherever your kubectl points. Forget it on one object and the app is split over two Namespaces (<a href="#break-it">break-it A</a>).</td></tr>
+      <tr><td>ServiceAccount default</td><td>the identity Pods in this Namespace run as. Every Namespace gets one named <code>default</code> by itself</td><td>auto-created</td><td>Nothing: it already exists. That is why apply says <code>configured</code> and prints a warning (below).</td></tr>
+      <tr><td>Service · metadata.name: the-bus</td><td>the Service's name: also its DNS name inside the cluster</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>spec.type: LoadBalancer</td><td>asks for an address reachable from outside the cluster</td><td><code>ClusterIP</code> (inside only)</td><td>You cannot reach the app from your machine without a port-forward.</td></tr>
+      <tr><td>ports[].port: 8080</td><td>the port the Service listens on</td><td>none</td><td>Rejected: a Service needs a port.</td></tr>
+      <tr><td>ports[].targetPort: 8080</td><td>the port on the Pod that traffic is sent to</td><td>the same as <code>port</code></td><td>Nothing here (both are 8080). It matters when the two differ.</td></tr>
+      <tr><td>spec.selector: env: marvel</td><td>which Pods get the traffic: those with this label, <b>in the Service's own Namespace</b></td><td>none</td><td>The Service has no Pods behind it.</td></tr>
+      <tr><td>Pod · metadata.labels: env: marvel</td><td>the label the Service's selector looks for</td><td>none</td><td>The Service finds no Pod: connection refused.</td></tr>
+      <tr><td>containers[].image</td><td>the app image, from Docker Hub</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>containers[].name: bus-ctr</td><td>the container's name inside the Pod</td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>ports[].containerPort: 8080</td><td>documents the port the app listens on</td><td>none</td><td>Nothing: informational.</td></tr>
+      <tr><td>imagePullPolicy: Always</td><td>ask the registry on every container start whether the tag still means the same image</td><td><code>IfNotPresent</code> for a tag like this one (<code>Always</code> for <code>:latest</code>)</td><td>A node that already has the tag would use its local copy.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The Service and the Pod are taught in their own lessons; here only the <span class="s-spec">orange</span> lines matter. The selector and the label are the same pair of words as the Namespace's own label (<code>env: marvel</code>), by the book's choice. They have nothing to do with each other.</p>
+
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f app.yml
+<span class="out">Warning: resource serviceaccounts/default is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. …
+serviceaccount/default configured
+service/the-bus created
+pod/triskelion created</span>
+<span class="pr">$ </span>kubectl get pods -n shield
+<span class="out">NAME         READY   STATUS    RESTARTS   AGE
+triskelion   1/1     Running   0          48s</span>
+<span class="pr">$ </span>kubectl get svc -n shield
+<span class="out">NAME      TYPE           CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE
+the-bus   LoadBalancer   10.96.30.174   &lt;pending&gt;     8080:31112/TCP   52s</span></pre>
+  <p class="muted small">Example output (IPs and the node port <code>31112</code> will differ). <b>The warning</b> is harmless: <code>kubectl apply</code> remembers what it applied in an annotation on the object.
+    The ServiceAccount was made by Kubernetes, not by apply, so the annotation is missing; apply adds it. <b>The book</b> prints <code>service/the-bus configured</code> (its Service already existed from an earlier run) and tells you not to worry about the warning.
+    With your context set to <code>shield</code> you can leave out <code>-n shield</code>.</p>
+
+  <h3 id="reach">Reach the app</h3>
+  <div class="book-vs"><b>The book; here</b> On the book's Docker Desktop cluster, EXTERNAL-IP shows <code>localhost</code> and <code>curl localhost:8080</code> works at once.
+    kind has no cloud to hand out load balancers, so EXTERNAL-IP stays <code>&lt;pending&gt;</code>. Two ways around it. Both end in the book's page.</div>
+  <pre class="code"><span class="cm"># Way 1: a tunnel from your machine to the Service (nothing to install; the book's exact URL)</span>
+<span class="pr">$ </span>kubectl port-forward -n shield svc/the-bus 8080:8080      <span class="cm"># leave it running</span>
+<span class="pr">$ </span>curl localhost:8080                                       <span class="cm"># in a second terminal</span>
+<span class="out">&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;
+    &lt;title&gt;AOS&lt;/title&gt;
+…</span>
+
+<span class="cm"># Way 2: a real load balancer for kind. Run cloud-provider-kind on your machine, in its own terminal</span>
+<span class="pr">$ </span>cloud-provider-kind --enable-lb-port-mapping
+<span class="pr">$ </span>kubectl get svc -n shield the-bus                         <span class="cm"># EXTERNAL-IP now shows an address</span>
+<span class="pr">$ </span>podman ps --filter name=kindccm                           <span class="cm"># PORTS: 0.0.0.0:&lt;port&gt;-&gt;8080/tcp</span>
+<span class="pr">$ </span>curl localhost:&lt;port&gt;</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>port-forward svc/the-bus</td><td>kubectl opens a tunnel through the API server to one Pod behind the Service</td><td></td><td>A debugging tool: it lives as long as the command runs, and it skips the load balancer.</td></tr>
+      <tr><td>8080:8080</td><td>local port : the Service's port</td><td></td><td><code>9000:8080</code> would serve the app on <code>localhost:9000</code>.</td></tr>
+      <tr><td>cloud-provider-kind</td><td>a program from the Kubernetes project that plays "the cloud" for kind: for each LoadBalancer Service it starts one small proxy container and writes its address into the Service</td><td>not running</td><td>It runs on your machine, outside the cluster. Stop it with Ctrl+C.</td></tr>
+      <tr><td>--enable-lb-port-mapping</td><td>also publishes each load balancer on a free port of your machine</td><td>off</td><td>Needed with rootless podman, where the proxy's own IP cannot be reached from your machine.</td></tr>
+    </table>
+  </div>
+  <p>Connecting to an app in <code>shield</code> is no different from connecting to an app in <code>default</code>. From <b>inside</b> the cluster there is one difference, the name:
+    a Pod in <code>shield</code> calls <code>the-bus</code>; a Pod in another Namespace calls <code>the-bus.shield</code> (in full: <code>the-bus.shield.svc.cluster.local</code>).</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. One object in the wrong Namespace</strong>
+    <p>Reset first: <code>kubectl delete pod triskelion -n shield</code> and <code>kubectl config set-context --current --namespace default</code>. Now delete the line <code>namespace: shield</code> from the <b>Pod</b> in <code>app.yml</code> and apply again.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f app.yml
+<span class="out">serviceaccount/default unchanged
+service/the-bus unchanged
+pod/triskelion created</span>
+<span class="pr">$ </span>kubectl get pods -n shield
+<span class="out">No resources found in shield namespace.</span>
+<span class="pr">$ </span>kubectl get pods -A | grep triskelion
+<span class="out">default     triskelion   1/1   Running   0   20s</span>
+<span class="pr">$ </span>kubectl get endpointslices -n shield
+<span class="out">NAME            ADDRESSTYPE   PORTS     ENDPOINTS   AGE
+the-bus-x7k2p   IPv4          &lt;unset&gt;   &lt;unset&gt;     9m</span></pre>
+    The Pod runs, in <code>default</code>. The Service in <code>shield</code> has <b>no endpoints</b>: a selector only sees Pods in its own Namespace. The app is "up" and unreachable.
+    <b>Fix:</b> <code>kubectl delete pod triskelion</code> (it is in <code>default</code>), put the line back, apply. <code>kubectl get endpointslices -n shield</code> then lists one address.
+    <span class="muted small">Example output, shortened.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. The flag and the file disagree</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f app.yml -n hydra
+<span class="out">error: the namespace from the provided object "shield" does not match the namespace "hydra". You must pass '--namespace=shield' to perform this operation.</span></pre>
+    kubectl will not guess which one you meant. <b>Fix:</b> drop the flag, or make them agree. A file with <b>no</b> <code>metadata.namespace</code> goes wherever <code>-n</code> says: handy for deploying the same file to <code>dev</code> and <code>test</code>.
+  </div>
+  <div class="tryit">
+    <strong>C. Deploy into a Namespace that does not exist</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete ns shield
+<span class="pr">$ </span>kubectl apply -f app.yml
+<span class="out">Error from server (NotFound): error when creating "app.yml": namespaces "shield" not found</span></pre>
+    Kubernetes never creates a Namespace for you. <b>Fix:</b> <code>kubectl apply -f shield-ns.yml</code> first, then the app. In one go: <code>kubectl apply -f shield-ns.yml -f app.yml</code>.
+  </div>
+
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete ns shield
+<span class="out">namespace "shield" deleted</span>
+<span class="pr">$ </span>kubectl config set-context --current --namespace default
+<span class="out">Context "kind-k8s-lab" modified.</span></pre>
+  <p>Deleting a Namespace deletes <b>everything in it</b>: the Pod, the Service, the ServiceAccount. It takes a few seconds: the Namespace shows <code>Terminating</code> while its objects are removed.
+    There is no undo and no "are you sure". Then reset your context: if you do not, every later command runs against the deleted <code>shield</code> and returns nothing (<a href="#ns-11">step 11</a>).</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: what is inside a Namespace, what is not, and what a Namespace does not stop. Each number is a step of <a href="#ns-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A <b>Namespace</b> divides a cluster into virtual clusters. Kubernetes Namespace (capital N) ≠ kernel namespace (containers).</li>
+      <li>It scopes <b>names</b>, <b>RBAC rules</b>, <b>quotas</b> and <b>policies</b>. Used for resource and accounting division: teams, departments, environments.</li>
+      <li><b>Soft isolation</b> only: shared nodes, kernels, network and control plane. Not for hard multi-tenancy; hostile tenants get their own clusters.</li>
+      <li>Most objects are namespaced; Nodes, PersistentVolumes and Namespaces are <b>cluster-scoped</b>. <code>kubectl api-resources</code> tells you.</li>
+      <li>Four to start with: <code>default</code>, <code>kube-system</code>, <code>kube-public</code>, <code>kube-node-lease</code>. Objects go to <code>default</code> unless you say otherwise.</li>
+      <li>Say otherwise: <code>-n</code> / <code>--namespace</code> (imperative), <code>metadata.namespace</code> (declarative), or <code>kubectl config set-context --current --namespace …</code>. <code>-A</code> = all Namespaces.</li>
+      <li><code>kubectl create ns</code> / <code>kubectl apply -f shield-ns.yml</code> create one. <code>kubectl delete ns</code> deletes it <b>and everything in it</b>. Reset your context afterwards.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-05_namespaces/</code></strong>
+    You fill the gaps in <code>shield-ns.yml</code> and <code>app.yml</code>, create <code>hydra</code> and <code>shield</code>, deploy the three objects, reach the app, then split the app over two Namespaces and repair it.
+    <code>check.py</code> reads the cluster: the Namespace and its label, the three objects, the Service's endpoints, and where your kubectl points.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 5: "Virtual clusters with Namespaces" (pages 62–69)</strong>
+    This lesson covers the whole chapter: intro to Namespaces, use cases, default Namespaces, creating and managing Namespaces, deploying to Namespaces, clean up; and the glossary entry "Namespace".
+    Added here, beyond the book: the full list of cluster-scoped kinds, the Namespace in the API path and in DNS names, the name rules, the order in which kubectl picks a Namespace,
+    <code>kubectl config view --minify</code>, kind's fifth Namespace, the load balancer on kind, and the three break-its.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 5; the files <code>shield-ns.yml</code> and <code>app.yml</code> from the book's repository (<code>namespaces</code> folder, read 2026-11-25) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/namespaces/">kubernetes.io: Namespaces</a> (initial namespaces, name rules, DNS, the automatic label, setting the namespace preference) ·
+      <a href="https://kubernetes.io/docs/concepts/security/multi-tenancy/">kubernetes.io: Multi-tenancy</a> ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/leases/">kubernetes.io: Leases</a> (node heartbeats) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_config/kubectl_config_set-context/">kubernetes.io: kubectl config set-context</a> ·
+      <a href="https://kind.sigs.k8s.io/docs/user/loadbalancer/">kind: LoadBalancer</a> ·
+      <a href="https://github.com/kubernetes-sigs/cloud-provider-kind">cloud-provider-kind</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-04-pod-lifecycle-exec.html"><small>◀ Back</small>02-04 · Pod lifecycle, restart policies, exec</a>
+    <a class="next" href="02-06-deployment-theory.html"><small>Next ▶</small>02-06 · Deployments and ReplicaSets</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, el, esc } = K8sLab;
+
+  /* ── 2. the scene: Namespace shield, from create to delete (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (namespaces, inShield, kubectlNs) => ({ namespaces, inShield, kubectlNs });
+    const hide = { hidden: true }, show = { hidden: false };
+    const noShield = { sa: hide, svc: hide, pod: hide, lb: hide, client: hide };
+    const DETAIL = [
+      `${S("sys", "$ kubectl get namespaces")}
+NAME              STATUS   AGE
+default           ${S("ok", "Active")}   2d
+kube-system       ${S("ok", "Active")}   2d
+kube-public       ${S("ok", "Active")}   2d
+kube-node-lease   ${S("ok", "Active")}   2d`,
+      `${S("sys", "# shield-ns.yml")}
+${S("spec", `kind: Namespace
+apiVersion: v1
+metadata:
+  name: shield
+  labels:
+    env: marvel`)}
+
+${S("sys", "$ kubectl apply -f shield-ns.yml")}
+namespace/shield created`,
+      `${S("sys", "# app.yml: three objects, each with")}
+${S("spec", "  namespace: shield")}
+
+${S("sys", "$ kubectl apply -f app.yml")}
+serviceaccount/default configured
+service/the-bus created
+pod/triskelion created`,
+      `${S("sys", "namespaced: the Namespace is in the path")}
+/api/v1/namespaces/${S("spec", "shield")}/pods/triskelion
+/api/v1/namespaces/${S("spec", "default")}/pods/jump
+/api/v1/namespaces/${S("spec", "shield")}/serviceaccounts/default
+/api/v1/namespaces/${S("spec", "default")}/serviceaccounts/default
+
+${S("sys", "cluster-scoped: no Namespace in the path")}
+/api/v1/nodes/k8s-lab-worker
+/api/v1/namespaces/shield`,
+      `${S("sys", "$ kubectl get pods")}
+NAME   READY   STATUS    RESTARTS   AGE
+jump   1/1     Running   0          1h
+
+${S("sys", "$ kubectl get pod triskelion")}
+${S("bad", `Error from server (NotFound):
+pods "triskelion" not found`)}`,
+      `${S("sys", "$ kubectl get pods")} ${S("spec", "-n shield")}
+triskelion   1/1   ${S("ok", "Running")}
+
+${S("sys", "$ kubectl config set-context --current \\")}
+${S("spec", "    --namespace shield")}
+Context "kind-k8s-lab" modified.
+${S("sys", "$ kubectl get pods")}
+triskelion   1/1   ${S("ok", "Running")}
+
+${S("sys", "$ kubectl get pods")} ${S("spec", "-A")}      ${S("sys", "# every Namespace")}`,
+      `${S("sys", "$ kubectl get svc -n shield")}
+NAME      TYPE           EXTERNAL-IP   PORT(S)
+the-bus   LoadBalancer   ${S("ext", "10.89.0.6")}     8080:31112/TCP
+
+${S("sys", "$ curl &lt;address of the load balancer&gt;:8080")}
+${S("ok", "&lt;title&gt;AOS&lt;/title&gt;")}
+
+${S("ext", "user → load balancer")} → ${S("svc", "Service the-bus")} → ${S("wl", "Pod triskelion")}`,
+      `${S("sys", "from the Pod jump, in Namespace default")}
+${S("sys", "$ kubectl exec jump -- \\")}
+    curl -s the-bus${S("spec", ".shield")}:8080
+${S("bad", "&lt;title&gt;AOS&lt;/title&gt;      it answers")}
+
+${S("sys", "also shared by both Namespaces:")}
+  the nodes and their kernels
+  the Pod network
+  the API server and etcd`,
+      `${S("sys", "set per Namespace:")}
+  ${S("spec", "RBAC Role + RoleBinding")}      who may do what
+  ${S("spec", "ResourceQuota, LimitRange")}    how much
+  ${S("spec", "NetworkPolicy")}                who may talk to whom
+  ${S("spec", "Pod Security level (a label)")} what a Pod may do
+
+${S("sys", "still shared:")} nodes, kernels, control plane
+${S("sys", "hostile tenants:")} one cluster each`,
+      `${S("sys", "$ kubectl delete ns shield")}
+namespace "shield" deleted
+
+${S("sys", "meanwhile, in another terminal")}
+${S("sys", "$ kubectl get ns shield")}
+NAME     STATUS        AGE
+shield   Terminating   31m
+
+${S("sys", "gone with it:")} Pod, Service, ServiceAccount`,
+      `${S("sys", "$ kubectl get pods")}
+${S("bad", "No resources found in shield namespace.")}
+
+${S("sys", "$ kubectl apply -f pod.yml")}
+${S("bad", `Error from server (NotFound): error when
+creating "pod.yml": namespaces "shield" not found`)}
+
+${S("sys", "$ kubectl config view --minify | grep namespace:")}
+    namespace: ${S("bad", "shield")}`,
+      `${S("sys", "$ kubectl config set-context --current \\")}
+${S("spec", "    --namespace default")}
+Context "kind-k8s-lab" modified.
+
+${S("sys", "$ kubectl get pods")}
+NAME   READY   STATUS    RESTARTS   AGE
+jump   1/1     ${S("ok", "Running")}   0          1h`,
+    ];
+    const ask = { wire: "k-api", packet: "req", count: 2, period: 2.2 };
+    const traffic = [{ path: ["c-lb", "lb-svc", "svc-pod"], packet: "http", count: 2, period: 3 }];
+    K8sLab.scene($("ns-scene"), {
+      id: "ns", label: "A cluster with the Namespaces kube-system, default and shield; kubectl and a load balancer outside it",
+      size: { w: 624, h: 600 }, narrow: { layout: "column", gap: 92, collapse: true },
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["api", "scoped", "nsys", "ndef", "nsh"] },
+        { id: "nsys", label: "Namespace kube-system", members: ["sys"], narrow: { label: "ns kube-system" } },
+        { id: "ndef", label: "Namespace default", members: ["dpod"], narrow: { label: "ns default" } },
+        { id: "nsh", label: "Namespace shield", members: ["sa", "pod", "svc"], narrow: { label: "ns shield" } },
+      ],
+      nodes: [
+        { id: "kubectl", x: 50, y: 150, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you", narrow: { badgeAt: [150, -26] } },
+        { id: "api", x: 232, y: 150, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "scoped", x: 560, y: 150, kind: "plumbing", icon: "node", label: "Nodes · PVs", sub: "cluster-scoped" },
+        { id: "sys", x: 404, y: 150, kind: "plumbing", icon: "dns", label: "CoreDNS", sub: "system Pods" },
+        { id: "dpod", x: 404, y: 330, kind: "workload", icon: "pod", label: "Pod", sub: "jump" },
+        { id: "sa", x: 560, y: 510, kind: "plumbing", icon: "shield", label: "ServiceAccount", sub: "default" },
+        { id: "pod", x: 432, y: 510, kind: "workload", icon: "pod", label: "Pod", sub: "triskelion" },
+        { id: "svc", x: 304, y: 510, kind: "svcnet", icon: "service", label: "Service", sub: "the-bus" },
+        { id: "lb", x: 150, y: 510, kind: "extnet", icon: "lb", label: "Load balancer", sub: "outside" },
+        { id: "client", x: 50, y: 510, kind: "extnet", icon: "client", label: "curl", sub: "a user" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true, labelOffset: [0, -14] },
+        { id: "c-lb", from: "client", to: "lb" },
+        { id: "lb-svc", from: "lb", to: "svc" },
+        { id: "svc-pod", from: "svc", to: "pod" },
+        { id: "leak", from: "dpod", to: "pod", dashed: true, labelAt: 0.3, labelOffset: [52, 0] },
+      ],
+      packets: {
+        req: { kind: "plumbing", label: "a kubectl request" },
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        http: { kind: "extnet", label: "a user's HTTP request" },
+        cross: { kind: "workload", label: "a call from another Namespace" },
+      },
+      metrics: [
+        { id: "namespaces", label: "Namespaces" },
+        { id: "inShield", label: "In shield", unit: "objects" },
+        { id: "kubectlNs", label: "kubectl ns" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { ...noShield }, wires: { leak: { hidden: true } } },
+      steps: [
+        { name: "Four", title: "A new cluster already has four Namespaces",
+          body: ["<code>default</code>: where your objects go when you say nothing. <code>kube-system</code>: the cluster's own Pods, like the DNS server.", "<code>kube-public</code> and <code>kube-node-lease</code> exist too (not drawn): public data, and the nodes' heartbeats.", "Nodes and PersistentVolumes sit outside every frame: they are <b>cluster-scoped</b>."],
+          tip: "A kind cluster lists a fifth, <code>local-path-storage</code>: kind's storage add-on.",
+          metrics: nums(4, "–", "default"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "sys", "dpod", "scoped"], flows: [ask] } },
+        { name: "Create", title: "Create the Namespace shield",
+          body: ["<code>kubectl apply -f shield-ns.yml</code>: one small object, kind <code>Namespace</code>. The API server stores it in etcd. That is all: nothing starts running.", "A new Namespace is not quite empty. Kubernetes puts a ServiceAccount named <code>default</code> in it within a second.", "The quick way without a file: <code>kubectl create ns shield</code>."],
+          changes: [["+", "Namespace <code>shield</code>, status Active"], ["+", "ServiceAccount <code>default</code> in it, made by Kubernetes"], ["~", "Namespaces 4 → 5"]],
+          metrics: nums(5, 1, "default"), detail: DETAIL[1],
+          state: { focus: ["kubectl", "api", "sa"], groups: { nsh: { lit: true, label: "Namespace shield · new" } }, nodes: { sa: { hidden: false, badge: "auto-created", badgeTone: "plumbing" } },
+            cycle: 5, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.4 }, { wire: "-k-api", packet: "req", once: true, delay: 1.6, period: 1.2 }] } },
+        { name: "Deploy", title: "Deploy three objects into it",
+          body: ["<code>app.yml</code> holds a ServiceAccount, a Service and a Pod. Each one says <code>namespace: shield</code> in its metadata.", "The Service and the Pod are <b>created</b>. The ServiceAccount already exists, so apply reports <b>configured</b>.", "Without that line, each object would go to the Namespace your kubectl points at: <code>default</code>."],
+          changes: [["+", "Service <code>the-bus</code> in shield"], ["+", "Pod <code>triskelion</code> in shield"], ["~", "In shield 1 → 3 objects"]],
+          metrics: nums(5, 3, "default"), detail: DETAIL[2],
+          state: { focus: ["kubectl", "api", "sa", "pod", "svc"], nodes: { sa: { hidden: false, badge: "configured", badgeTone: "plumbing" }, pod: { hidden: false, badge: "created", badgeTone: "spec" }, svc: { hidden: false, badge: "created", badgeTone: "spec" } },
+            flows: [{ wire: "k-api", packet: "obj", count: 3, spread: 0.5, period: 2.4 }] } },
+        { name: "Names", tag: "idea", title: "A name is unique per Namespace, not per cluster",
+          body: ["There are now <b>two</b> ServiceAccounts named <code>default</code>: one in each Namespace. No clash: the Namespace is part of an object's address.", "So two teams can both have a Service called <code>api</code>, or a Pod called <code>web</code>.", "Cluster-scoped objects have no Namespace in their address. Their names are unique in the whole cluster."],
+          metrics: nums(5, 3, "default"), detail: DETAIL[3],
+          state: { focus: ["api", "sa", "pod", "svc", "dpod", "scoped"], nodes: { sa: show, pod: show, svc: show } } },
+        { name: "Lost", tag: "problem", title: "Break it: \"my Pod is gone\"",
+          body: ["You run <code>kubectl get pods</code> and <code>triskelion</code> is not there.", "Nothing is broken. kubectl asked for the Pods of <b>one</b> Namespace: the one in your kubeconfig context. Nothing is set there, so it used <code>default</code>.", "The most common Namespace problem of all: looking in the wrong one."],
+          changes: [["!", "kubectl looks in <code>default</code>; the app is in <code>shield</code>"]],
+          metrics: nums(5, 3, { value: "default", tone: "fail" }), detail: DETAIL[4],
+          state: { focus: ["kubectl", "api", "dpod"], groups: { ndef: { lit: true }, nsh: { dim: true } }, nodes: { sa: show, pod: show, svc: show, kubectl: { badge: "ns: default", badgeTone: "fail" }, api: { badge: "pods in default: 1", badgeTone: "plumbing" } },
+            flows: [ask] } },
+        { name: "Find", tag: "fix", title: "Fix: name the Namespace, or make it your default",
+          body: ["One command: add <code>-n shield</code> (long form <code>--namespace shield</code>).", "Every command: <code>kubectl config set-context --current --namespace shield</code> writes it into your kubeconfig.", "Everything at once: <code>-A</code> (<code>--all-namespaces</code>) lists every Namespace."],
+          changes: [["~", "kubectl ns default → shield"]],
+          metrics: nums(5, 3, "shield"), detail: DETAIL[5],
+          state: { focus: ["kubectl", "api", "sa", "pod", "svc"], groups: { nsh: { lit: true } }, nodes: { sa: show, pod: { hidden: false, badge: "found", badgeTone: "actual" }, svc: show, kubectl: { badge: "ns: shield", badgeTone: "actual" } },
+            flows: [ask] } },
+        { name: "Traffic", title: "Users reach the app like any other",
+          body: ["The Service <code>the-bus</code> is of type <code>LoadBalancer</code>. A load balancer outside the cluster sends traffic to it; the Service sends it to the Pod with the label <code>env: marvel</code>.", "The Namespace plays no part in the path of a request from outside.", "On kind the load balancer is a proxy container started by <code>cloud-provider-kind</code>. Without it, EXTERNAL-IP stays <code>&lt;pending&gt;</code>."],
+          changes: [["+", "a load balancer for <code>the-bus</code>"]],
+          metrics: nums(5, 3, "shield"), detail: DETAIL[6],
+          state: { focus: ["client", "lb", "svc", "pod"], nodes: { sa: show, pod: { hidden: false, badge: "Running", badgeTone: "actual" }, svc: show, lb: show, client: show }, wires: { "lb-svc": { label: "8080" } }, flows: traffic } },
+        { name: "Leak", tag: "problem", title: "Break it: the wall is soft",
+          body: ["The Pod <code>jump</code> in <code>default</code> belongs to another team. It calls <code>the-bus.shield:8080</code>. <b>It gets an answer.</b>", "A Namespace is not a firewall. By default every Pod can reach every Pod. And all Pods share the same nodes and kernels: a workload that breaks out of its container is next to everyone's.", "This is what the book means by <b>soft isolation</b>: a compromised workload in one Namespace can hurt the others."],
+          changes: [["!", "<code>default</code> → <code>shield</code>: allowed"]],
+          metrics: nums(5, 3, "shield"), detail: DETAIL[7],
+          state: { focus: ["dpod", "pod", "svc"], groups: { nsh: { tone: "fail" } },
+            nodes: { sa: show, pod: show, svc: show, lb: show, client: show, dpod: { badge: "calls shield", badgeTone: "fail" } },
+            wires: { leak: { hidden: false, label: "allowed", tone: "fail" } }, flows: [{ wire: "leak", packet: "cross", count: 2, period: 2 }] } },
+        { name: "Walls", tag: "fix", title: "Fix: add the walls you need, per Namespace",
+          body: ["A Namespace is the place rules attach to. <b>NetworkPolicy</b>: only Pods of <code>shield</code> may call <code>shield</code>. <b>RBAC</b>: who may read or change objects here. <b>ResourceQuota</b> and <b>LimitRange</b>: how much CPU, memory and how many objects.", "That is good soft multi-tenancy for teams of one company.", "It is still one kernel and one control plane. For tenants that may attack each other, the book's answer stands: <b>separate clusters on separate hardware</b>."],
+          tip: { label: "Good to know", html: "A NetworkPolicy only works when the cluster's network plugin enforces it. Their lessons: NetworkPolicy <a href=\"../07-beyond-the-book/07-07-networkpolicy.html\">07-07</a>, RBAC <a href=\"../05-api-and-security/05-02-rbac.html\">05-02</a>, quotas and LimitRanges <a href=\"../05-api-and-security/05-07-stride-disclosure-dos.html#dos\">05-07</a>, Pod Security <a href=\"../05-api-and-security/05-08-pod-security.html\">05-08</a>." },
+          changes: [["+", "a NetworkPolicy on <code>shield</code>"], ["-", "<code>default</code> → <code>shield</code>: blocked"]],
+          metrics: nums(5, 3, "shield"), detail: DETAIL[8],
+          state: { focus: ["dpod", "pod", "svc", "sa"], groups: { nsh: { lit: true } },
+            nodes: { sa: show, pod: show, svc: show, lb: show, client: show, dpod: { badge: "blocked", badgeTone: "plumbing" } },
+            wires: { leak: { hidden: false, label: "NetworkPolicy", cut: true } }, flows: traffic } },
+        { name: "Delete", title: "Delete the Namespace: everything in it goes",
+          body: ["<code>kubectl delete ns shield</code>. The Namespace turns <b>Terminating</b>. A controller deletes every object inside; then the Namespace itself disappears.", "One command removes a whole app or a whole test environment. That is a feature.", "It is also a loaded gun: no undo, no question. Read the name twice."],
+          changes: [["-", "Pod, Service, ServiceAccount"], ["-", "Namespace <code>shield</code>"], ["~", "Namespaces 5 → 4"]],
+          metrics: nums(4, 0, "shield"), detail: DETAIL[9],
+          state: { focus: ["kubectl", "api", "sa", "pod", "svc"], groups: { nsh: { label: "Namespace shield · Terminating" } },
+            nodes: { sa: { hidden: false, badge: "deleting", badgeTone: "plumbing" }, pod: { hidden: false, badge: "deleting", badgeTone: "plumbing" }, svc: { hidden: false, badge: "deleting", badgeTone: "plumbing" } },
+            flows: [ask] } },
+        { name: "Ghost", tag: "problem", title: "Break it: your kubectl still points at shield",
+          body: ["The Namespace is gone. Your kubeconfig does not know: it still says <code>namespace: shield</code>.", "<code>kubectl get pods</code> returns nothing. Creating anything fails with <code>namespaces \"shield\" not found</code>.", "kubectl never checks that the Namespace in your context exists."],
+          changes: [["!", "kubectl ns = <code>shield</code>, which no longer exists"]],
+          metrics: nums(4, "–", { value: "shield", tone: "fail" }), detail: DETAIL[10],
+          state: { focus: ["kubectl", "api"], nodes: { kubectl: { badge: "ns: shield ?", badgeTone: "fail", tone: "fail" } }, flows: [ask] } },
+        { name: "Reset", tag: "fix", title: "Fix: point kubectl back at default",
+          body: ["<code>kubectl config set-context --current --namespace default</code>.", "The book ends its clean-up with exactly this command, for exactly this reason.", "Check any time: <code>kubectl config view --minify | grep namespace:</code>."],
+          changes: [["~", "kubectl ns shield → default"]],
+          metrics: nums(4, "–", "default"), detail: DETAIL[11],
+          state: { focus: ["kubectl", "api", "dpod"], nodes: { kubectl: { badge: "ns: default", badgeTone: "actual" } }, flows: [ask] } },
+      ],
+    });
+  }
+
+  /* ── One picture ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-05");
+
+  /* ── 4. which Namespace does kubectl use: a "👁 See it" explainer with its own small figure ──
+     The figure is plain HTML (four rows + the result), so it wraps on a phone. S = the case shown; a what-if replaces it. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const BASE = { cmd: "kubectl apply -f pod.yml", flag: "", file: "", ctx: "" };
+    const ROWS = [
+      { key: "flag", name: "the -n flag", show: (s) => (s.flag ? `-n ${s.flag}` : "not given") },
+      { key: "file", name: "metadata.namespace in the file", show: (s) => (s.file ? `namespace: ${s.file}` : "not written") },
+      { key: "ctx", name: "your context's namespace", show: (s) => (s.ctx ? `namespace: ${s.ctx}` : "not set") },
+      { key: "def", name: "the fallback", show: () => "default" },
+    ];
+    const resolve = (s) => {
+      if (s.flag && s.file && s.flag !== s.file) return { clash: true, winner: "flag", ns: "none: kubectl refuses", why: `the flag says ${s.flag}, the file says ${s.file}` };
+      if (s.flag) return { winner: "flag", ns: s.flag, why: "the flag wins" };
+      if (s.file) return { winner: "file", ns: s.file, why: "the file names it" };
+      if (s.ctx) return { winner: "ctx", ns: s.ctx, why: "from your kubeconfig context" };
+      return { winner: "def", ns: "default", why: "nothing else is set" };
+    };
+    const nsFigure = (stageEl, figureSpec, ui) => {
+      const box = el("div", "hfig");
+      stageEl.append(box);
+      let S = { ...BASE }, shown = 0, glow = [];
+      function paint() {
+        const r = resolve(S), winnerAt = ROWS.findIndex((row) => row.key === r.winner), done = shown > winnerAt || shown >= ROWS.length;
+        box.innerHTML = `<div class="hf-cmd">$ ${esc(S.cmd)}${S.flag ? ` -n ${esc(S.flag)}` : ""}</div>` + ROWS.map((row, i) => {
+          const has = row.key === "def" || Boolean(S[row.key]), state = i >= shown ? "off" : done && i === winnerAt ? (r.clash ? "clash" : "win") : r.clash && done && row.key === "file" ? "clash" : has && !(done && i > winnerAt) ? "" : "skip";
+          return `<div class="hf-row ${state}" data-fig="${row.key}"><i>${i + 1}</i><b>${row.name}</b><code>${esc(row.show(S))}</code></div>`;
+        }).join("") + (done ? `<div class="hf-out${r.clash ? " bad" : ""}" data-fig="ns">Namespace used: <code>${esc(r.ns)}</code><br><span class="muted small">${esc(r.why)}</span></div>` : "");
+        box.classList.toggle("ex-dim", glow.length > 0);
+        box.querySelectorAll("[data-fig]").forEach((node) => node.classList.toggle("ex-glow", glow.includes(node.dataset.fig)));
+        ui.calc.textContent = "kubectl checks the four places from top to bottom and stops at the first one that names a Namespace.";
+        ui.item.textContent = "";
+      }
+      paint();
+      return {
+        go(step) { shown = { start: 0, flag: 1, file: 2, ctx: 3, def: 4, all: 4 }[step.stage] ?? 4; paint(); return Promise.resolve(true); },
+        stop() {}, refresh: paint,
+        highlight(layers) { glow = layers; paint(); },
+        apply(set) { S = { ...BASE, ...(set || {}) }; paint(); },
+        values() { const r = resolve(S); return { ns: r.ns, why: r.why, flag: S.flag || "not given", file: S.file || "not written", ctx: S.ctx || "not set" }; },
+        results() { return []; },
+      };
+    };
+    K8sLab.explain($("ns-rule"), {
+      says: `A namespaced object always goes to exactly one Namespace. kubectl takes the <b>first</b> one it finds: your flag, then the file, then your kubeconfig context, then <code>default</code>.`,
+      readAloud: [{ say: "The Namespace used", key: "ns" }, "is", { say: "the one after dash n", key: "flag" }, "or else", { say: "the one written in the file's metadata", key: "file" }, "or else",
+        { say: "the one stored in your kubeconfig context", key: "ctx" }, "or else", { say: "default", key: "def" }],
+      symbolsTitle: "Words and fields",
+      symbols: [
+        { symbol: P("spec", "-n"), name: "the namespace flag", say: "dash n", key: "flag", means: "Long form <code>--namespace</code>. Counts for this one command only.", example: "kubectl get pods -n shield" },
+        { symbol: P("spec", "metadata.namespace"), name: "the field in a manifest", say: "metadata dot namespace", key: "file", means: "Written per object in a YAML file. The declarative way.", example: "namespace: shield" },
+        { symbol: P("plumbing", "context"), name: "kubeconfig context", say: "context", key: "ctx", means: "A cluster + a user + (optionally) a namespace, stored on your machine.", example: "kubectl config set-context --current --namespace shield" },
+        { symbol: P("plumbing", "default"), name: "the default Namespace", say: "default", key: "def", means: "The Namespace every cluster has. Used when nothing else names one.", example: "No resources found in default namespace." },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "else" means "only if the one before is missing". One exception: a flag and a file that <b>disagree</b> are an error, not a win for the flag.`,
+      parts: [
+        { key: "flag", means: "Strongest. You typed it now, so you mean it.", depends: "what you type" },
+        { key: "file", means: "Travels with the manifest: the same result on every machine.", depends: "what is in the YAML (not used by <code>kubectl get</code>: there is no file)" },
+        { key: "ctx", means: "Your personal default. Saves typing; easy to forget.", depends: "your kubeconfig" },
+        { key: "def", means: "The last resort.", depends: "nothing" },
+        { key: "ns", means: "The Namespace in the request's URL path.", depends: "the first of the four that is set" },
+      ],
+      buildTitle: "How kubectl decides",
+      buildSteps: [
+        { math: `${P("spec", "-n")} given?`, caption: "If yes, use it. (If the file names a different one: stop with an error.)", step: 0, key: "flag" },
+        { math: `${P("spec", "metadata.namespace")} written?`, caption: "If yes, the object goes there.", step: 1, key: "file" },
+        { math: `${P("plumbing", "context")} has a namespace?`, caption: "If yes, use the one stored in your kubeconfig.", step: 2, key: "ctx" },
+        { math: `else ${P("plumbing", "default")}`, caption: "Nothing named one: the object goes to default.", step: 3, key: "def" },
+      ],
+      figureTitle: "Watch it decide",
+      figure: nsFigure,
+      steps: [
+        { stage: "flag", title: "1. The flag", html: `<code>-n</code>: <b>{flag}</b>.` },
+        { stage: "file", title: "2. The file", html: `<code>metadata.namespace</code>: <b>{file}</b>.` },
+        { stage: "ctx", title: "3. The context", html: `Your kubeconfig context: <b>{ctx}</b>.` },
+        { stage: "def", title: "4. The result", html: `Namespace used: <b>{ns}</b> ({why}).` },
+      ],
+      whatIf: [
+        { label: "the file says shield", set: { file: "shield" }, step: 3, html: `No flag. The file names <code>shield</code>: the object goes to <b>{ns}</b>, on anyone's machine. The book's <code>app.yml</code> works this way.` },
+        { label: "-n hydra, file says nothing", set: { flag: "hydra" }, step: 3, html: `The flag wins: <b>{ns}</b>. A file without a Namespace can be sent to <code>dev</code> today and <code>test</code> tomorrow.` },
+        { label: "-n hydra, file says shield", set: { flag: "hydra", file: "shield" }, step: 3, html: `They disagree: <b>{ns}</b>. The error: <code>the namespace from the provided object "shield" does not match the namespace "hydra"</code>.` },
+        { label: "context set to shield", set: { ctx: "shield" }, step: 3, html: `No flag, nothing in the file: kubectl uses the context's Namespace, <b>{ns}</b>. After <code>kubectl config set-context --current --namespace shield</code>.` },
+        { label: "context shield, file says default", set: { ctx: "shield", file: "default" }, step: 3, html: `The file is asked before the context: <b>{ns}</b>. The context is only a fallback.` },
+        { label: "kubectl get pods (no file)", set: { cmd: "kubectl get pods", ctx: "shield" }, step: 3, html: `A read has no file, so row 2 is always empty: flag, else context, else default. Here: <b>{ns}</b>.` },
+      ],
+      whatIfReset: "Back to: nothing set anywhere",
+      whatIfHint: "Pick one. The winning row and the Namespace change. The start: no flag, no field, no context namespace.",
+      why: [
+        `<b>Why does the flag beat the context?</b> What you type now is more specific than a setting you made last week.`,
+        `<b>Why is a clash an error?</b> Sending an object to a Namespace its author did not name could put a production app into a test Namespace. kubectl stops and makes you choose.`,
+        `<b>Why does it matter?</b> Three of this lesson's break-its are this rule: <a href="#ns-5">looking in default</a>, <a href="#break-it">one object without the field</a>, <a href="#ns-11">a context that points at a deleted Namespace</a>.`,
+      ],
+      again: [
+        { href: "#ns-6", label: "Scene, step 6", note: "the flag and the context in action." },
+        { href: "#set-context", label: "Section 5: set-context", note: "the command, flag by flag." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

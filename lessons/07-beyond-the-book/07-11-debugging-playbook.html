@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-11 · Debugging playbook</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The app's Pod and container: blue. The fields you fix: orange. Running and Ready: green.
+       kubectl, API server, scheduler, kubelet, registry: gray. The Service: amber. Red only on the part that is failing in that step. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 11 · ~75 min</span>
+  <h1>Debugging playbook</h1>
+  <p class="lede">"It doesn't work" is always one of a short list: the Pod has no node, the image cannot be pulled, the container crashes, it is killed for memory, it runs but is not Ready, the Service finds no Pods, the name does not resolve, or the node is gone.
+    A Pod travels through these stations <b>in a fixed order</b>. So debugging is a fixed order of questions, each with one command that answers it.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the Pod and its container</span>
+    <span class="chip c-spec">desired state: the fields you fix</span>
+    <span class="chip c-actual">actual state: Running, Ready</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server, scheduler, kubelet, registry</span>
+    <span class="chip c-svcnet">the Service</span>
+    <span class="chip c-fail">failure: the station where the Pod is stuck</span>
+  </div>
+  <p class="muted small">Beyond the book. The book shows <code>kubectl describe</code>, <code>kubectl logs</code> and <code>kubectl exec</code> on healthy Pods (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#exec">02-04</a>) and one troubleshooting walk for DNS (<a href="../03-networking/03-07-dns-troubleshooting.html#playbook">03-07</a>); here in full: every common failure, in order, and <code>kubectl debug</code>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="debug-flow">1. See it: one broken app, fixed station by station</h2>
+  <div class="card">
+    <div id="debug-scene"></div>
+    <p class="muted small">A new version of the Deployment <code>shop</code> with six mistakes in it. Each fix lets the Pod reach the next station, where the next mistake is waiting. This is how real incidents feel; the order is always the same.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Look, do not guess</h4><p>Four views, in this order: <code>kubectl get</code> (where is it stuck?), <code>kubectl describe</code> (what does the cluster say?), <code>kubectl logs</code> (what does the app say?), then go inside (<code>exec</code>, <code>debug</code>).</p></div>
+    <div class="card"><h4>Outside before inside</h4><p>Pending and ImagePullBackOff have no logs: there is no container yet. The answer is in the <b>events</b>. Logs start to matter only once the container has run.</p></div>
+    <div class="card"><h4>One change at a time</h4><p>Fix what the message says, apply, look again. A second "improvement" in the same step hides which change helped.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>A cluster has many moving parts, and the symptom shows up far from the cause: users see a 503; the cause is a typo in a label. Without a method you read random logs for an hour.</p></div>
+    <div class="card"><h4>Why a playbook works</h4><p>Every Pod goes through the same pipeline: API server → scheduler → kubelet → image pull → start → probes → Service. Each stage writes down why it refused. Walking the pipeline finds the stage in minutes.</p></div>
+    <div class="card"><h4>Where you use it</h4><p>A rollout that hangs. A Pod that restarts every few minutes. "It works on my machine." At 03:00, when you want a checklist and not a puzzle.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="triage">3. The order of questions</h2>
+  <div class="formula wrap rule" id="triage-rule">
+    <span class="eq">ask in pipeline order, stop at the first "yes": <span class="s-plumbing" data-sym="sched">no node?</span> → <span class="s-plumbing" data-sym="pull">no image?</span> → <span class="s-workload" data-sym="crash">killed or crashing?</span> → <span class="s-actual" data-sym="ready">not Ready?</span> → <span class="s-svcnet" data-sym="svc">no endpoints?</span> → <span class="s-plumbing" data-sym="dns">no name?</span> → <span class="s-workload" data-sym="app">then it is the app or the path</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>STATUS in <code>kubectl get pods</code></th><th>Means</th><th>Look here next</th></tr>
+      <tr><td>Pending</td><td>accepted by the API server; no node yet (or no volume yet)</td><td><code>kubectl describe pod</code> → Events: <code>FailedScheduling</code></td></tr>
+      <tr><td>ContainerCreating · PodInitializing · Init:0/1</td><td>on a node; the kubelet is pulling images, mounting volumes, running init containers</td><td>Events: <code>FailedMount</code>, <code>FailedCreatePodSandBox</code>; for <code>Init:</code> the init container's logs: <code>kubectl logs POD -c INIT</code></td></tr>
+      <tr><td>ErrImagePull · ImagePullBackOff</td><td>the image could not be pulled; the kubelet waits longer before each retry</td><td>Events: the registry's own error text</td></tr>
+      <tr><td>CreateContainerConfigError</td><td>the container cannot be configured: a ConfigMap or Secret it references does not exist</td><td>Events: <code>configmap "x" not found</code> (<a href="../04-state-and-config/04-03-configmaps.html#break-it">04-03</a>)</td></tr>
+      <tr><td>CrashLoopBackOff</td><td>the container starts, exits, is restarted, exits again; the kubelet waits 10 s, 20 s, 40 s … up to 5 min between tries (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#backoff">02-04</a>)</td><td><code>kubectl logs POD --previous</code>; describe → Last State, Exit Code</td></tr>
+      <tr><td>OOMKilled · Error · Completed</td><td>how the last container ended: out of memory · non-zero exit · exit 0</td><td>describe → Last State; for OOMKilled the limit (<a href="07-02-resources-qos.html#throttle-oom">07-02</a>)</td></tr>
+      <tr><td>Running, READY 0/1</td><td>the process runs; a readiness (or startup) probe does not pass</td><td>describe → Events: <code>Unhealthy</code> (<a href="07-01-probes-lifecycle.html#three-probes">07-01</a>)</td></tr>
+      <tr><td>Running, READY 1/1, and still no traffic</td><td>the Pod is fine; look at the Service</td><td><code>kubectl get endpointslices</code>, selector vs labels, ports</td></tr>
+      <tr><td>Terminating (for minutes)</td><td>deletion asked; the container ignores SIGTERM, a finalizer waits, or the node is unreachable</td><td><code>kubectl get pod -o yaml</code> → <code>finalizers</code>, <code>deletionTimestamp</code>; <code>kubectl get nodes</code></td></tr>
+      <tr><td>Evicted · ContainerStatusUnknown</td><td>the kubelet removed the Pod under node pressure · the node went away</td><td>describe → Reason, Message; <code>kubectl describe node</code></td></tr>
+    </table>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Exit code</th><th>Usually means</th></tr>
+      <tr><td>0</td><td>the process ended normally. In a Deployment that is still a "crash": it was meant to keep running.</td></tr>
+      <tr><td>1 · 2</td><td>the app reported an error. Read its log.</td></tr>
+      <tr><td>126 · 127</td><td>the command cannot be executed · the command was not found: a wrong <code>command</code> or a missing binary in the image.</td></tr>
+      <tr><td>137</td><td>128 + 9: killed with SIGKILL. With Reason <code>OOMKilled</code>: memory limit. Without: the grace period ran out, or a liveness probe.</td></tr>
+      <tr><td>139</td><td>128 + 11: segmentation fault.</td></tr>
+      <tr><td>143</td><td>128 + 15: ended by SIGTERM, a normal stop.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="stations">4. The stations, one by one</h2>
+  <div class="grid">
+    <div class="card"><h4 id="pending">Pending</h4><p>Read the <code>FailedScheduling</code> message: it counts nodes per reason. <code>Insufficient cpu</code> / <code>memory</code>: requests larger than any node's free allocatable (<a href="07-02-resources-qos.html#requests-limits">07-02</a>). <code>node(s) had untolerated taint(s)</code>, <code>didn't match Pod's node affinity/selector</code> (<a href="07-06-scheduling.html">07-06</a>). <code>unbound immediate PersistentVolumeClaims</code> (<a href="../04-state-and-config/04-02-storage-hands-on.html">04-02</a>). No event at all: is the scheduler running? A ResourceQuota never gives Pending: the Pod is not created, and the error is on the ReplicaSet.</p></div>
+    <div class="card"><h4 id="imagepull">ImagePullBackOff</h4><p>The event quotes the registry. <code>not found</code> / <code>manifest unknown</code>: wrong name or tag. <code>unauthorized</code> / <code>pull access denied</code>: a private image without <code>imagePullSecrets</code>. <code>no such host</code>, <code>i/o timeout</code>: the node cannot reach the registry. <code>toomanyrequests</code>: the registry's rate limit. <code>no matching manifest for linux/arm64</code>: wrong CPU architecture (<a href="../00-containers/00-02-images-registries.html">00-02</a>).</p></div>
+    <div class="card"><h4 id="crashloop">CrashLoopBackOff</h4><p>The container <b>did</b> run. <code>kubectl logs POD --previous</code> has its last words. Empty log: read the exit code. Typical causes: a missing environment variable or config file, a wrong <code>command</code>, a dependency that is not reachable at start, a file permission under a non-root user (<a href="../05-api-and-security/05-08-pod-security.html">05-08</a>), or a liveness probe that kills a slow starter (<a href="07-01-probes-lifecycle.html#break-it">07-01</a>).</p></div>
+    <div class="card"><h4 id="oom">OOMKilled</h4><p><code>Last State: Terminated, Reason: OOMKilled, Exit Code: 137</code>. The container used more memory than its <code>limits.memory</code>; the kernel killed it. Nothing in the app's log: it had no chance to write. Raise the limit to what the app needs, or fix the leak. <code>kubectl top pod --containers</code> shows how close a running container is.</p></div>
+    <div class="card"><h4 id="notready">Running, not Ready</h4><p>Events say <code>Readiness probe failed</code> with the reason: a 404 or 503 status, <code>connection refused</code> (wrong port, or the app listens on 127.0.0.1 only), a timeout. A Pod that is not Ready gets no Service traffic and blocks a rollout. Test the probe's request yourself from a debug container.</p></div>
+    <div class="card"><h4 id="noendpoints">Service without endpoints</h4><p><code>kubectl get endpointslices -l kubernetes.io/service-name=shop</code> lists nothing, or only <code>ready: false</code>. Compare <code>kubectl get svc shop -o jsonpath='{.spec.selector}'</code> with <code>kubectl get pods --show-labels</code>: every selector label must be on the Pod. Then the ports: <code>targetPort</code> must be the port the container listens on (<a href="../03-networking/03-02-services-hands-on.html">03-02</a>).</p></div>
+    <div class="card"><h4 id="dns">The name does not resolve</h4><p><code>nslookup shop</code> from a Pod fails. Wrong Namespace in the name? CoreDNS Pods running? The Pod's <code>/etc/resolv.conf</code>? An egress NetworkPolicy that forgot port 53 (<a href="07-07-networkpolicy.html#egress">07-07</a>)? The full walk is in <a href="../03-networking/03-07-dns-troubleshooting.html#playbook">03-07</a>.</p></div>
+    <div class="card"><h4 id="notready-node">Node NotReady</h4><p><code>kubectl get nodes</code>, then <code>kubectl describe node</code>: the conditions <code>Ready</code>, <code>MemoryPressure</code>, <code>DiskPressure</code>, <code>PIDPressure</code>. <code>Ready: Unknown</code> = the kubelet stopped reporting (after 50 seconds of silence). On the node: <code>systemctl status kubelet</code>, <code>journalctl -u kubelet</code>; on kind: <code>podman exec &lt;node&gt; journalctl -u kubelet</code>. What happens to the Pods: <a href="../04-state-and-config/04-05-statefulset-theory.html#volumes">04-05</a> and <a href="07-13-node-maintenance.html">07-13</a>.</p></div>
+    <div class="card"><h4 id="forbidden">Forbidden</h4><p>Not a Pod state, but common: <code>Error from server (Forbidden)</code> is RBAC (<code>kubectl auth can-i …</code>, <a href="../05-api-and-security/05-02-rbac.html#can-i">05-02</a>); <code>violates PodSecurity</code> is Pod Security Admission (<a href="../05-api-and-security/05-08-pod-security.html">05-08</a>); <code>exceeded quota</code> is a ResourceQuota, visible on the ReplicaSet: <code>kubectl describe rs</code>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="toolbox">5. The toolbox</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Command</th><th>What it shows or does</th><th>Good to know</th></tr>
+      <tr><td>kubectl get pods -o wide</td><td>STATUS, READY, RESTARTS, the Pod IP and the node</td><td><code>-w</code> watches changes. <code>--show-labels</code> for Service problems. <code>-A</code> for all Namespaces.</td></tr>
+      <tr><td>kubectl describe pod POD</td><td>the Pod as the cluster sees it: node, containers with State and Last State, probes, conditions, volumes, and the events</td><td>Read from the bottom: Events first. Works for every kind: <code>describe deploy</code>, <code>rs</code>, <code>svc</code>, <code>node</code>, <code>pvc</code>.</td></tr>
+      <tr><td>kubectl events --for pod/POD</td><td>only the events, sorted (<a href="07-10-observability.html#events">07-10</a>)</td><td>They expire after 1 hour.</td></tr>
+      <tr><td>kubectl logs POD --previous</td><td>the log of the container before the current one</td><td><code>-c</code> for a container, <code>--tail=50</code>, <code>-f</code> (<a href="07-10-observability.html#kubectl-logs">07-10</a>).</td></tr>
+      <tr><td>kubectl get pod POD -o yaml</td><td>everything, including <code>status.containerStatuses</code> and defaults filled in by the API server</td><td>Compare with what you applied: an admission webhook or a LimitRange may have changed it.</td></tr>
+      <tr><td>kubectl exec -it POD -- sh</td><td>a shell <b>inside the running container</b></td><td>Needs a running container and a shell in the image. <code>-c</code> picks the container. One command without a shell: <code>kubectl exec POD -- env</code>.</td></tr>
+      <tr><td>kubectl port-forward pod/POD 8080:80</td><td>a tunnel from your machine's port 8080 to the Pod's port 80, through the API server</td><td>Talks to the Pod directly, skipping Service, Ingress and NetworkPolicy peers: "does the app itself answer?". Also <code>svc/NAME</code> (it picks one Pod). Ends with Ctrl-C.</td></tr>
+      <tr><td>kubectl debug …</td><td>adds a debugging container to a Pod, copies a Pod, or opens a Pod on a node</td><td>Below.</td></tr>
+      <tr><td>kubectl rollout status · history · undo</td><td>is the rollout stuck, what changed, go back</td><td>Undo first, debug later, when users are affected (<a href="../02-workloads/02-08-rolling-updates.html#rollback">02-08</a>).</td></tr>
+      <tr><td>kubectl auth can-i · kubectl get --raw /readyz?verbose</td><td>permissions · the API server's own health checks</td><td></td></tr>
+    </table>
+  </div>
+  <h3 id="kubectl-debug">kubectl debug: three ways in</h3>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>Ephemeral container</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A temporary container added to a <b>running</b> Pod. It shares the Pod's network (same IP, same <code>localhost</code>) and, with <code>--target</code>, the process list of one container.</dd>
+        <dt>Why built</dt><dd>Good images are minimal: no shell, no <code>curl</code>. <code>kubectl exec</code> has nothing to run. And you must not install tools into a live container.</dd>
+        <dt>How</dt><dd><code>kubectl debug -it POD --image=busybox --target=app</code></dd>
+        <dt>Limits</dt><dd>No ports, no probes, no resource requests. It cannot be removed or restarted: it stays in the Pod's spec until the Pod is deleted. Stable since Kubernetes 1.25.</dd>
+        <dt>Not for</dt><dd>A container that keeps crashing (nothing to attach to: use a copy), or changing the app.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing">
+      <h4>Copy of the Pod</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A new Pod made from the broken one's spec, with changes: another command, another image, an extra container.</dd>
+        <dt>Why built</dt><dd>A container in CrashLoopBackOff never lives long enough to look inside. A copy that runs <code>sh</code> instead of the app does.</dd>
+        <dt>How</dt><dd><code>kubectl debug POD -it --copy-to=POD-debug --container=app -- sh</code></dd>
+        <dt>Limits</dt><dd>It is a different Pod with a new IP. By default the copy drops the original's labels (no Service sends it traffic) and its probes (nothing restarts it while you look); <code>--keep-labels</code>, <code>--keep-liveness</code>, <code>--keep-readiness</code> keep them. Delete it when done.</dd>
+        <dt>Not for</dt><dd>Problems that only show under the original Pod's live state.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing">
+      <h4>Node debug Pod</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A Pod on a chosen node, in the node's network, PID and IPC namespaces, with the node's filesystem mounted at <code>/host</code>.</dd>
+        <dt>Why built</dt><dd>Managed nodes often allow no SSH. This gives a shell "on" the node through the API.</dd>
+        <dt>How</dt><dd><code>kubectl debug node/NODE -it --image=busybox</code></dd>
+        <dt>Limits</dt><dd>With the default profile (<code>general</code>) it gets the node's namespaces and <code>/host</code>, but it is <b>not privileged</b>: <code>chroot /host</code> and tools that need capabilities may fail. <code>--profile=sysadmin</code> makes it privileged. It needs a working kubelet, so it cannot help with a NotReady node.</dd>
+        <dt>Not for</dt><dd>Everyday use: it is root-level access to a node. RBAC and Pod Security (<a href="../05-api-and-security/05-08-pod-security.html">05-08</a>) should limit who may do it.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>--image=busybox</td><td>the debugging image</td><td>required</td><td>Pick one with the tools you need (busybox: <code>wget</code>, <code>nc</code>, <code>nslookup</code>, <code>ps</code>). It is pulled onto the node.</td></tr>
+      <tr><td>-it</td><td>interactive terminal, attached at once</td><td>off</td><td><code>--attach=false</code> to create without attaching; attach later with <code>kubectl attach -it POD -c debugger-xxxxx</code>.</td></tr>
+      <tr><td>--target=app</td><td>share the process namespace of that container</td><td>none</td><td>Then <code>ps</code> shows the app's processes and <code>/proc/1/root/</code> is the app's filesystem. "Must be supported by the container runtime" (containerd does).</td></tr>
+      <tr><td>--copy-to=NAME</td><td>work on a copy of the Pod with that name</td><td>off (ephemeral container)</td><td>With <code>--container=app -- sh</code>: replace that container's command. With <code>--set-image=app=busybox</code> (or <code>*=…</code>): swap images. With <code>--share-processes</code>: one process namespace for the whole copy.</td></tr>
+      <tr><td>--profile=…</td><td>the security settings of the debug container</td><td><code>general</code></td><td><code>general</code>: an ephemeral container gets the <code>SYS_PTRACE</code> capability; a copy shares one process namespace and loses its probes; a node Pod gets the host namespaces and <code>/host</code>. Others: <code>baseline</code>, <code>restricted</code> (work in Namespaces that enforce those standards), <code>netadmin</code> (adds <code>NET_ADMIN</code> and <code>NET_RAW</code> for network tools), <code>sysadmin</code> (privileged). <b>Older kubectl:</b> up to 1.35 the default was <code>legacy</code>; kubectl 1.36 switched to <code>general</code>, and <code>legacy</code> now only prints a deprecation warning (removal planned for 1.39). In a Namespace that enforces <code>baseline</code> or <code>restricted</code>, the default is refused (neither level allows adding <code>SYS_PTRACE</code>): pass <code>--profile=baseline</code> or <code>--profile=restricted</code>.</td></tr>
+      <tr><td>--custom=file</td><td>extra container fields from a YAML or JSON file (env, securityContext, volumeMounts)</td><td>none</td><td>Stable since 1.32.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Permissions: an ephemeral container is added through the Pod's <code>ephemeralcontainers</code> subresource, which the built-in <code>edit</code> and <code>admin</code> roles do not include. A user needs <code>update</code> on <code>pods/ephemeralcontainers</code> (<a href="../05-api-and-security/05-02-rbac.html#rules">05-02</a>).</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I debug a Pod that is already gone?</h4><p>You mostly cannot (<a href="07-10-observability.html#logs">07-10</a>). Look at its replacement: the same mistake usually repeats. Check the owner: <code>kubectl describe rs</code> / <code>job</code>. And ship logs and events off the node.</p></div>
+    <div class="card"><h4>Why does <code>describe</code> show no events?</h4><p>They expired (1 hour), or the problem is one level up: a Deployment that created no Pods at all has its events on the ReplicaSet (quota, Pod Security, a bad template).</p></div>
+    <div class="card"><h4>Where is the problem if every Pod is 1/1?</h4><p>Follow the request instead of the Pod: DNS name → Service → EndpointSlice → Pod port → app. <code>port-forward</code> to the Pod tests the last hop; a debug Pod with <code>wget</code> tests the Service from inside.</p></div>
+    <div class="card"><h4>Is it the cluster or my app?</h4><p>Run the same image locally (<code>podman run</code>, Module 00) with the same environment variables. Fails the same way: the app or the image. Works: the difference is configuration, permissions, network or resources in the cluster.</p></div>
+    <div class="card"><h4>May I fix it with <code>kubectl edit</code>?</h4><p>To stop an outage, yes. Then put the same change into the YAML in Git at once, or the next deploy brings the bug back (and GitOps would revert you, <a href="07-12-gitops.html">07-12</a>).</p></div>
+    <div class="card"><h4>What if the API server itself does not answer?</h4><p><code>kubectl</code> errors out before any of this. Check the kubeconfig context (<a href="../01-big-picture/01-06-kubectl-kubeconfig.html">01-06</a>), then the control plane's static Pods on its node (<a href="../01-big-picture/01-02-architecture.html#failures">01-02</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What debugging tools are NOT</strong>
+    <code>kubectl exec</code> and debug containers are for <b>looking</b>. A fix made inside a live container is lost at the next restart and exists nowhere else: the book calls changing live Pods an anti-pattern. <code>port-forward</code> is not a way to publish an app. A node debug Pod is not a replacement for node monitoring. And none of them work without a reachable API server and kubelet.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: the first three stations</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=shop
+<span class="out">NAME                    READY   STATUS    RESTARTS   AGE
+shop-6c9d5f7b8d-x2k9q   0/1     Pending   0          40s</span>
+<span class="pr">$ </span>kubectl describe pod -l app=shop | sed -n '/^Events/,$p'
+<span class="out">Events:
+  Type     Reason            Age   From               Message
+  ----     ------            ----  ----               -------
+  Warning  FailedScheduling  40s   default-scheduler  0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient cpu. …</span>
+<span class="pr">$ </span>kubectl get pod -l app=shop -o jsonpath='{.items[0].spec.containers[0].resources}'
+<span class="out">{"requests":{"cpu":"64"}}                              # 64 whole CPUs: a typo for 64m</span></pre>
+  <p class="muted small">Why 64: a kind node reports your whole machine's CPU count, so the request must be larger than that to stay Pending. On a machine with 64 or more cores the lab asks you to raise the number.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=shop                            <span class="cm"># after fixing the request</span>
+<span class="out">shop-7d4b9c6f55-hq2wz   0/1     ImagePullBackOff   0          35s</span>
+<span class="pr">$ </span>kubectl describe pod -l app=shop | grep -E 'Failed|Back-off'
+<span class="out">  Warning  Failed   20s  kubelet  Failed to pull image "nginx:1.277": … docker.io/library/nginx:1.277: not found
+  Warning  Failed   20s  kubelet  Error: ErrImagePull
+  Normal   BackOff  8s   kubelet  Back-off pulling image "nginx:1.277"</span></pre>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -l app=shop                            <span class="cm"># after fixing the tag</span>
+<span class="out">shop-5f6d8b7c94-9wz4t   0/1     CrashLoopBackOff   3 (18s ago)   75s</span>
+<span class="pr">$ </span>kubectl logs -l app=shop --previous
+<span class="out">FATAL: GREETING is not set</span>
+<span class="pr">$ </span>kubectl describe pod -l app=shop | grep -A5 'Last State'
+<span class="out">    Last State:     Terminated
+      Reason:       Error
+      Exit Code:    1
+      Started:      Wed, 02 Dec 2026 10:21:07 +0000
+      Finished:     Wed, 02 Dec 2026 10:21:07 +0000</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>describe … | sed -n '/^Events/,$p'</td><td>prints only the Events section</td><td>For a Pending Pod it is the only part that matters.</td></tr>
+      <tr><td>0/3 nodes are available: …</td><td>the scheduler's count: every node appears under exactly one reason</td><td>1 tainted node = the control plane. 2 × Insufficient cpu = both workers. Together 3.</td></tr>
+      <tr><td>-o jsonpath='{…resources}'</td><td>one field of the live object</td><td>Faster than scrolling through <code>-o yaml</code>.</td></tr>
+      <tr><td>logs -l app=shop --previous</td><td>the previous container's log, picked by label</td><td>The Pod's name changes at every fix (a new ReplicaSet): selecting by label saves copying names.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. The remaining stations (OOMKilled, not Ready, no endpoints) are scene steps <a href="#debug-8">8</a> to <a href="#debug-13">13</a> and the lab.</p>
+  <p class="code-label">going inside: exec, port-forward, debug</p>
+  <pre class="code"><span class="pr">$ </span>kubectl exec deploy/shop -- env | grep GREETING          <span class="cm"># is the variable really there?</span>
+<span class="out">GREETING=hello</span>
+<span class="pr">$ </span>kubectl port-forward deploy/shop 8080:80 &amp;                <span class="cm"># does the app itself answer?</span>
+<span class="pr">$ </span>curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/
+<span class="out">200</span>
+<span class="pr">$ </span>POD=$(kubectl get pods -l app=shop -o name | head -1)     <span class="cm"># pod/shop-…</span>
+<span class="pr">$ </span>kubectl debug -it $POD --image=busybox --target=shop -- sh            <span class="cm"># tools the image does not have</span>
+<span class="out">Targeting container "shop". …
+/ #</span> wget -qO- -T 2 localhost:80/healthz
+<span class="out">wget: server returned error: HTTP/1.1 404 Not Found</span>
+<span class="out">/ #</span> ps
+<span class="out">PID   USER     COMMAND
+    1 root     nginx: master process nginx -g daemon off;
+   29 101      nginx: worker process
+   41 root     sh</span>
+<span class="pr">$ </span>kubectl debug node/k8s-lab-worker -it --image=busybox     <span class="cm"># a shell on the node</span>
+<span class="out">/ #</span> ls /host/var/log/pods | head -3</pre>
+  <p class="muted small">Example output. <code>localhost</code> in the debug container is the Pod: it shares the Pod's network namespace. <code>kubectl debug</code> takes a Pod (or <code>node/NAME</code>), not a Deployment: pick one Pod first. Clean up a node debug Pod with <code>kubectl delete pod node-debugger-…</code>.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A container too short-lived to enter</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl exec -it deploy/shop -- sh                        <span class="cm"># while it is in CrashLoopBackOff</span>
+<span class="out">error: Internal error occurred: unable to upgrade connection: container not found ("shop")</span>
+<span class="pr">$ </span>kubectl debug shop-5f6d8b7c94-9wz4t -it --copy-to=shop-debug --container=shop -- sh
+<span class="out">/ #</span> env | grep -c GREETING
+<span class="out">0</span></pre>
+    <code>exec</code> needs a running container. The copy runs <code>sh</code> instead of the app, with the same image, environment and volumes, so you can look around.
+    <b>Fix:</b> find the cause in the copy, fix the Deployment's YAML, then <code>kubectl delete pod shop-debug</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. Ready Pods, empty Service</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get endpointslices -l kubernetes.io/service-name=shop
+<span class="out">NAME         ADDRESSTYPE   PORTS     ENDPOINTS   AGE
+shop-k7x2m   IPv4          &lt;unset&gt;   &lt;unset&gt;     5m</span>
+<span class="pr">$ </span>kubectl get svc shop -o jsonpath='{.spec.selector}{"\n"}'; kubectl get pods --show-labels
+<span class="out">{"app":"shop-web"}
+NAME                    READY   STATUS    RESTARTS   AGE   LABELS
+shop-84c7d9f6b5-tn8vq   1/1     Running   0          3m    app=shop,pod-template-hash=84c7d9f6b5</span></pre>
+    The selector asks for <code>app=shop-web</code>; the Pods say <code>app=shop</code>. No error anywhere: a selector that matches nothing is legal.
+    <b>Fix:</b> make the Service's selector match the Pod template's labels. The EndpointSlice fills within a second.
+  </div>
+  <div class="tryit">
+    <strong>C. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete deploy,svc shop; kubectl delete pod shop-debug --ignore-not-found</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the pipeline a Pod travels, where it can get stuck, and the command for each station. Each number is a step of <a href="#debug-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Ask in pipeline order: no node (<b>Pending</b>) → no image (<b>ImagePullBackOff</b>) → crashing (<b>CrashLoopBackOff</b>, <b>OOMKilled</b>) → <b>not Ready</b> → <b>no endpoints</b> → <b>no DNS name</b> → the app or the network path.</li>
+      <li><code>kubectl get pods</code> says where it is stuck. <code>kubectl describe pod</code> (Events, Last State, Exit Code) says why, for everything before the container runs.</li>
+      <li><code>kubectl logs --previous</code> is the answer for CrashLoopBackOff. OOMKilled leaves no log: exit code 137 and the Reason.</li>
+      <li>Service problems: selector vs Pod labels, <code>targetPort</code> vs container port, EndpointSlice <code>ready</code>.</li>
+      <li><code>kubectl exec</code>: a shell in a running container. <code>kubectl port-forward</code>: talk to one Pod directly.</li>
+      <li><code>kubectl debug</code>: an ephemeral container with tools (<code>--image</code>, <code>--target</code>); a copy for crashing Pods (<code>--copy-to</code>, <code>-- sh</code>, <code>--set-image</code>); a Pod on a node (<code>node/NAME</code>, the node at <code>/host</code>).</li>
+      <li>Look, do not change. Every fix goes into the YAML.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-11_debugging_playbook/</code></strong>
+    <code>shop.yml</code> has five faults in it. You apply it as it is and find them one by one with <code>get</code>, <code>describe</code>, <code>logs --previous</code> and the EndpointSlice: Pending, ImagePullBackOff, CrashLoopBackOff, not Ready, a Service without endpoints.
+    Then you practice <code>kubectl debug</code> three ways (ephemeral container, <code>--copy-to</code>, a node) and <code>port-forward</code>. <code>check.py</code> reads the Deployment, its Pods, the Service and the EndpointSlices, tells you which station the app is stuck at, and which command to run next. It never tells you the answer.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book uses <code>kubectl describe</code>, <code>kubectl logs</code> and <code>kubectl exec</code> to look at working Pods and warns that changing a live Pod "is an anti-pattern … we're just doing it for demonstration purposes" (ch 4, page 53). Its only troubleshooting walk is for service discovery (ch 10). It does not show a failing Pod's states, <code>logs --previous</code>, <code>port-forward</code> as a debugging tool, or <code>kubectl debug</code>.
+    The book; today: the taint wording in <code>FailedScheduling</code> is "node(s) had untolerated taint(s)" (older texts show the taint itself); a silent node becomes NotReady after 50 seconds.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, page 53 ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/">kubernetes.io: Debug Running Pods</a> (describe, <code>logs --previous</code>, exec; ephemeral containers "Stable since Kubernetes v1.25"; "The --target parameter must be supported by the Container Runtime"; <code>--copy-to</code>, <code>--share-processes</code>, <code>--set-image</code>, changing the command with <code>--container</code>; node debugging: host IPC, network and PID namespaces, root filesystem at <code>/host</code>, not privileged; the profiles table; <code>--profile</code> default <code>general</code>; custom profiles stable since 1.32; <code>pods/ephemeralcontainers</code> permission) ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/">kubernetes.io: Debug Pods</a> ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">kubernetes.io: Debug Services</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/ephemeral-containers/">kubernetes.io: Ephemeral Containers</a> (no ports, probes or resources; cannot be removed) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_debug/">kubectl debug</a> · <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/">kubectl port-forward</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">kubernetes.io: Pod Lifecycle</a> (container states, the restart back-off).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-10-observability.html"><small>◀ Back</small>07-10 · Observability: logs, metrics, events</a>
+    <a class="next" href="07-12-gitops.html"><small>Next ▶</small>07-12 · GitOps with Argo CD or Flux</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-11-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: one Deployment with six mistakes, fixed in pipeline order (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (status, ready, restarts, ends) => ({ status, ready, restarts, ends });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const loop = (wire, packet, phase) => ({ wire, packet, count: 1, period: 2.6, phase: phase || 0 });
+    const once = (wire, packet, delay) => ({ wire, packet, once: true, delay: delay || 0, period: 1.2 });
+    const look = [once("y-a", "ask")];
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f shop.yml")}
+deployment.apps/shop configured
+service/shop unchanged
+${S("sys", "$ kubectl rollout status deployment/shop")}
+Waiting for deployment "shop" rollout to finish: 1 out of 2 new replicas have been updated...
+${S("sys", "# first question: where is the new Pod stuck?   kubectl get pods -l app=shop")}`,
+      `${S("sys", "$ kubectl get pods -l app=shop")}
+shop-6c9d5f7b8d-x2k9q   0/1   ${S("bad", "Pending")}   0   40s
+${S("sys", "$ kubectl describe pod shop-6c9d5f7b8d-x2k9q | tail -3")}
+Warning  ${S("bad", "FailedScheduling")}  default-scheduler  0/3 nodes are available:
+  1 node(s) had untolerated taint(s), ${S("bad", "2 Insufficient cpu")}.
+${S("sys", "# no node, no kubelet, no container: logs cannot exist yet")}`,
+      `resources:
+  requests: { cpu: ${S("bad", "\"64\"")} → ${S("ok", "64m")} }        ${S("sys", "# 64 CPUs → 64 thousandths of one")}
+${S("sys", "$ kubectl apply -f shop.yml && kubectl get pods -l app=shop -o wide")}
+shop-7d4b9c6f55-hq2wz   0/1   ContainerCreating   0   3s   k8s-lab-worker
+${S("sys", "Normal  Scheduled  Successfully assigned default/shop-7d4b9c6f55-hq2wz to k8s-lab-worker")}`,
+      `shop-7d4b9c6f55-hq2wz   0/1   ${S("bad", "ImagePullBackOff")}   0   35s
+${S("sys", "$ kubectl describe pod … | grep -E 'Failed|Back-off'")}
+Warning  Failed   kubelet  Failed to pull image "${S("bad", "nginx:1.277")}": … ${S("bad", "not found")}
+Warning  Failed   kubelet  Error: ErrImagePull
+Normal   BackOff  kubelet  Back-off pulling image "nginx:1.277"
+${S("sys", "# the registry's own words are in the event. Still no container, still no logs.")}`,
+      `image: nginx:${S("bad", "1.277")} → nginx:${S("ok", "1.27")}
+${S("sys", "$ kubectl get pods -l app=shop -w")}
+shop-5f6d8b7c94-9wz4t   0/1   ContainerCreating   0   2s
+shop-5f6d8b7c94-9wz4t   0/1   ${S("ok", "Running")}             0   6s
+${S("sys", "Normal  Pulled   Successfully pulled image \"nginx:1.27\"")}
+${S("sys", "Normal  Started  Started container shop")}`,
+      `shop-5f6d8b7c94-9wz4t   0/1   ${S("bad", "CrashLoopBackOff")}   3 (18s ago)   75s
+${S("sys", "$ kubectl logs shop-5f6d8b7c94-9wz4t")}                 ${S("sys", "# the new try: nothing yet")}
+${S("sys", "$ kubectl logs shop-5f6d8b7c94-9wz4t --previous")}
+${S("bad", "FATAL: GREETING is not set")}
+${S("sys", "$ kubectl describe pod … | grep -A2 'Last State'")}
+    Last State:  Terminated      Reason: Error      ${S("bad", "Exit Code: 1")}`,
+      `env:
+${S("ok", "- name: GREETING")}
+${S("ok", "  valueFrom: { configMapKeyRef: { name: shop-config, key: greeting } }")}
+${S("sys", "$ kubectl get pods -l app=shop")}
+shop-66b8d5c7f9-p3n6m   0/1   Running   0   8s
+${S("sys", "# running. The same Pod name would show RESTARTS 0: a new ReplicaSet, a new Pod.")}`,
+      `shop-66b8d5c7f9-p3n6m   0/1   ${S("bad", "OOMKilled")}   2 (25s ago)   60s
+${S("sys", "$ kubectl logs shop-66b8d5c7f9-p3n6m --previous | tail -1")}
+2026/12/02 10:24:31 [notice] 1#1: start worker processes        ${S("sys", "# no error: it was cut off")}
+${S("sys", "$ kubectl describe pod … | grep -A3 'Last State'")}
+    Last State:  Terminated      ${S("bad", "Reason: OOMKilled")}      ${S("bad", "Exit Code: 137")}
+    Limits:      memory: ${S("bad", "8Mi")}`,
+      `resources:
+  limits: { memory: ${S("bad", "8Mi")} → ${S("ok", "128Mi")} }
+${S("sys", "$ kubectl top pod -l app=shop --containers")}       ${S("sys", "# needs metrics-server")}
+shop-84c7d9f6b5-tn8vq   shop   1m   ${S("ok", "9Mi")}
+${S("sys", "$ kubectl get pods -l app=shop")}
+shop-84c7d9f6b5-tn8vq   0/1   Running   ${S("ok", "0")}   40s`,
+      `shop-84c7d9f6b5-tn8vq   ${S("bad", "0/1")}   Running   0   2m
+${S("sys", "$ kubectl describe pod … | grep Unhealthy")}
+Warning  ${S("bad", "Unhealthy")}  kubelet  Readiness probe failed: HTTP probe failed with statuscode: ${S("bad", "404")}
+${S("sys", "$ kubectl describe pod … | grep Readiness")}
+    Readiness:  http-get http://:80${S("bad", "/healthz")} delay=0s timeout=1s period=10s #success=1 #failure=3
+${S("sys", "# running and healthy, but the question the kubelet asks has no answer")}`,
+      `readinessProbe:
+  httpGet: { path: ${S("bad", "/healthz")} → ${S("ok", "/")}, port: 80 }
+${S("sys", "$ kubectl get pods -l app=shop")}
+shop-5c8f6d7b96-w7j2r   ${S("ok", "1/1")}   Running   0   15s
+shop-5c8f6d7b96-zk4vd   ${S("ok", "1/1")}   Running   0   9s
+${S("sys", "$ kubectl rollout status deployment/shop")}     deployment "shop" successfully rolled out`,
+      `${S("sys", "$ kubectl run t --rm -it --image=busybox --restart=Never -- wget -qO- -T 3 http://shop")}
+${S("bad", "wget: can't connect to remote host (10.96.118.40): Connection refused")}
+${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=shop")}
+shop-k7x2m   IPv4   ${S("bad", "<unset>")}   ${S("bad", "<unset>")}
+${S("sys", "$ kubectl get svc shop -o jsonpath='{.spec.selector}'")}     {"app":"${S("bad", "shop-web")}"}
+${S("sys", "$ kubectl get pods --show-labels")}                        app=${S("ok", "shop")},pod-template-hash=…`,
+      `spec:
+  selector: { app: ${S("bad", "shop-web")} → ${S("ok", "shop")} }
+${S("sys", "$ kubectl get endpointslices -l kubernetes.io/service-name=shop")}
+shop-k7x2m   IPv4   80   ${S("ok", "10.244.1.31,10.244.2.18")}
+${S("sys", "$ kubectl run t --rm -it --image=busybox --restart=Never -- wget -qO- -T 3 http://shop | head -1")}
+${S("ok", "<!DOCTYPE html>")}`,
+      `${S("sys", "$ kubectl debug -it shop-5c8f6d7b96-w7j2r --image=busybox --target=shop -- sh")}
+Targeting container "shop". If you don't see processes from this container …
+/ # wget -qO- -T 2 localhost:80 | head -1      ${S("ok", "<!DOCTYPE html>")}     ${S("sys", "# the Pod's own network")}
+/ # ps | head -3                              ${S("sys", "# the app's processes (--target)")}
+/ # cat /proc/1/root/etc/nginx/conf.d/default.conf | head -3      ${S("sys", "# the app's files")}
+${S("sys", "# look, do not change. The fix goes into shop.yml.")}`,
+    ];
+    K8sLab.scene($("debug-scene"), {
+      id: "debug", label: "You with kubectl, a registry, and a cluster with the API server and scheduler in the control plane, a worker node with the kubelet and the Pod shop with its container, and the Service shop",
+      size: { w: 640, h: 690 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w", "svc"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["api", "sched"] },
+        { id: "w", label: "Worker node", members: ["kubelet", "pod"] },
+        { id: "pod", label: "Pod shop-…", kind: "workload", members: ["app"] },
+      ],
+      nodes: [
+        { id: "you", x: 60, y: 34, kind: "plumbing", icon: "kubectl", label: "You", sub: "get · describe · logs · debug", labelAt: "right" },
+        { id: "api", x: 110, y: 210, kind: "plumbing", icon: "apiserver", label: "API server", sub: "objects and events" },
+        { id: "sched", x: 280, y: 210, kind: "plumbing", icon: "scheduler", label: "Scheduler", sub: "finds a node" },
+        { id: "kubelet", x: 110, y: 430, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "pulls, starts, probes" },
+        { id: "app", x: 280, y: 430, kind: "workload", icon: "container", label: "container shop", sub: "nginx" },
+        { id: "svc", x: 280, y: 610, kind: "svcnet", icon: "service", label: "Service shop", sub: "selector → endpoints" },
+        { id: "reg", x: 540, y: 430, kind: "plumbing", icon: "registry", label: "Registry", sub: "holds the image" },
+      ],
+      wires: [
+        { id: "y-a", from: "you", to: "api", labelAt: 0.2, labelOffset: [62, 6] },
+        { id: "a-s", from: "api", to: "sched", both: true, labelOffset: [0, -12] },
+        { id: "a-k", from: "api", to: "kubelet", labelOffset: [-36, 0] },
+        { id: "k-app", from: "kubelet", to: "app", labelOffset: [0, -12] },
+        { id: "r-app", from: "reg", to: "app", labelOffset: [0, -12] },
+        { id: "s-app", from: "svc", to: "app", labelOffset: [44, 0] },
+      ],
+      packets: {
+        ask: { kind: "plumbing", label: "a kubectl question, a kubelet action" },
+        ok: { kind: "actual", label: "it works: scheduled, pulled, started, ready" },
+        no: { kind: "fail", label: "the station that refuses" },
+      },
+      metrics: [
+        { id: "status", label: "Status" },
+        { id: "ready", label: "Ready", kind: "actual" },
+        { id: "restarts", label: "Restarts" },
+        { id: "ends", label: "Endpoints" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      steps: [
+        { name: "Apply", title: "A new version is applied, and the rollout hangs",
+          body: ["You apply version 2 of the Deployment <code>shop</code>. <code>kubectl rollout status</code> waits and waits.", "The old Pods still serve, so users notice nothing yet. Something stops the new Pod on its way.", "Do not read logs at random. Ask where the Pod is stuck: <code>kubectl get pods</code>."],
+          metrics: nums("?", "0 / 1", 0, "old Pods"), detail: DETAIL[0],
+          state: { focus: ["you", "api"], wires: { "y-a": quiet("apply") }, flows: look, cycle: 4 } },
+        { name: "Pending", tag: "problem", title: "Station 1: Pending. No node will take it",
+          body: ["<code>STATUS Pending</code>: the API server has the Pod, the scheduler has found no node.", "<code>kubectl describe pod</code> → Events → <code>FailedScheduling</code>: the control-plane node is tainted, and both workers have <code>Insufficient cpu</code>.", "The Pod asks for <code>cpu: \"64\"</code>, 64 whole CPUs. Someone meant <code>64m</code>."],
+          changes: [["!", "<code>FailedScheduling</code>: 0/3 nodes are available"]],
+          metrics: nums(bad("Pending"), "0 / 1", 0, "old Pods"), detail: DETAIL[1],
+          state: { focus: ["you", "api", "sched"], groups: { cp: { tone: "fail", label: "Control plane · no node fits" } }, nodes: { sched: failB("0/3 nodes fit") },
+            wires: { "a-s": { tone: "fail" }, "y-a": quiet("describe") }, flows: [...look, { wire: "-a-s", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Requests", tag: "fix", title: "Fix: a request that fits. The Pod gets a node",
+          body: ["<code>cpu: 64m</code>. Apply.", "The scheduler binds the Pod to a worker; the event says <code>Scheduled</code>. The status moves on to <code>ContainerCreating</code>.", "From here on the node's kubelet is in charge."],
+          changes: [["~", "requests.cpu <code>\"64\"</code> → <code>64m</code>"], ["~", "Pending → ContainerCreating"]],
+          metrics: nums("Creating", "0 / 1", 0, "old Pods"), detail: DETAIL[2],
+          state: { focus: ["api", "sched", "kubelet", "app"], nodes: { sched: okB("node found") }, wires: { "a-k": quiet("bound") },
+            flows: [once("a-s", "ask"), once("-a-s", "ok", 1), once("a-k", "ok", 2)], cycle: 5 } },
+        { name: "Pull", tag: "problem", title: "Station 2: ImagePullBackOff. The image does not exist",
+          body: ["The kubelet asks the runtime to pull the image. The registry answers <code>not found</code>.", "<code>ErrImagePull</code>, then <code>ImagePullBackOff</code>: the kubelet retries with growing pauses.", "The event quotes the image name: <code>nginx:1.277</code>. A typo in the tag."],
+          changes: [["!", "<code>Failed to pull image \"nginx:1.277\"</code>"]],
+          metrics: nums(bad("ImagePull…"), "0 / 1", 0, "old Pods"), detail: DETAIL[3],
+          state: { focus: ["you", "kubelet", "app", "reg"], groups: { pod: { tone: "fail", label: "Pod shop-… · no image" } }, nodes: { app: failB("ImagePullBackOff"), reg: { badge: "1.277: not found" } },
+            wires: { "r-app": { tone: "fail", cut: true, ...quiet("not found") }, "y-a": quiet("describe") }, flows: [...look, { wire: "r-app", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Tag", tag: "fix", title: "Fix: the right tag. The container starts",
+          body: ["<code>nginx:1.27</code>. Apply.", "Events: <code>Pulling</code>, <code>Pulled</code>, <code>Created</code>, <code>Started</code>.", "Only now does a container exist. From this station on, the app's own log is evidence too."],
+          changes: [["~", "image tag <code>1.277</code> → <code>1.27</code>"], ["~", "ImagePullBackOff → Running"]],
+          metrics: nums("Running", "0 / 1", 0, "old Pods"), detail: DETAIL[4],
+          state: { focus: ["kubelet", "app", "reg"], nodes: { app: okB("started") }, wires: { "r-app": quiet("pulled") },
+            flows: [once("r-app", "ok"), once("k-app", "ask", 1)], cycle: 5 } },
+        { name: "Crash", tag: "problem", title: "Station 3: CrashLoopBackOff. Read the previous container",
+          body: ["The container starts and exits within a second. The kubelet restarts it; it exits again. <code>RESTARTS</code> climbs.", "<code>kubectl logs</code> shows the newest attempt, often empty. <code>kubectl logs --previous</code> shows the last words of the one that died: <code>FATAL: GREETING is not set</code>.", "<code>describe</code> adds <code>Exit Code: 1</code>: the app ended itself."],
+          changes: [["!", "exit code 1, restarts 0 → 3"]],
+          metrics: nums(bad("CrashLoop…"), "0 / 1", bad(3), "old Pods"), detail: DETAIL[5],
+          state: { focus: ["you", "api", "kubelet", "app"], groups: { pod: { tone: "fail", label: "Pod shop-… · crash loop" } }, nodes: { app: failB("exit 1, back-off") },
+            wires: { "k-app": { tone: "fail", ...quiet("restart") }, "y-a": quiet("logs --previous") }, flows: [...look, once("a-k", "ask", 1), { wire: "k-app", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Env", tag: "fix", title: "Fix: give the app the variable it needs",
+          body: ["The new version reads <code>GREETING</code>; the Pod template never set it.", "Add it from the ConfigMap. Apply: a new Pod, running.", "If the ConfigMap itself were missing, the Pod would stop one station earlier with <code>CreateContainerConfigError</code>."],
+          changes: [["+", "env <code>GREETING</code> from ConfigMap <code>shop-config</code>"], ["~", "CrashLoopBackOff → Running"]],
+          metrics: nums("Running", "0 / 1", 0, "old Pods"), detail: DETAIL[6],
+          state: { focus: ["kubelet", "app"], nodes: { app: okB("running") }, flows: [loop("k-app", "ask")] } },
+        { name: "OOM", tag: "problem", title: "Station 4: OOMKilled. Exit code 137 and no last words",
+          body: ["A few seconds later the container is gone again. Its log ends in the middle of a normal start: no error line.", "<code>describe</code> → <code>Last State: Terminated, Reason: OOMKilled, Exit Code: 137</code>.", "The memory limit is <code>8Mi</code>. The kernel killed the process the moment it went over; it could not log anything."],
+          changes: [["!", "<code>OOMKilled</code>, exit code 137"]],
+          metrics: nums(bad("OOMKilled"), "0 / 1", bad(2), "old Pods"), detail: DETAIL[7],
+          state: { focus: ["you", "kubelet", "app"], groups: { pod: { tone: "fail", label: "Pod shop-… · out of memory" } }, nodes: { app: failB("137 · limit 8Mi") },
+            wires: { "k-app": { tone: "fail", ...quiet("restart") }, "y-a": quiet("describe") }, flows: [...look, { wire: "k-app", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Limit", tag: "fix", title: "Fix: a limit the app can live in",
+          body: ["<code>limits.memory: 128Mi</code>. Apply.", "<code>kubectl top pod --containers</code> shows the real use, about 9Mi: plenty of room now.", "RESTARTS stays 0. The process is stable."],
+          changes: [["~", "limits.memory <code>8Mi</code> → <code>128Mi</code>"]],
+          metrics: nums("Running", "0 / 1", 0, "old Pods"), detail: DETAIL[8],
+          state: { focus: ["kubelet", "app"], nodes: { app: okB("9Mi of 128Mi") }, flows: [loop("k-app", "ask")] } },
+        { name: "Not Ready", tag: "problem", title: "Station 5: Running, but READY 0/1",
+          body: ["The process runs and does not restart. <code>READY</code> stays <code>0/1</code>, so the rollout still waits.", "Events: <code>Readiness probe failed: HTTP probe failed with statuscode: 404</code>.", "The probe asks for <code>/healthz</code>. This nginx has no such page."],
+          changes: [["!", "readiness probe: 404"]],
+          metrics: nums("Running", bad("0 / 1"), 0, "old Pods"), detail: DETAIL[9],
+          state: { focus: ["you", "kubelet", "app"], groups: { pod: { tone: "fail", label: "Pod shop-… · not Ready" } }, nodes: { app: failB("probe: 404") },
+            wires: { "k-app": { tone: "fail", ...quiet("GET /healthz") }, "y-a": quiet("describe") }, flows: [...look, loop("k-app", "ask"), { wire: "-k-app", packet: "no", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Probe", tag: "fix", title: "Fix: probe a path that exists. The rollout finishes",
+          body: ["<code>path: /</code>. Apply.", "The probe gets 200, the Pod is <code>1/1</code>, the Deployment replaces the old Pods.", "<code>kubectl rollout status</code> finally says \"successfully rolled out\"."],
+          changes: [["~", "probe path <code>/healthz</code> → <code>/</code>"], ["~", "READY 0/1 → 1/1"]],
+          metrics: nums("Running", "2 / 2", 0, "?"), detail: DETAIL[10],
+          state: { focus: ["kubelet", "app", "api"], nodes: { app: okB("1/1 Ready") }, wires: { "k-app": quiet("200") }, flows: [loop("k-app", "ask"), loop("-k-app", "ok", 0.5)] } },
+        { name: "No endpts", tag: "problem", title: "Station 6: every Pod is Ready, and the Service is empty",
+          body: ["All green in <code>kubectl get pods</code>. Clients of the Service get \"connection refused\".", "<code>kubectl get endpointslices -l kubernetes.io/service-name=shop</code>: no endpoints.", "The Service selects <code>app=shop-web</code>. Version 2 labels its Pods <code>app=shop</code>. A selector that matches nothing is not an error."],
+          changes: [["!", "Service <code>shop</code>: 0 endpoints"]],
+          metrics: nums("Running", "2 / 2", 0, bad(0)), detail: DETAIL[11],
+          state: { focus: ["you", "api", "svc", "app"], nodes: { app: okB("app=shop"), svc: failB("selects app=shop-web") },
+            wires: { "s-app": { tone: "fail", cut: true, ...quiet("no match") }, "y-a": quiet("get endpointslices") }, flows: [...look, { wire: "s-app", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Selector", tag: "fix", title: "Fix: selector = labels. Traffic flows",
+          body: ["Set the Service's selector to <code>app: shop</code>.", "The EndpointSlice controller lists both Pod IPs within a second; kube-proxy on every node follows.", "A request to the Service name answers. The app works end to end."],
+          changes: [["~", "selector <code>app=shop-web</code> → <code>app=shop</code>"], ["~", "endpoints 0 → 2"]],
+          metrics: nums("Running", "2 / 2", 0, 2), detail: DETAIL[12],
+          state: { focus: ["svc", "app", "kubelet"], nodes: { app: okB("app=shop"), svc: okB("2 endpoints") }, wires: { "s-app": quiet("traffic") }, flows: [loop("s-app", "ok")] } },
+        { name: "Debug", tag: "technique", title: "Going inside without changing anything: kubectl debug",
+          body: ["The nginx image has no <code>wget</code>, no <code>ps</code>. <code>kubectl debug -it POD --image=busybox --target=shop</code> adds an <b>ephemeral container</b> with tools.", "It shares the Pod's network (<code>localhost</code> is the app) and, through <code>--target</code>, sees the app's processes and files.", "It is for looking. When the Pod is replaced, the debug container goes with it."],
+          changes: [["+", "ephemeral container <code>debugger-…</code> in the Pod"]],
+          metrics: nums("Running", "2 / 2", 0, 2), detail: DETAIL[13],
+          state: { focus: ["you", "api", "kubelet", "app"], groups: { pod: { label: "Pod shop-… + debug container", lit: true } }, nodes: { app: okB("+ busybox") },
+            wires: { "y-a": quiet("kubectl debug"), "k-app": quiet("attach") }, flows: [once("y-a", "ask"), once("a-k", "ask", 1), once("k-app", "ask", 2)], cycle: 6 } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-11");
+
+  /* ── 3. the order of questions: a "👁 See it" explainer (figure kind "chain": the first station that refuses wins) ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("triage-rule"), {
+      says: `A Pod passes the same stations in the same order. Ask about them in that order and stop at the <b>first</b> one that refuses: everything after it has not happened yet, so looking there tells you nothing.`,
+      readAloud: ["ask in pipeline order, stop at the first yes:", { say: "no node?", key: "sched" }, { say: "no image?", key: "pull" }, { say: "killed or crashing?", key: "crash" }, { say: "not Ready?", key: "ready" }, { say: "no endpoints?", key: "svc" }, { say: "no name?", key: "dns" }, { say: "then it is the app or the path", key: "app" }],
+      symbolsTitle: "Stations",
+      symbols: [
+        { symbol: P("plumbing", "no node"), name: "STATUS Pending", key: "sched", means: "The scheduler found no node.", example: "FailedScheduling" },
+        { symbol: P("plumbing", "no image"), name: "ErrImagePull, ImagePullBackOff", key: "pull", means: "The kubelet could not pull the image.", example: "not found, unauthorized" },
+        { symbol: P("workload", "crashing"), name: "CrashLoopBackOff, OOMKilled, Error", key: "crash", means: "The container ran and ended.", example: "exit 1, exit 137" },
+        { symbol: P("actual", "not Ready"), name: "Running, READY 0/1", key: "ready", means: "A readiness or startup probe fails.", example: "Unhealthy: 404" },
+        { symbol: P("svcnet", "no endpoints"), name: "the Service's EndpointSlice is empty", key: "svc", means: "Selector and labels, or ports, do not match.", example: "ENDPOINTS <unset>" },
+        { symbol: P("plumbing", "no name"), name: "the DNS name does not resolve", key: "dns", means: "CoreDNS, the search path, or an egress policy.", example: "bad address" },
+        { symbol: P("workload", "the app"), name: "everything above is fine", key: "app", means: "The request reaches the app: its logs, a port-forward, a debug container.", example: "HTTP 500" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> stations 1 and 2 have no container: only events can explain them. From station 3 on, logs exist.`,
+      parts: [
+        { key: "sched", fig: "sched", means: "Before any node.", depends: "requests, taints, affinity, volumes" },
+        { key: "pull", fig: "pull", means: "On the node, before the container.", depends: "image name, registry, credentials" },
+        { key: "crash", fig: "oom crash", means: "The container's own life.", depends: "command, config, memory limit" },
+        { key: "ready", fig: "ready", means: "The kubelet's question to the app.", depends: "the probe" },
+        { key: "svc", fig: "svc", means: "Between clients and Pods.", depends: "selector, ports" },
+        { key: "dns", fig: "dns", means: "Finding the Service.", depends: "CoreDNS, NetworkPolicy" },
+      ],
+      figureTitle: "Find the station",
+      figure: { kind: "chain", label: "Seven questions in pipeline order; the first one answered with yes names the next command",
+        data: () => ({ pending: 1, pull: 0, oom: 0, crash: 0, notready: 0, noend: 0, nodns: 0, seen: "shop-6c9d5f7b8d-x2k9q   0/1   Pending   0   40s" }),
+        command: (d) => `kubectl get pods        →   ${d.seen}`,
+        rows: [
+          { key: "sched", label: "STATUS <code>Pending</code>?", kind: "plumbing", value: (d) => (d.pending ? "kubectl describe pod POD → Events: FailedScheduling" : ""), show: (d) => (d.pending ? "yes → kubectl describe pod POD: read the FailedScheduling event" : "no") },
+          { key: "pull", label: "<code>ErrImagePull</code> / <code>ImagePullBackOff</code>?", kind: "plumbing", value: (d) => (d.pull ? "kubectl describe pod POD → Events: Failed to pull image" : ""), show: (d) => (d.pull ? "yes → kubectl describe pod POD: the registry's error is in the event" : "no") },
+          { key: "oom", label: "Last State <code>OOMKilled</code> (exit code 137)?", kind: "workload", value: (d) => (d.oom ? "kubectl describe pod POD → Last State, Limits" : ""), show: (d) => (d.oom ? "yes → kubectl describe pod POD: compare the memory limit with what the app needs" : "no") },
+          { key: "crash", label: "<code>CrashLoopBackOff</code>, RESTARTS climbing?", kind: "workload", value: (d) => (d.crash ? "kubectl logs POD --previous" : ""), show: (d) => (d.crash ? "yes → kubectl logs POD --previous, then the exit code" : "no") },
+          { key: "ready", label: "<code>Running</code>, but READY <code>0/1</code>?", kind: "actual", value: (d) => (d.notready ? "kubectl describe pod POD → Events: Unhealthy" : ""), show: (d) => (d.notready ? "yes → kubectl describe pod POD: which probe fails, with what answer" : "no") },
+          { key: "svc", label: "Pods Ready, Service has no endpoints?", kind: "svcnet", value: (d) => (d.noend ? "kubectl get endpointslices -l kubernetes.io/service-name=SVC" : ""), show: (d) => (d.noend ? "yes → compare the Service's selector with kubectl get pods --show-labels" : "no") },
+          { key: "dns", label: "Endpoints there, the name does not resolve?", kind: "plumbing", value: (d) => (d.nodns ? "kubectl exec POD -- nslookup SVC" : ""), show: (d) => (d.nodns ? "yes → the DNS playbook (03-07); an egress NetworkPolicy? (07-07)" : "no") },
+          { key: "app", label: "None of these", kind: "workload", value: () => "kubectl logs POD · kubectl port-forward · kubectl debug" },
+        ],
+        result: { key: "next", label: "Next command", kind: "actual", why: (d, row) => (row && row.key === "app" ? "the platform did its part: look at the app and the path to it" : "the first station that refuses; later stations have not happened yet") },
+        note: "One Pod can have several faults. You will see them one at a time, in this order: fix, look again." },
+      steps: [
+        { stage: "sched", title: "Has it a node?", html: `Pending: {sched}.` },
+        { stage: "pull", title: "Has it an image?", html: `Image pull: {pull}.` },
+        { stage: "oom", title: "Was it killed for memory?", html: `OOMKilled: {oom}.` },
+        { stage: "crash", title: "Does it exit by itself?", html: `Crash loop: {crash}.` },
+        { stage: "ready", title: "Is it Ready?", html: `Readiness: {ready}.` },
+        { stage: "svc", title: "Does the Service find it?", html: `Endpoints: {svc}.` },
+        { stage: "dns", title: "Does the name resolve?", html: `DNS: {dns}.` },
+        { stage: "app", title: "Next command", html: `<b>{next}</b> ({next.why}).` },
+      ],
+      whatIf: [
+        { label: "ImagePullBackOff", set: { pending: 0, pull: 1, seen: "shop-7d4b9c6f55-hq2wz   0/1   ImagePullBackOff   0   35s" }, step: 7, html: `It has a node now and stops at the next station: <b>{next}</b>. Still no logs to read.` },
+        { label: "CrashLoopBackOff", set: { pending: 0, crash: 1, seen: "shop-5f6d8b7c94-9wz4t   0/1   CrashLoopBackOff   3 (18s ago)   75s" }, step: 7, html: `The container ran: <b>{next}</b> has its last words.` },
+        { label: "CrashLoopBackOff + OOMKilled", set: { pending: 0, crash: 1, oom: 1, seen: "shop-66b8d5c7f9-p3n6m   0/1   CrashLoopBackOff   4 (30s ago)   2m" }, step: 7, html: `Same STATUS as before, another cause: the OOM question comes first because the log will show no error: <b>{next}</b>.` },
+        { label: "Running 0/1", set: { pending: 0, notready: 1, seen: "shop-84c7d9f6b5-tn8vq   0/1   Running   0   2m" }, step: 7, html: `No restarts, not Ready: <b>{next}</b>.` },
+        { label: "all Pods 1/1, clients fail", set: { pending: 0, noend: 1, seen: "shop-5c8f6d7b96-w7j2r   1/1   Running   0   5m" }, step: 7, html: `The Pod list is green. Go on to the Service: <b>{next}</b>.` },
+        { label: "endpoints fine, \"bad address\"", set: { pending: 0, nodns: 1, seen: "shop-5c8f6d7b96-w7j2r   1/1   Running   0   5m" }, step: 7, html: `The Service has endpoints; the client cannot find its name: <b>{next}</b>.` },
+        { label: "everything fine, HTTP 500", set: { pending: 0, seen: "shop-5c8f6d7b96-w7j2r   1/1   Running   0   5m" }, step: 7, html: `Every station passed. The request reaches the app and the app fails: <b>{next}</b>.` },
+      ],
+      whatIfReset: "Back to the Pending Pod",
+      whatIfHint: "Pick what kubectl get pods shows. The first station that says yes is highlighted; the rows after it are not looked at.",
+      why: [
+        `<b>Why this order?</b> It is the order in which things happen to a Pod. A later station cannot fail before an earlier one has passed.`,
+        `<b>Why describe before logs?</b> For the first two stations there is no container, so no log. And <code>describe</code> costs one command and shows state, exit codes and events together.`,
+        `<b>Why stop at the first yes?</b> Symptoms further down are consequences. A Pending Pod also has "no endpoints": fixing the Service would change nothing.`,
+      ],
+      again: [
+        { href: "#debug-2", label: "Scene, steps 2 to 13", note: "the same order, on one app." },
+        { href: "../03-networking/03-07-dns-troubleshooting.html#playbook", label: "03-07: DNS playbook", note: "the next level of the DNS question." },
+        { href: "../02-workloads/02-04-pod-lifecycle-exec.html#phases", label: "02-04: Pod phases", note: "what STATUS is made of." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

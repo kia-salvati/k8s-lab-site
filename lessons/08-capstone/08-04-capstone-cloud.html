@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08-04 · Ship it to a managed cloud cluster</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods: blue. What you ask for (files, budget): orange. Running, healthy, deleted on purpose: green.
+       Control plane, VMs, disks, CLIs: gray. Load balancer and visitors: pink. Red: an unhealthy backend, and money leaking. */
+    .cost { border-left-width: 6px; }
+    .cost strong:first-child { font-size: 1.05rem; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    table.cmp td:first-child { white-space: nowrap; font-weight: 600; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="08-01-capstone-design.html">08-01 Design</a>
+  <a href="08-02-capstone-kind.html">08-02 Build on kind</a>
+  <a href="08-03-capstone-ingress-tls-scale.html">08-03 TLS + scale</a>
+  <a href="08-04-capstone-cloud.html">08-04 Cloud</a>
+  <a href="08-05-capstone-pwa.html">08-05 PWA + wrap-up</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 08 · Lesson 04 · ~120 min · optional hands-on</span>
+  <h1>Ship it to a managed cloud cluster</h1>
+  <p class="lede">The same files that run on kind, on a rented cluster with a real load balancer, a real disk and a real bill. The main path is <b>GKE</b>, the book's cloud; <b>LKE</b> and <b>EKS</b> are shown next to it.
+    You will change two lines of YAML, meet one thing kind never showed you, and then do the most important part: <b>take all of it down and prove that nothing billable is left</b>.</p>
+
+  <div class="callout warn cost" id="cost-warning">
+    <strong>💸 Cost box: read this before anything else</strong>
+    <p><b>The hands-on of this lesson costs real money</b>, per hour, from the moment the cluster exists until the last piece of it is deleted, whether you use it or not. This lesson adds two billed things that <a href="../01-big-picture/01-05-cluster-cloud.html#cost-warning">lesson 01-05</a> did not have: a <b>cloud load balancer</b> (the Gateway) and a <b>persistent disk</b> (the database's claim).</p>
+    <ul>
+      <li><b>It is optional.</b> Everything up to here ran on kind for free. Read the lesson either way; do the hands-on only if you accept the cost.</li>
+      <li><b>Set a budget alert first</b> (<a href="#budget">section 4</a>). An alert is an email, not a limit: it does not stop anything.</li>
+      <li><b>Plan one sitting.</b> Create, ship, test, tear down: two to four hours. <a href="#estimate">Section 4</a> estimates what that costs, and what a forgotten weekend costs.</li>
+      <li><b>Deleting the cluster is not enough, and the order matters.</b> Delete the app first, so that Kubernetes removes the load balancer and the disk; then the cluster; then check. <a href="#teardown">Section 10</a> is mandatory.</li>
+      <li>Use a <b>blank project</b> (GKE) made only for this. Deleting the whole project is the one teardown that cannot miss anything.</li>
+      <li>Providers may restrict sign-up or services by country or region. Check a provider's terms before you plan around it.</li>
+    </ul>
+  </div>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the same manifests, a budget</span>
+    <span class="chip c-workload">your workload: the app's Pods</span>
+    <span class="chip c-actual">actual state: Ready, healthy, 200</span>
+    <span class="chip c-plumbing">plumbing: control plane, node VMs, disk, CLIs</span>
+    <span class="chip c-extnet">external traffic: the cloud load balancer, visitors</span>
+    <span class="chip c-fail">failure: an unhealthy backend, and money leaking</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 3 (a hosted cluster on GKE) and the GKE parts of chapters 7, 8 and 11 (a cloud load balancer, a cloud StorageClass). The book's cluster is regional, made in the console; here: zonal, made with <code>gcloud</code>, because a zonal cluster's fee is covered by GKE's free tier (<a href="../01-big-picture/01-05-cluster-cloud.html#cost">01-05</a>) and a command can be repeated. LKE and EKS are course additions.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="ship-flow">1. See it: rent, ship, find the cloud's surprise, give it all back</h2>
+  <div class="card">
+    <div id="ship-scene"></div>
+    <p class="muted small">"Billed" counts the <b>kinds</b> of things on your bill at that step (control plane, VMs, disk, load balancer), not an amount. Steps 7 and 8 are the reason this lesson exists.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Portable, almost</h4><p>Deployments, Services, the StatefulSet, the policies, the HPA: not one line changes. What changes is where Kubernetes meets the cloud: the GatewayClass, the StorageClass, and how the load balancer checks health.</p></div>
+    <div class="card"><h4>Objects that cost money</h4><p>A Gateway is a load balancer. A PersistentVolumeClaim is a disk. They are created by controllers inside the cluster, in <b>your</b> cloud account, and they are billed on their own lines.</p></div>
+    <div class="card"><h4>Teardown is a skill</h4><p>The controllers that create cloud resources are also the ones that delete them. Kill the cluster first and nobody is left to clean up.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>"It works on my kind cluster" is the new "it works on my machine". Real clusters have zones, cloud identities, load balancers with their own health checks, disks that outlive Pods and prices.</p></div>
+    <div class="card"><h4>Why do it once</h4><p>Because the differences are few and specific, and you only believe that after you have seen the same <code>kubectl apply -k</code> work on both. And because a clean teardown is something to practice before it matters.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every job that says "Kubernetes" means a managed service: GKE, EKS, AKS, or a smaller provider. The orphaned load balancer and the unattached disk are the two classic lines on a cloud bill nobody can explain.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="differences">3. What changes between kind and a cloud</h2>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>Seam</th><th>kind</th><th>GKE (the book's)</th><th>What you change</th></tr>
+      <tr><td>The way in</td><td>GatewayClass <code>cloud-provider-kind</code>: an Envoy container next to the cluster</td><td>GatewayClass <code>gke-l7-global-external-managed</code>: a Google global external Application Load Balancer</td><td><b>one line</b>: <code>gatewayClassName</code></td></tr>
+      <tr><td>Backend health</td><td>the proxy trusts the Pods' readiness</td><td>the load balancer runs <b>its own</b> health check per Service: <code>GET /</code> by default</td><td><b>one object</b>: a <code>HealthCheckPolicy</code> for <code>api</code></td></tr>
+      <tr><td>The disk</td><td>StorageClass <code>standard</code>: a directory on one node (local-path)</td><td>default StorageClass <code>standard-rwo</code>: a Persistent Disk through the CSI driver <code>pd.csi.storage.gke.io</code>, made in the Pod's zone (<code>WaitForFirstConsumer</code>)</td><td>nothing: the claim names no class and takes the default</td></tr>
+      <tr><td>NetworkPolicy</td><td>enforced by kindnet (kind ≥ v0.24.0)</td><td>enforced only with <b>Dataplane V2</b> (or the older network-policy add-on)</td><td>a flag when you create the cluster</td></tr>
+      <tr><td>Metrics for the HPA</td><td>you install metrics-server</td><td>built in</td><td>nothing</td></tr>
+      <tr><td>Nodes' CPUs</td><td>every node reports your whole machine</td><td>real: an <code>e2-standard-2</code> has 2 vCPUs, about 1.9 allocatable</td><td>the capacity sum of <a href="08-01-capstone-design.html#capacity">08-01</a> now counts</td></tr>
+      <tr><td>TLS</td><td>private CA from cert-manager</td><td>the same works; with a real domain: an ACME issuer (<a href="08-03-capstone-ingress-tls-scale.html#acme">08-03</a>)</td><td>nothing, or <code>issuerRef</code></td></tr>
+      <tr><td>Who you are</td><td>a client certificate in your kubeconfig</td><td>your Google account, through an exec plugin and IAM</td><td><a href="#identity">section 6</a></td></tr>
+    </table>
+  </div>
+  <p class="code-label">kustomization.yaml of this lesson: everything from <a href="08-03-capstone-ingress-tls-scale.html">08-03</a>, plus the two cloud lines</p>
+  <pre class="code"><span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">namespace</span>: links-prod
+<span class="k">resources</span>:
+- ../08-03_capstone_ingress_tls_scale       <span class="cm"># prod + TLS + Gateway + HPA + PDBs, unchanged</span>
+- healthcheck.yaml
+<span class="k">patches</span>:
+- <span class="k">target</span>: { kind: Gateway, name: links }
+  <span class="k">patch</span>: |-
+    - op: replace
+      path: /spec/gatewayClassName
+      value: gke-l7-global-external-managed</pre>
+  <p class="code-label">healthcheck.yaml (GKE only)</p>
+  <pre class="code"><span class="k">apiVersion</span>: networking.gke.io/v1
+<span class="k">kind</span>: HealthCheckPolicy
+<span class="k">metadata</span>: { name: api }
+<span class="k">spec</span>:
+  <span class="k">default</span>:
+    <span class="k">config</span>:
+      <span class="k">type</span>: HTTP
+      <span class="k">httpHealthCheck</span>: { requestPath: /rest/health }
+  <span class="k">targetRef</span>: { group: "", kind: Service, name: api }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>patches: replace gatewayClassName</td><td>the third layer of the stack (base → prod → edge → cloud) changes one value</td><td>the value from <a href="08-03-capstone-ingress-tls-scale.html">08-03</a></td><td>The class must exist: <code>kubectl get gatewayclass</code>. On GKE the Gateway API must be enabled on the cluster.</td></tr>
+      <tr><td>HealthCheckPolicy.targetRef</td><td>the Service whose backends this check is for</td><td>none</td><td>A policy attaches to a <b>Service</b>, in the same Namespace. It is a GKE resource: on another cluster the API server rejects it ("no matches for kind").</td></tr>
+      <tr><td>config.httpHealthCheck.requestPath</td><td>the path the load balancer's probers request on every backend Pod</td><td><code>/</code></td><td>The API answers 404 on <code>/</code> (no such short code). The load balancer marks every Pod unhealthy and answers <b>503</b> itself, while <code>kubectl get pods</code> shows everything Ready. <code>web</code> answers 200 on <code>/</code> and needs no policy.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The probers and the traffic of a GKE Application Load Balancer reach the Pods directly on port 8080 (container-native load balancing) from Google's ranges, not from a Pod. The policies <code>web-in</code> and <code>api-in</code> allow port 8080 from anyone, so they pass. The fields of <code>HealthCheckPolicy</code> are written from the GKE documentation and not yet run for this course.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="cost">4. What is billed, and for how long</h2>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>Billed thing</th><th>Created by</th><th>Deleted by</th><th>Price</th></tr>
+      <tr><td>Control plane</td><td><code>gcloud container clusters create</code></td><td>deleting the cluster</td><td>US$0.10 per cluster per hour. A free tier of US$74.40 a month per billing account covers one zonal Standard or one Autopilot cluster (as read for <a href="../01-big-picture/01-05-cluster-cloud.html#cost">01-05</a> on 2026-11-25)</td></tr>
+      <tr><td>2 node VMs</td><td>the cluster's node pool</td><td>deleting the cluster</td><td>VM price per second, by machine type and region: look it up</td></tr>
+      <tr><td>Load balancer</td><td>the <b>Gateway</b> object, through GKE's Gateway controller: forwarding rules, proxies, backend services, network endpoint groups</td><td>deleting the <b>Gateway</b> while the cluster still runs</td><td>per forwarding rule per hour + per GB: look it up</td></tr>
+      <tr><td>Persistent disk</td><td>the <b>PVC</b> <code>data-db-0</code>, through the CSI driver</td><td>deleting the <b>PVC</b> (reclaim policy <code>Delete</code>) while the cluster still runs</td><td>per GB per month, attached or not: look it up</td></tr>
+      <tr><td>Node boot disks, traffic out, logs</td><td>the node pool; your visitors; GKE's logging</td><td>the cluster; nothing; retention</td><td>small for one sitting; the pricing calculator has them</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Only the control plane fee is given as a number, with its source and date. Everything else depends on type, region and month: use the provider's pricing calculator and the console's estimate. Sources at the end of the page.</p>
+
+  <h3 id="estimate">An estimate, with every assumption labeled</h3>
+  <div class="formula wrap rule" id="cost-rule">
+    <span class="eq"><span class="s-fail" data-sym="cost">cost</span> = ( <span class="s-plumbing" data-sym="fee">control plane fee</span> + <span class="s-plumbing" data-sym="vms">nodes × node price</span> + <span class="s-extnet" data-sym="lb">load balancer</span> + <span class="s-plumbing" data-sym="disk">disk</span> ) per hour × <span class="s-spec" data-sym="hours">hours it exists</span></span>
+  </div>
+  <p class="muted small">The panel uses the published fee of US$0.10 per hour and three <b>assumed</b> prices, marked A1 to A3: US$0.07 per node per hour (A1), US$0.03 per hour for the load balancer (A2), US$1.00 per month for the small disk (A3). They are round numbers for the arithmetic, not quotes. Replace them with your region's before you believe the total.</p>
+
+  <h3 id="budget">The budget alert</h3>
+  <pre class="code"><span class="pr">$ </span>gcloud billing accounts list                                   <span class="cm"># your billing account ID</span>
+<span class="pr">$ </span>gcloud billing budgets create --billing-account=&lt;ACCOUNT_ID&gt; --display-name="k8s-lab capstone" \
+    --budget-amount=10USD --threshold-rule=percent=0.5 --threshold-rule=percent=0.9
+<span class="pr">$ </span>gcloud billing budgets list --billing-account=&lt;ACCOUNT_ID&gt;     <span class="cm"># it is there</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>--budget-amount</td><td>the amount the thresholds are a share of</td><td>Pick an amount you would not mind losing. The currency must be your billing account's.</td></tr>
+      <tr><td>--threshold-rule=percent=0.5</td><td>send an email to the billing admins when actual cost passes 50 % of the amount</td><td>Repeat the flag for more thresholds.</td></tr>
+      <tr><td>(what it does not do)</td><td>stop or delete anything</td><td><b>A budget is an alarm, not a brake.</b> Cost data also arrives hours late. Your teardown is the brake.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Or in the console: Billing → Budgets &amp; alerts → Create budget. LKE: Akamai's Cloud Manager has account-level billing alerts. EKS: AWS Budgets (<code>aws budgets create-budget</code>). Command from the gcloud reference; not run for this course.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="gke">5. GKE: the cluster for the capstone</h2>
+  <pre class="code"><span class="pr">$ </span>gcloud projects create &lt;PROJECT_ID&gt; &amp;&amp; gcloud config set project &lt;PROJECT_ID&gt;     <span class="cm"># a blank project; link billing to it</span>
+<span class="pr">$ </span>gcloud services enable container.googleapis.com
+<span class="pr">$ </span>gcloud container clusters create links \
+    --zone=europe-west1-b \
+    --release-channel=regular \
+    --num-nodes=2 --machine-type=e2-standard-2 --disk-size=30 \
+    --enable-dataplane-v2 \
+    --gateway-api=standard \
+    --workload-pool=&lt;PROJECT_ID&gt;.svc.id.goog
+<span class="pr">$ </span>gcloud container clusters get-credentials links --zone=europe-west1-b
+<span class="pr">$ </span>kubectl config current-context
+<span class="out">gke_&lt;PROJECT_ID&gt;_europe-west1-b_links</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th><th>Why here / what breaks without it</th></tr>
+      <tr><td>--zone</td><td>a <b>zonal</b> cluster: one control plane, nodes in one zone</td><td>none: zone or region required</td><td>The book's cluster is regional (three zones). Zonal: the fee is covered by the free tier, and <code>--num-nodes</code> means what it says. With <code>--region</code> it is <b>per zone</b>: 2 would give 6 VMs (<a href="../01-big-picture/01-05-cluster-cloud.html#regional-zonal">01-05</a>).</td></tr>
+      <tr><td>--release-channel=regular</td><td>Google upgrades the cluster along this channel</td><td><code>regular</code></td><td>The book uses Rapid to get the newest version. For an app you want to keep running, Regular.</td></tr>
+      <tr><td>--num-nodes, --machine-type</td><td>2 VMs with 2 vCPUs and 8 GB each</td><td>3 nodes of <code>e2-medium</code></td><td>The capacity sum at 6 API Pods asks for 1750m; two such nodes give about 3.8 CPUs minus GKE's own Pods. Check with <code>kubectl describe node</code>.</td></tr>
+      <tr><td>--disk-size=30</td><td>each node's boot disk, in GB</td><td>100</td><td>Smaller boot disks, smaller bill. 30 GB holds the images of this app.</td></tr>
+      <tr><td>--enable-dataplane-v2</td><td>the eBPF data plane, which enforces NetworkPolicies</td><td>off on Standard clusters</td><td>Without it the seven policies are stored and <b>ignored</b>: the "no enforcer" failure of <a href="../07-beyond-the-book/07-07-networkpolicy.html#enforcement">07-07</a>. Cannot be switched on later.</td></tr>
+      <tr><td>--gateway-api=standard</td><td>installs the Gateway API CRDs and GKE's GatewayClasses</td><td>off on Standard clusters</td><td><code>kubectl get gatewayclass</code> is empty and the Gateway is never Accepted.</td></tr>
+      <tr><td>--workload-pool</td><td>turns on Workload Identity Federation for GKE</td><td>off on Standard clusters</td><td>Pods could only use the node's service account for cloud APIs (<a href="#identity">section 6</a>).</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; here</b> The book creates <code>gke-tkb</code> in the console: Standard, regional, Rapid channel, one node per zone (<a href="../01-big-picture/01-05-cluster-cloud.html#gke">01-05</a>). Here: zonal, two bigger nodes, three features switched on that the book's examples never needed. Autopilot would also work and has all three on by default; it bills per Pod request, and its admission rules may adjust your requests. The lab uses Standard so that the nodes are yours to look at.</div>
+  <h3 id="storage">The cloud's StorageClasses</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get storageclass
+<span class="out">NAME                     PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+premium-rwo              pd.csi.storage.gke.io   Delete          WaitForFirstConsumer   true                   5m
+standard                 kubernetes.io/gce-pd    Delete          Immediate              true                   5m
+standard-rwo (default)   pd.csi.storage.gke.io   Delete          WaitForFirstConsumer   true                   5m</span></pre>
+  <p class="muted small">Example output; the list differs by GKE version. <code>standard-rwo</code> is the default for ReadWriteOnce claims: a balanced Persistent Disk, created in the zone where the Pod is scheduled. <code>RECLAIMPOLICY Delete</code> is what makes the teardown work: deleting the claim deletes the disk. A cloud may round a small claim up to its minimum disk size, and bills the disk's size, not the claim's. A class with <code>Retain</code> keeps the disk, and the bill (<a href="../04-state-and-config/04-02-storage-hands-on.html#reclaim-chain">04-02</a>). The book calls the legacy <code>standard</code> class one "you shouldn't use" (<a href="../04-state-and-config/04-02-storage-hands-on.html#classes">04-02</a>).</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="identity">6. Identity: three kinds of "who"</h2>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>Who</th><th>Proves it with</th><th>Gets rights from</th><th>Good to know</th></tr>
+      <tr><td>You</td><td>your Google account. kubectl calls the exec plugin <code>gke-gcloud-auth-plugin</code> for a short-lived token (<a href="../01-big-picture/01-05-cluster-cloud.html#auth-plugin">01-05</a>)</td><td><b>IAM</b> first (<code>roles/container.admin</code>, <code>roles/container.developer</code>, …), then <b>Kubernetes RBAC</b> inside the cluster. Either one can allow</td><td>The project owner is cluster-admin. Give colleagues a narrow IAM role plus RoleBindings on their Google identity (<a href="../05-api-and-security/05-10-isolation-iam-audit.html#iam">05-10</a>, <a href="../05-api-and-security/05-02-rbac.html">05-02</a>).</td></tr>
+      <tr><td>The nodes</td><td>the node pool's <b>Google service account</b></td><td>IAM roles on that account: pull images from Artifact Registry, write logs and metrics</td><td>The default is the Compute Engine default account, which is usually too powerful. Production: a dedicated account with the minimal node role.</td></tr>
+      <tr><td>A Pod</td><td>its <b>Kubernetes ServiceAccount</b> token, exchanged for a Google token: Workload Identity Federation for GKE</td><td>an IAM binding on the principal <code>…/subject/ns/&lt;namespace&gt;/sa/&lt;serviceaccount&gt;</code></td><td>No key file, no Secret. Without it a Pod that calls a Google API would use the node's identity: every Pod on the node, the same rights.</td></tr>
+    </table>
+  </div>
+  <p>The Short links Pods call no cloud API, and mount no token (<code>automountServiceAccountToken: false</code>): they need nothing here. The first thing that would is the missing piece of the design, a backup: a CronJob that runs <code>pg_dump</code> and uploads to a bucket. Its identity, without any key:</p>
+  <pre class="code"><span class="pr">$ </span>kubectl -n links-prod create serviceaccount backup
+<span class="pr">$ </span>gcloud storage buckets add-iam-policy-binding gs://&lt;BUCKET&gt; --role=roles/storage.objectCreator \
+    --member="principal://iam.googleapis.com/projects/&lt;PROJECT_NUMBER&gt;/locations/global/workloadIdentityPools/&lt;PROJECT_ID&gt;.svc.id.goog/subject/ns/links-prod/sa/backup"</pre>
+  <p class="muted small">Read it right to left: Pods that run as ServiceAccount <code>backup</code> in Namespace <code>links-prod</code> of this project's clusters may create objects in that one bucket. Nothing else, nobody else. This is shown as the pattern and is not a step of the lab (a bucket is one more thing to pay for and delete). The same idea elsewhere: EKS Pod Identity or IAM roles for service accounts; on LKE there is no cloud IAM for Pods, so cloud credentials are a Secret.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="alternatives">7. The same on LKE and EKS (course additions)</h2>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th></th><th>GKE (the book's)</th><th>LKE (Akamai)</th><th>EKS (AWS)</th></tr>
+      <tr><td>Create</td><td><code>gcloud container clusters create links …</code> (section 5)</td><td><code>linode-cli lke cluster-create --label links --region &lt;region&gt; --k8s_version &lt;version&gt; --node_pools.type g6-standard-2 --node_pools.count 2</code></td><td><code>eksctl create cluster --name links --region &lt;region&gt; --nodes 2 --node-type t3.large</code></td></tr>
+      <tr><td>Default StorageClass</td><td><code>standard-rwo</code>, reclaim <code>Delete</code></td><td><code>linode-block-storage-retain</code>: reclaim <b>Retain</b>. Deleting the claim keeps the volume and the bill. Name <code>linode-block-storage</code> in the claim template, or delete volumes by hand. Volumes have a minimum size: a 1Gi claim is billed as the minimum</td><td>needs the <b>EBS CSI driver</b> add-on and a StorageClass for it marked default (EKS Auto Mode brings its own). The old <code>gp2</code> class alone leaves the claim Pending</td></tr>
+      <tr><td>The way in</td><td>built-in Gateway controller; one line</td><td>no built-in Gateway controller: install one (for example Envoy Gateway). Its proxy is exposed by a Service of type LoadBalancer = one <b>NodeBalancer</b></td><td>install a Gateway controller (AWS Load Balancer Controller, or another behind a Network Load Balancer)</td></tr>
+      <tr><td>Health of backends</td><td><code>HealthCheckPolicy</code></td><td>the in-cluster proxy uses Pod readiness: nothing to add</td><td>depends on the controller (target-group health check settings)</td></tr>
+      <tr><td>NetworkPolicy</td><td>with Dataplane V2</td><td>enforced by the cluster's CNI plugin</td><td>the VPC CNI's network policy support must be switched on</td></tr>
+      <tr><td>Pod identity</td><td>Workload Identity Federation</td><td>none</td><td>EKS Pod Identity</td></tr>
+      <tr><td>Leftovers to look for</td><td>forwarding rules, backend services, network endpoint groups, disks, addresses</td><td>NodeBalancers, <b>volumes</b></td><td>load balancers, EBS volumes, the NAT gateway, CloudFormation stacks in <code>DELETE_FAILED</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small">The LKE and EKS columns are from each provider's documentation and general knowledge, with example node types; they were not run or re-read for this lesson and are the least verified part of it. Read the provider's page before you paste. The create and delete commands are those of <a href="../01-big-picture/01-05-cluster-cloud.html#lke">01-05</a>.</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How can the load balancer say 503 when all Pods are Ready?</h4><p>Two different judges. The kubelet's readiness probe asks <code>/rest/health</code>. The cloud load balancer has its own probers and its own path. If they disagree, the one in front wins. Always ask: who decides that this backend is healthy?</p></div>
+    <div class="card"><h4>Why delete the Gateway before the cluster?</h4><p>The load balancer was built by a controller that watches Gateway objects. Deleting the object is the only instruction to take it down. A deleted cluster sends no such instruction.</p></div>
+    <div class="card"><h4>Where does my data live now?</h4><p>On a Persistent Disk in one zone. If the node dies, the Pod is rescheduled in that zone and the disk follows. If the zone is down, so is the database: one more reason the design says "not highly available".</p></div>
+    <div class="card"><h4>What about a real domain?</h4><p>Point a DNS record at the Gateway's address, change <code>dnsNames</code>, the route host names and <code>DEFAULT_DOMAIN</code>, and use an ACME issuer. The Gateway's address changes when you recreate it: reserve a static address if the name must stay (and add it to the teardown list).</p></div>
+    <div class="card"><h4>Is Autopilot easier?</h4><p>Yes: no node pool to size, and Dataplane V2, Gateway API and Workload Identity are on. You pay per Pod request, so the requests of <a href="08-01-capstone-design.html#resources">08-01</a> become the bill directly.</p></div>
+    <div class="card"><h4>Can I keep it running?</h4><p>It is your money. Then add what the design left out before real users arrive: backups, a real domain with a public certificate, monitoring, and somebody who gets the alerts.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a managed cluster is NOT</strong>
+    Not managed apps: Google runs the control plane and patches the nodes; your Pods, your data and your bill are yours. Not automatically secure: three of the settings this app relies on are off by default on a Standard cluster. Not free of lock-in at the seams: the GatewayClass, the health check policy and the IAM binding are GKE's. The Kubernetes part moved without a change; that is the part the standard covers.
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="hands-on">9. Hands-on (optional): ship it</h2>
+  <p>Before you start: the budget alert exists (section 4), you have the teardown commands of section 10 open, and you know when you will run them: today.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl config current-context                       <span class="cm"># gke_…_links. NOT kind</span>
+<span class="pr">$ </span>kubectl get nodes -o wide                            <span class="cm"># 2 nodes, Ready</span>
+<span class="pr">$ </span>kubectl get gatewayclass                             <span class="cm"># gke-l7-global-external-managed is in the list</span>
+<span class="pr">$ </span>kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+<span class="pr">$ </span>kubectl -n cert-manager rollout status deployment cert-manager-webhook
+<span class="pr">$ </span>kubectl apply -k .                                   <span class="cm"># this lesson's kustomization.yaml</span>
+<span class="pr">$ </span>kubectl -n links-prod get pods,pvc
+<span class="out">…
+persistentvolumeclaim/data-db-0   Bound   pvc-a0b441ee-…   1Gi   RWO   standard-rwo   2m</span>
+<span class="pr">$ </span>kubectl -n links-prod get gateway links -w           <span class="cm"># a cloud load balancer takes a few minutes</span>
+<span class="out">NAME    CLASS                            ADDRESS         PROGRAMMED   AGE
+links   gke-l7-global-external-managed   203.0.113.80    True         4m</span>
+<span class="pr">$ </span>IP=$(kubectl -n links-prod get gateway links -o jsonpath='{.status.addresses[0].value}')
+<span class="pr">$ </span>kubectl -n links-prod get secret links-tls -o jsonpath='{.data.ca\.crt}' | base64 -d &gt; ca.crt
+<span class="pr">$ </span>curl -s --cacert ca.crt --resolve go.links.test:443:$IP https://go.links.test/rest/health
+<span class="out">{"status":"pass","version":"5.1.9", …}</span>
+<span class="pr">$ </span>kubectl -n links-prod exec deploy/web -- nc -zv -w 3 db 5432      <span class="cm"># the policies are enforced here too</span>
+<span class="out">nc: db (10.8.1.50:5432): Operation timed out</span></pre>
+  <p class="muted small"><b>Checks:</b> the claim is Bound with class <code>standard-rwo</code>; the Gateway has a public address; HTTPS answers <code>pass</code> through the cloud load balancer; <code>web</code> cannot reach the database. Then repeat the load test of <a href="08-03-capstone-ingress-tls-scale.html#hands-on">08-03, step 6</a>: this time the nodes' CPUs are real. Example output; the address is a documentation address.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. 503 from the load balancer, every Pod Ready (the scene's steps 4 and 5)</strong>
+    Leave <code>healthcheck.yaml</code> out of the kustomization (or delete the policy: <code>kubectl -n links-prod delete healthcheckpolicy api</code>) and wait a minute.
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-prod get pods -l app=api
+<span class="out">NAME                  READY   STATUS    RESTARTS   AGE
+api-6d5c8f7b9-kq2xw   1/1     Running   0          9m
+api-6d5c8f7b9-9hd5r   1/1     Running   0          9m</span>
+<span class="pr">$ </span>curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.crt --resolve go.links.test:443:$IP https://go.links.test/rest/health
+<span class="out">503</span>
+<span class="pr">$ </span>curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.crt --resolve app.links.test:443:$IP https://app.links.test/
+<span class="out">200</span>
+<span class="pr">$ </span>gcloud compute backend-services list --format="value(name)" | grep api
+<span class="pr">$ </span>gcloud compute backend-services get-health &lt;name&gt; --global
+<span class="out">      healthState: UNHEALTHY</span></pre>
+    Kubernetes says Ready, the front end works, the API does not. The load balancer's own check asks <code>GET /</code>; the API answers 404; the load balancer stops sending. <b>Fix:</b> apply the <code>HealthCheckPolicy</code> with <code>requestPath: /rest/health</code>; within a minute or two the backends are <code>HEALTHY</code> and the answer is 200. <span class="muted small">Example output, shortened.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. Policies that nobody enforces</strong>
+    On a cluster created <b>without</b> <code>--enable-dataplane-v2</code>, <code>kubectl get networkpolicy</code> lists all seven, and <code>kubectl -n links-prod exec deploy/web -- nc -zv -w 3 db 5432</code> prints <code>open</code>. Nothing warned you.
+    <b>Fix:</b> the data plane is chosen at creation: delete the cluster and create it with the flag. This is why the hands-on ends with the <code>nc</code> check and not with the list.
+  </div>
+  <div class="tryit">
+    <strong>C. The leftover (the scene's steps 7 and 8)</strong>
+    You run <code>gcloud container clusters delete links</code> first. The cluster list is empty. A day later:
+    <pre class="code"><span class="pr">$ </span>gcloud compute forwarding-rules list
+<span class="out">NAME                                  REGION  IP_ADDRESS     IP_PROTOCOL  TARGET
+gkegw1-x7k2-links-prod-links-…-https          203.0.113.80   TCP          gkegw1-x7k2-links-prod-links-…</span>
+<span class="pr">$ </span>gcloud compute disks list
+<span class="out">NAME              LOCATION        SIZE_GB  TYPE         STATUS
+pvc-a0b441ee-…    europe-west1-b  1        pd-balanced  READY</span></pre>
+    The controllers that would have removed them died with the cluster. <b>Fix:</b> delete each by name (<code>gcloud compute forwarding-rules delete</code>, then the target proxies, URL maps, backend services and network endpoint groups it pointed to; <code>gcloud compute disks delete</code>), or delete the whole project. <b>Prevention:</b> section 10, in its order. <span class="muted small">Example output; the generated names differ.</span>
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="teardown">10. Teardown: mandatory, in this order</h2>
+  <p>If you created a cloud cluster, you do this the same day. Four steps.</p>
+  <h3>Step 1: delete what the cluster created <i>in the cloud</i>, while the cluster can still clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config current-context                                   <span class="cm"># the cloud cluster, not kind</span>
+<span class="pr">$ </span>kubectl delete -k .                                              <span class="cm"># the Gateway (→ load balancer) and the Namespace with its PVC (→ disk)</span>
+<span class="pr">$ </span>kubectl get gateways,httproutes --all-namespaces                 <span class="cm"># No resources found</span>
+<span class="pr">$ </span>kubectl get services --all-namespaces | grep LoadBalancer        <span class="cm"># nothing</span>
+<span class="pr">$ </span>kubectl get persistentvolumeclaims --all-namespaces              <span class="cm"># No resources found</span>
+<span class="pr">$ </span>kubectl get persistentvolumes                                    <span class="cm"># No resources found: the disks are gone</span>
+<span class="pr">$ </span>gcloud compute forwarding-rules list                             <span class="cm"># wait until the load balancer has really disappeared</span></pre>
+  <p class="muted small">Deleting a Namespace waits for everything in it; a Gateway's load balancer takes a few minutes to disappear. Do not go on while any of these lists has a line. A PersistentVolume that stays <code>Released</code> has reclaim policy <code>Retain</code>: delete it and then its disk by hand.</p>
+  <h3>Step 2: delete the cluster</h3>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th></th><th>Command</th><th>Good to know</th></tr>
+      <tr><td>GKE</td><td><code>gcloud container clusters delete links --zone=europe-west1-b</code></td><td>Asks <code>(Y/n)</code>, takes a few minutes. Most certain: <code>gcloud projects delete &lt;PROJECT_ID&gt;</code> for the blank project.</td></tr>
+      <tr><td>LKE</td><td><code>linode-cli lke cluster-delete &lt;cluster-id&gt;</code></td><td>NodeBalancers and volumes are separate resources: step 3.</td></tr>
+      <tr><td>EKS</td><td><code>eksctl delete cluster --name links --region &lt;region&gt;</code></td><td>Also deletes the VPC stack and its NAT gateway. A load balancer that still exists makes the stack end in <code>DELETE_FAILED</code>.</td></tr>
+    </table>
+  </div>
+  <h3 id="nothing-left">Step 3: prove that nothing billable is left</h3>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th></th><th>Every one of these must come back empty</th></tr>
+      <tr><td>GKE</td><td><code>gcloud container clusters list</code> · <code>gcloud compute instances list</code> · <code>gcloud compute disks list</code> · <code>gcloud compute forwarding-rules list</code> · <code>gcloud compute backend-services list</code> · <code>gcloud compute network-endpoint-groups list</code> · <code>gcloud compute addresses list</code></td></tr>
+      <tr><td>LKE</td><td><code>linode-cli lke clusters-list</code> · <code>linode-cli linodes list</code> · <code>linode-cli nodebalancers list</code> · <code>linode-cli volumes list</code></td></tr>
+      <tr><td>EKS</td><td><code>eksctl get cluster --region &lt;region&gt;</code> · <code>aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE DELETE_FAILED</code> (no <code>eksctl-…</code>) · <code>aws elbv2 describe-load-balancers</code> · <code>aws ec2 describe-volumes --filters Name=status,Values=available</code> · <code>aws ec2 describe-nat-gateways --filter Name=state,Values=available</code></td></tr>
+    </table>
+  </div>
+  <h3>Step 4: come home, and write the receipt</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config use-context kind-k8s-lab
+<span class="pr">$ </span>kubectl config delete-context gke_&lt;PROJECT_ID&gt;_europe-west1-b_links     <span class="cm"># and delete-cluster / delete-user with the same name</span>
+<span class="pr">$ </span>kubectl config get-contexts                                            <span class="cm"># no cloud context left</span></pre>
+  <p>Then fill in the lab's <code>teardown-receipt.yaml</code>: provider, cluster name, date, and for each list of step 3 the number of lines it printed. Five zeros. The lab's checker reads it.</p>
+  <p class="muted small">Same pattern as <a href="../01-big-picture/01-05-cluster-cloud.html#teardown">01-05</a>, with the load balancer's parts added. The lists cover the usual leftovers, not every possible resource. The final proof is the provider's <b>billing page</b> a day later: yesterday's line items must stop. Commands from each provider's CLI reference; not run for this course yet.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The shipment on one page: what is rented, which Kubernetes object owns which billed thing, and the order of the teardown. Each number is a step of <a href="#ship-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Cost first: a budget alert (an alarm, not a brake), an estimate with labeled assumptions, one sitting, a teardown you know before you start.</li>
+      <li>The Kubernetes part moves unchanged. The seams to the cloud change: <code>gatewayClassName</code>, a health check policy for the load balancer, the default StorageClass.</li>
+      <li>GKE Standard needs three flags for this app: <code>--enable-dataplane-v2</code> (NetworkPolicy), <code>--gateway-api=standard</code>, <code>--workload-pool</code>.</li>
+      <li>The cloud load balancer has its own health check. Pods Ready + 503 = ask who else judges health.</li>
+      <li>A Gateway is a billed load balancer; a PVC is a billed disk. The objects own them: delete the objects first.</li>
+      <li>Identity: you through IAM and RBAC; nodes through their service account; Pods through Workload Identity, with no key files.</li>
+      <li>Teardown: app → wait → cluster → every list empty → context home → receipt. Then the billing page, a day later.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/08-04_capstone_cloud/</code></strong>
+    <b>Optional, and it costs money.</b> The README starts with the cost box. You set a budget alert, create the GKE cluster of section 5 (or use LKE or EKS), fill the two gaps (the cloud's GatewayClass, the health check path), ship the app with one <code>kubectl apply -k</code>, test it through the cloud load balancer, and do the four-step teardown.
+    <code>check.py</code> works on whichever cluster your current context points at: while the app is up it runs the app's checks plus the cloud Gateway and the cloud disk; after you deleted the app it checks that no Gateway, LoadBalancer Service, claim or volume is left before you delete the cluster; and at the end that no cloud context remains and your receipt of "nothing billable left" shows five zeros.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book; here</strong>
+    The book builds its hosted cluster on GKE (chapter 3: Standard, regional, <code>gke-tkb</code>, with the warning "This option costs money"), uses a cloud load balancer for Services and Ingress (chapters 7 and 8) and GKE's CSI StorageClasses (chapter 11), and tells you to delete the cluster when you finish. This lesson pulls those together for one app. The book: console, regional, an Ingress; here: <code>gcloud</code>, zonal, a Gateway, and a teardown that goes beyond deleting the cluster.
+    Added beyond the book: the cost estimate and budget alert, Dataplane V2 for NetworkPolicies, the health check policy, Workload Identity, LKE and EKS, the leftover drill and the receipt.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, chapter 3 (pages 30–33), chapter 7 (LoadBalancer Services), chapter 8, chapter 11 (GKE StorageClasses) ·
+      <a href="https://cloud.google.com/kubernetes-engine/pricing">Google Cloud: GKE pricing</a> (the fee and the free tier, as read for lesson <a href="../01-big-picture/01-05-cluster-cloud.html">01-05</a> on 2026-11-25; the page could not be re-read on 2026-12-02) ·
+      <a href="https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api">GKE: Gateway API</a> (the GatewayClasses; <code>gke-l7-global-external-managed</code> = "Global external Application Load Balancer"; read 2026-12-02) ·
+      <a href="https://docs.cloud.google.com/kubernetes-engine/docs/concepts/persistent-volumes">GKE: Persistent volumes</a> (<code>standard-rwo</code> the default for ReadWriteOnce, <code>pd.csi.storage.gke.io</code>, <code>WaitForFirstConsumer</code>, "Delete is the default policy"; read 2026-12-02) ·
+      <a href="https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity">GKE: Workload Identity Federation</a> (the pool <code>PROJECT_ID.svc.id.goog</code>, the principal <code>subject/ns/NAMESPACE/sa/SERVICEACCOUNT</code>; read 2026-12-02) ·
+      <a href="https://cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources">GKE: Configure Gateway resources using Policies</a> (HealthCheckPolicy) ·
+      <a href="https://cloud.google.com/kubernetes-engine/docs/concepts/dataplane-v2">GKE: Dataplane V2</a> ·
+      <a href="https://cloud.google.com/sdk/gcloud/reference/container/clusters/create">gcloud container clusters create</a> · <a href="https://cloud.google.com/sdk/gcloud/reference/billing/budgets/create">gcloud billing budgets create</a> ·
+      <a href="https://www.akamai.com/cloud/pricing/kubernetes">Akamai: Kubernetes pricing</a> · <a href="https://aws.amazon.com/eks/pricing/">AWS: EKS pricing</a>.
+      Nothing in this lesson was run: no cloud account was used to build the course. All outputs are example output.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="08-03-capstone-ingress-tls-scale.html"><small>◀ Back</small>08-03 · Ingress/Gateway, TLS and autoscaling</a>
+    <a class="next" href="08-05-capstone-pwa.html"><small>Next ▶</small>08-05 · The course's own PWA as a workload + wrap-up</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="08-04-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: budget → cluster → ship → the load balancer's own health check → identity → leftover → teardown (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (billed, ready, http, left) => ({ billed, ready, http, left });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const hide = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: true }]));
+    const req = (wire, phase) => ({ wire, packet: "req", count: 1, period: 2.4, phase: phase || 0 });
+    const no = (wire, phase) => ({ wire, packet: "no", count: 1, period: 2.4, phase: phase || 0 });
+    const DETAIL = [
+      `${S("sys", "$ gcloud billing budgets create --display-name=\"k8s-lab capstone\" \\\\")}
+      --budget-amount=10USD --threshold-rule=percent=0.5 …
+${S("sys", "an email at 50 % and 90 %. It stops nothing.")}
+${S("sys", "estimate: about US$0.27 per hour (3 prices assumed)")}`,
+      `${S("sys", "$ gcloud container clusters create links --zone=europe-west1-b \\\\")}
+    --num-nodes=2 --machine-type=e2-standard-2 \\\\
+    ${S("spec", "--enable-dataplane-v2 --gateway-api=standard")} \\\\
+    ${S("spec", "--workload-pool=&lt;PROJECT_ID&gt;.svc.id.goog")}
+${S("sys", "$ kubectl get nodes")}      ${S("ok", "2 nodes Ready")}   ${S("sys", "ROLES &lt;none&gt;")}`,
+      `${S("sys", "$ kubectl apply -k .")}     ${S("sys", "# 08-03's files + 2 cloud lines")}
+persistentvolumeclaim/data-db-0   ${S("ok", "Bound")}   1Gi   ${S("spec", "standard-rwo")}
+${S("sys", "$ gcloud compute disks list")}
+pvc-a0b441ee-…   europe-west1-b   1   pd-balanced   READY
+${S("sys", "the claim made a disk in your project")}`,
+      `gateway/links   203.0.113.80   ${S("ok", "PROGRAMMED True")}
+pod/api-…-kq2xw   ${S("ok", "1/1 Running")}     pod/api-…-9hd5r   ${S("ok", "1/1 Running")}
+${S("sys", "$ curl … https://go.links.test/rest/health")}
+${S("bad", "503")}      ${S("sys", "# the load balancer's own check: GET / → 404")}
+${S("sys", "$ gcloud compute backend-services get-health …")}   ${S("bad", "UNHEALTHY")}`,
+      `${S("spec", "kind: HealthCheckPolicy")}     ${S("sys", "# networking.gke.io/v1")}
+  targetRef: { kind: Service, name: api }
+  httpHealthCheck: { requestPath: ${S("spec", "/rest/health")} }
+${S("sys", "$ gcloud compute backend-services get-health …")}   ${S("ok", "HEALTHY")}
+${S("sys", "$ curl … https://go.links.test/rest/health")}       ${S("ok", "200")}`,
+      `${S("sys", "you")}    Google account → IAM role → RBAC   ${S("sys", "(exec plugin)")}
+${S("sys", "nodes")}  the node pool's service account    ${S("sys", "(pull images, logs)")}
+${S("sys", "Pods")}   KSA → Workload Identity → IAM      ${S("sys", "(no key file)")}
+principal://…/${S("spec", "&lt;PROJECT_ID&gt;.svc.id.goog")}/subject/ns/links-prod/sa/backup
+${S("sys", "the app's Pods need none: no token mounted")}`,
+      `${S("sys", "$ gcloud container clusters delete links --zone=europe-west1-b")}
+${S("sys", "$ gcloud container clusters list")}          ${S("sys", "# empty: looks done")}
+${S("sys", "$ gcloud compute forwarding-rules list")}
+${S("bad", "gkegw1-…-links-prod-links-…   203.0.113.80")}
+${S("sys", "$ gcloud compute disks list")}      ${S("bad", "pvc-a0b441ee-…   READY")}`,
+      `${S("sys", "1")} kubectl delete -k .        ${S("ok", "# Gateway → LB gone; PVC → disk gone")}
+${S("sys", "2")} gcloud container clusters delete links …
+${S("sys", "3")} clusters · instances · disks · forwarding-rules · addresses: ${S("ok", "empty")}
+${S("sys", "4")} kubectl config use-context kind-k8s-lab; delete the cloud context
+${S("ok", "teardown-receipt.yaml: 0 0 0 0 0")}`,
+    ];
+    K8sLab.scene($("ship-scene"), {
+      id: "ship", label: "You with gcloud and kubectl, a budget alert, and a visitor outside. Inside a cloud project: a GKE cluster with its managed control plane, two node VMs and the app's Pods, next to it the cloud load balancer and the persistent disk",
+      size: { w: 660, h: 540 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cloud", label: "Your cloud project", members: ["cluster", "lb", "disk"], narrow: { label: "Cloud project" } },
+        { id: "cluster", label: "GKE cluster", members: ["cp", "vm", "app"] },
+      ],
+      nodes: [
+        { id: "you", x: 90, y: 46, kind: "plumbing", icon: "kubectl", label: "You", sub: "gcloud + kubectl", labelAt: "right" },
+        { id: "bill", x: 330, y: 46, kind: "spec", icon: "table", label: "Budget alert", sub: "billing account", labelAt: "right" },
+        { id: "cp", x: 110, y: 290, kind: "plumbing", icon: "apiserver", label: "Control plane", sub: "managed, hidden" },
+        { id: "vm", x: 270, y: 290, kind: "plumbing", icon: "node", label: "2 node VMs", sub: "e2-standard-2" },
+        { id: "app", x: 430, y: 290, kind: "workload", icon: "pod", label: "Short links", sub: "the same manifests" },
+        { id: "lb", x: 270, y: 460, kind: "extnet", icon: "lb", label: "Load balancer", sub: "made by the Gateway" },
+        { id: "disk", x: 430, y: 460, kind: "plumbing", icon: "volume", label: "Persistent disk", sub: "made by the PVC" },
+        { id: "visitor", x: 590, y: 460, kind: "extnet", icon: "client", label: "Visitor" },
+      ],
+      wires: [
+        { id: "you-cp", from: "you", to: "cp", labelOffset: [40, 0] },
+        { id: "cp-vm", from: "cp", to: "vm", dashed: true },
+        { id: "vm-app", from: "vm", to: "app", dashed: true },
+        { id: "lb-app", from: "lb", to: "app", labelAt: 0.5, labelOffset: [-46, 0] },
+        { id: "app-disk", from: "app", to: "disk", labelAt: 0.5, labelOffset: [40, 0] },
+        { id: "v-lb", from: "visitor", to: "lb", via: [[590, 530], [270, 530]], labelOffset: [0, -12], narrow: {} },
+      ],
+      packets: {
+        cmd: { kind: "spec", label: "what you ask for" },
+        req: { kind: "extnet", label: "a request, a health check" },
+        no: { kind: "fail", label: "unhealthy, or still billed" },
+      },
+      metrics: [
+        { id: "billed", label: "Billed kinds" },
+        { id: "ready", label: "Pods Ready", kind: "actual" },
+        { id: "http", label: "HTTPS says" },
+        { id: "left", label: "Leftovers" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: hide("cp", "vm", "app", "lb", "disk", "visitor") },
+      steps: [
+        { name: "Budget", title: "Before anything exists: an alarm and an estimate",
+          body: ["Nothing is rented yet. Now is the cheap moment to decide what this may cost.", "A <b>budget alert</b> emails you at 50 % and 90 % of an amount you choose. It does not stop anything.", "An <b>estimate</b>: fee + nodes + load balancer + disk, per hour, times the hours you plan. The panel in section 4 does it."],
+          metrics: nums(0, "–", "–", 0), detail: DETAIL[0],
+          state: { focus: ["you", "bill"], nodes: { bill: okB("alert set") } } },
+        { name: "Create", title: "Rent the cluster: a hidden control plane and two VMs",
+          body: ["One command. Google builds the control plane and two node VMs and writes a context into your kubeconfig.", "Three flags switch on what this app relies on: <b>Dataplane V2</b> for NetworkPolicies, the <b>Gateway API</b>, and the <b>workload pool</b> for Pod identity.", "From this moment two kinds of things are billed, used or not."],
+          changes: [["+", "control plane (fee)"], ["+", "2 node VMs"]],
+          metrics: nums(2, "–", "–", 0), detail: DETAIL[1],
+          state: { focus: ["you", "cp", "vm"], nodes: { cp: { hidden: false, ...okB("managed") }, vm: { hidden: false, ...okB("Ready") } }, wires: { "you-cp": quiet("gcloud") },
+            flows: [{ wire: "you-cp", packet: "cmd", count: 1, period: 2.4 }] } },
+        { name: "Ship", title: "The same files; the claim becomes a cloud disk",
+          body: ["<code>kubectl apply -k</code> with the files of 08-03 and two cloud lines.", "The StatefulSet's claim names no StorageClass. The cluster's default, <code>standard-rwo</code>, has the CSI driver create a <b>Persistent Disk</b> in the Pod's zone.", "The Pods start exactly as on kind. A third kind of thing is on the bill."],
+          changes: [["+", "the app in <code>links-prod</code>"], ["+", "a persistent disk"]],
+          metrics: nums(3, "6/6", "–", 0), detail: DETAIL[2],
+          state: { focus: ["you", "cp", "app", "disk"], nodes: { cp: { hidden: false }, vm: { hidden: false }, app: { hidden: false, ...okB("6/6 Ready") }, disk: { hidden: false, ...okB("Bound · standard-rwo") } },
+            wires: { "you-cp": quiet("apply -k"), "app-disk": quiet("PVC") }, flows: [{ wire: "you-cp", packet: "cmd", count: 1, period: 2.4 }] } },
+        { name: "503", tag: "problem", title: "The cloud's surprise: every Pod Ready, and the load balancer says 503",
+          body: ["The Gateway is Programmed and has a public address. The front end loads. The API answers <b>503</b>.", "The cloud load balancer does not ask Kubernetes whether a Pod is Ready. It runs its own health check: <code>GET /</code>. The API has no page at <code>/</code> and answers 404.", "The load balancer marks every API Pod unhealthy and answers for them. kind's proxy never did this."],
+          changes: [["+", "a cloud load balancer"], ["!", "api backends: UNHEALTHY"]],
+          metrics: nums(4, "6/6", bad("503"), 0), detail: DETAIL[3],
+          state: { focus: ["visitor", "lb", "app"], nodes: { cp: { hidden: false }, vm: { hidden: false }, app: { hidden: false, ...okB("6/6 Ready") }, disk: { hidden: false }, visitor: { hidden: false }, lb: { hidden: false, ...failB("api: unhealthy") } },
+            wires: { "lb-app": { tone: "fail", ...quiet("GET / → 404") } }, flows: [req("v-lb"), no("lb-app")] } },
+        { name: "Health", tag: "fix", title: "Fix: tell the load balancer where health lives",
+          body: ["A <code>HealthCheckPolicy</code> attached to the Service <code>api</code>: check <code>/rest/health</code>, the path the readiness probe already uses.", "A minute or two later the backends are healthy and the API answers 200 through the cloud's load balancer, over HTTPS.", "Whenever something in front of your Pods has its own health check, point it at the same endpoint as the readiness probe."],
+          changes: [["+", "HealthCheckPolicy <code>api</code>"], ["~", "503 → 200"]],
+          metrics: nums(4, "6/6", "200", 0), detail: DETAIL[4],
+          state: { focus: ["visitor", "lb", "app"], nodes: { cp: { hidden: false }, vm: { hidden: false }, app: { hidden: false, ...okB("6/6 Ready") }, disk: { hidden: false }, visitor: { hidden: false }, lb: { hidden: false, ...okB("healthy") } },
+            wires: { "lb-app": quiet("/rest/health") }, flows: [req("v-lb"), req("lb-app", 0.5)] } },
+        { name: "Identity", tag: "technique", title: "Three kinds of \"who\": you, the nodes, the Pods",
+          body: ["<b>You</b> are your Google account: IAM lets you in, RBAC decides inside.", "The <b>nodes</b> act as a Google service account, to pull images and write logs.", "A <b>Pod</b> that needs a cloud API gets an identity from its Kubernetes ServiceAccount, through Workload Identity: an IAM binding, no key file. This app's Pods need none, and mount no token."],
+          metrics: nums(4, "6/6", "200", 0), detail: DETAIL[5],
+          state: { nodes: { cp: { hidden: false, badge: "IAM + RBAC" }, vm: { hidden: false, badge: "node service account" }, app: { hidden: false, badge: "no cloud rights" }, disk: { hidden: false }, visitor: { hidden: false }, lb: { hidden: false } },
+            flows: [req("v-lb"), req("lb-app", 0.5)] } },
+        { name: "Leftover", tag: "problem", title: "You delete the cluster first, and two things stay on the bill",
+          body: ["Done for today. <code>gcloud container clusters delete</code>. The cluster list is empty.", "The load balancer and the disk were made by controllers <b>inside</b> the cluster, when they saw a Gateway and a claim. Those controllers are gone, and nobody told the cloud to remove what they made.", "Both keep billing, every hour, with no cluster anywhere in sight."],
+          changes: [["-", "the cluster"], ["!", "load balancer and disk: orphaned"]],
+          metrics: nums(bad(2), "–", "–", bad(2)), detail: DETAIL[6],
+          state: { focus: ["lb", "disk", "bill"], groups: { cloud: { tone: "fail", label: "Your cloud project · still billed", narrow: { label: "Still billed" } } },
+            nodes: { lb: { hidden: false, ...failB("orphaned") }, disk: { hidden: false, ...failB("orphaned") }, bill: { badge: "the bill grows" } } } },
+        { name: "Teardown", tag: "fix", title: "Fix: the app first, then the cluster, then prove it",
+          body: ["<b>1.</b> <code>kubectl delete -k .</code> while the cluster lives: the Gateway takes its load balancer with it, the claim its disk. Wait until the lists are empty.", "<b>2.</b> Delete the cluster. <b>3.</b> List everything that can cost money: all empty.", "<b>4.</b> Context back to kind, and five zeros in the receipt. Tomorrow, one look at the billing page."],
+          changes: [["-", "load balancer, disk, VMs, control plane"], ["~", "billed kinds 4 → 0"]],
+          metrics: nums(0, "–", "–", 0), detail: DETAIL[7],
+          state: { focus: ["you", "bill"], nodes: { bill: okB("nothing billable left"), you: okB("receipt: 0 0 0 0 0") } } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "08-04");
+
+  /* ── 4. the cost estimate: a "👁 See it" explainer (figure kind "ladder"). One published price, three assumed ones ── */
+  {
+    const P = (kind, text) => `<span class="s-${kind}">${text}</span>`;
+    const usd = (value) => `US$${K8sLab.fmt(value, 2)}`;
+    const usd3 = (value) => `US$${K8sLab.fmt(value, 3)}`;
+    K8sLab.explain($("cost-rule"), {
+      says: `Four things are billed for every hour they <b>exist</b>. Add their hourly prices, multiply by the hours until the last of them is deleted. Idle hours cost the same as busy ones.`,
+      readAloud: [{ say: "the cost", key: "cost" }, "equals", { say: "the control plane fee", key: "fee" }, "plus", { say: "the nodes times the price of one,", key: "vms" }, "plus", { say: "the load balancer,", key: "lb" }, "plus", { say: "the disk,", key: "disk" }, "all per hour, times", { say: "the hours they exist", key: "hours" }],
+      symbolsTitle: "Symbols and assumptions",
+      symbols: [
+        { symbol: P("plumbing", "fee"), name: "control plane fee", key: "fee", means: "<b>Published:</b> US$0.10 per cluster per hour (GKE pricing, read 2026-11-25). One zonal cluster per billing account is covered by the free tier.", example: "0.10" },
+        { symbol: P("plumbing", "node price"), name: "assumption A1", key: "vms", means: "<b>Assumed</b> US$0.07 per node per hour. Depends on machine type and region.", example: "2 × 0.07" },
+        { symbol: P("extnet", "load balancer"), name: "assumption A2", key: "lb", means: "<b>Assumed</b> US$0.03 per hour for the Gateway's forwarding rules. Traffic is extra.", example: "0.03" },
+        { symbol: P("plumbing", "disk"), name: "assumption A3", key: "disk", means: "<b>Assumed</b> US$1.00 per month for the small disk, spread over 730 hours.", example: "0.001" },
+        { symbol: P("spec", "hours"), name: "the only number you fully control", key: "hours", means: "From creation to the deletion of the <b>last</b> billed thing.", example: "4" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> A1 to A3 are round numbers for the arithmetic, not prices. Look up your region's in the provider's calculator; the shape of the sum stays.`,
+      parts: [
+        { key: "fee", fig: "fee", means: "For the cluster existing.", depends: "the provider; the free tier" },
+        { key: "vms", fig: "vms", means: "For the nodes existing.", depends: "how many, which type" },
+        { key: "lb", fig: "lb", means: "For the Gateway existing.", depends: "one per Gateway or LoadBalancer Service" },
+        { key: "disk", fig: "disk", means: "For the claim existing.", depends: "its size, attached or not" },
+        { key: "hours", fig: "cost", means: "The multiplier.", depends: "your teardown" },
+        { key: "cost", fig: "perhour cost", means: "The result.", depends: "everything above" },
+      ],
+      buildTitle: "How the estimate is built",
+      buildSteps: [
+        { math: `nodes: 2 × 0.07 = ${P("plumbing", "0.14")}`, caption: "Two VMs (A1).", step: 1, key: "vms" },
+        { math: `disk: 1.00 ÷ 730 = ${P("plumbing", "0.001")}`, caption: "A monthly price, per hour (A3).", step: 3, key: "disk" },
+        { math: `0.10 + 0.14 + 0.03 + 0.001 = ${P("fail", "0.271")} per hour`, caption: "What one hour of existing costs.", step: 4 },
+        { math: `0.271 × ${P("spec", "4 hours")} = ${P("fail", "US$1.09")}`, caption: "One sitting, torn down the same day.", step: 5, key: "cost" },
+      ],
+      figure: { kind: "ladder", label: "From the control plane fee, the node cost, the load balancer and the disk to the cost per hour, and with the hours they exist to the total", digits: 2,
+        data: () => ({ fee: 0.10, nodes: 2, nodePrice: 0.07, lbPrice: 0.03, diskMonth: 1, hours: 4 }),
+        rows: [
+          { key: "fee", label: "control plane", kind: "plumbing", unit: "h", digits: 3, calc: (d) => d.fee, how: () => "published fee", format: usd3 },
+          { key: "vms", label: "node VMs", kind: "plumbing", unit: "h", digits: 3, calc: (d) => d.nodes * d.nodePrice, how: (d, v, t) => `${t(d.nodes)} × ${K8sLab.fmt(d.nodePrice, 2)} (A1)`, format: usd3 },
+          { key: "lb", label: "load balancer", kind: "extnet", unit: "h", digits: 3, calc: (d) => d.lbPrice, how: () => "A2", format: usd3 },
+          { key: "disk", label: "disk", kind: "plumbing", unit: "h", digits: 3, calc: (d) => d.diskMonth / 730, how: (d) => `${K8sLab.fmt(d.diskMonth, 2)} ÷ 730 (A3)`, format: usd3 },
+          { key: "perhour", label: "per hour", kind: "fail", unit: "h", digits: 3, total: true, calc: (d, v) => v.fee + v.vms + v.lb + v.disk, how: () => "the four rows above", format: usd3 },
+          { key: "cost", label: "total", kind: "fail", digits: 2, total: true, calc: (d, v) => v.perhour * d.hours, how: (d, v, t) => `${K8sLab.fmt(v.perhour, 3)} × ${t(d.hours)} h`, format: usd },
+        ],
+        results: [{ token: "perhour", label: "per hour", kind: "fail" }, { token: "hours", label: "hours", kind: "spec", digits: 0 }, { token: "cost", label: "total", kind: "fail" }] },
+      steps: [
+        { stage: "fee", title: "The control plane", html: `<b>{fee.text}</b> per hour, the one published number here.` },
+        { stage: "vms", title: "The nodes", html: `{nodes|0} nodes × the assumed price = <b>{vms.text}</b> per hour.` },
+        { stage: "lb", title: "The load balancer", html: `The Gateway's cloud load balancer: <b>{lb.text}</b> per hour (assumed).` },
+        { stage: "disk", title: "The disk", html: `The claim's disk: <b>{disk.text}</b> per hour (assumed monthly price ÷ 730).` },
+        { stage: "perhour", title: "Per hour of existing", html: `Together <b>{perhour.text}</b> per hour, busy or idle.` },
+        { stage: "cost", title: "Times the hours", html: `{hours|0} hours: <b>{cost.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "Forgotten over a weekend (63 h)", set: { hours: 63 }, step: 5, html: `Friday 17:00 to Monday 08:00: <b>{cost.text}</b> instead of {cost.before.text}. Nothing in the cloud knows you went home.` },
+        { label: "Left running for a month (730 h)", set: { hours: 730 }, step: 5, html: `<b>{cost.text}</b> for an app nobody used. The per-hour number looked harmless: {perhour.text}.` },
+        { label: "Cluster deleted, load balancer and disk left behind for a month", set: { fee: 0, nodes: 0, hours: 730 }, step: 5, html: `No cluster, no nodes, and still {perhour.text} per hour: <b>{cost.text}</b> a month for two orphans. This is break-it C.` },
+        { label: "The free tier covers the fee (one zonal cluster)", set: { fee: 0 }, step: 5, html: `Per hour {perhour.text} (before: {perhour.before.text}); the sitting costs <b>{cost.text}</b>. It covers one zonal cluster per billing account, and not a regional one.` },
+        { label: "The book's shape: 3 nodes", set: { nodes: 3 }, step: 5, html: `The node line grows to {vms.text}: <b>{cost.text}</b> for the sitting. On a regional cluster "2 nodes" would mean 6.` },
+        { label: "A whole working day (8 h)", set: { hours: 8 }, step: 5, html: `<b>{cost.text}</b>. Time is the only factor you set yourself: the teardown is the price control.` },
+      ],
+      whatIfReset: "Back to one sitting of 4 hours",
+      whatIfHint: "Three of the four prices are assumptions (A1 to A3). The comparisons hold whatever the real prices are.",
+      why: [
+        `Cloud prices are per unit of <b>time something exists</b>. That is why the estimate has "hours" as its last factor and why the teardown matters more than the machine type.`,
+        `Listing each billed thing as its own row is also the teardown checklist: every row must go to zero.`,
+      ],
+      again: [
+        { href: "../01-big-picture/01-05-cluster-cloud.html#meter", label: "01-05 Managed clusters", note: "the meter for a bare cluster, and the three providers' fees" },
+        { href: "08-01-capstone-design.html#capacity", label: "08-01 Capacity", note: "why two nodes of this size" },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

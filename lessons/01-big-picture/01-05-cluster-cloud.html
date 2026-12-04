@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01-05 · Managed clusters: GKE, LKE, EKS</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    .cost { border-left-width: 6px; }
+    .cost strong:first-child { font-size: 1.05rem; }
+    .who .an-box > b:first-child { font-size: 12.5px; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .cmp td:first-child { font-family: var(--sans); font-weight: 700; white-space: normal; }
+    .cmp td code { overflow-wrap: anywhere; }
+    .steps-table td:first-child { white-space: nowrap; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="01-01-primer.html">01-01 Primer</a>
+  <a href="01-02-architecture.html">01-02 Architecture</a>
+  <a href="01-03-declarative-model.html">01-03 Declarative model</a>
+  <a href="01-04-cluster-kind.html">01-04 kind cluster</a>
+  <a href="01-05-cluster-cloud.html">01-05 Cloud clusters</a>
+  <a href="01-06-kubectl-kubeconfig.html">01-06 kubectl</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 01 · Lesson 05 · ~45 min · hands-on optional</span>
+  <h1>Managed clusters in the cloud: GKE, LKE, EKS</h1>
+  <p class="lede">The other way to get a cluster: rent one. A cloud provider builds it in minutes and runs the control plane for you. You get a production-grade cluster and a bill.
+    This lesson teaches the book's choice, <b>GKE</b>, step by step, then the same idea on <b>LKE</b> and <b>EKS</b>, and above all how to <b>delete everything</b> afterwards.</p>
+
+  <div class="callout warn cost" id="cost-warning">
+    <strong>💸 Cost warning: read this before anything else</strong>
+    <p><b>Everything in this lesson's hands-on costs real money</b>, billed by the hour (or second) from the moment the cluster exists until the moment the <b>last</b> piece of it is deleted, whether you use it or not.
+      The book says it plainly: "This option costs money. Be sure you understand the costs before you create this cluster."</p>
+    <ul>
+      <li><b>The hands-on is optional.</b> The whole course works on the free kind cluster of <a href="01-04-cluster-kind.html">lesson 01-04</a>. Read this lesson either way: managed clusters are where most real work happens.</li>
+      <li><b>Delete the cluster the same day.</b> The book's author deletes his every night and creates a new one when he next needs it.</li>
+      <li><b>Deleting the cluster is not enough.</b> Load balancers and disks that Kubernetes created in your cloud account can stay behind and keep billing. <a href="#teardown">Section 9</a> is a mandatory teardown with a "nothing billable left" check.</li>
+      <li><b>Set a budget alert first</b>, in the provider's billing console, at an amount you would not mind losing.</li>
+      <li>New accounts often get free credits (<a href="#cost">section 4</a>). Credits run out and expire; a forgotten cluster does not.</li>
+      <li>Providers may restrict sign-up or services by country or region. Check a provider's terms before you plan around it.</li>
+    </ul>
+  </div>
+
+  <div class="colorkey">
+    <span class="chip c-spec">what you ask for</span>
+    <span class="chip c-plumbing">plumbing: CLIs, kubeconfig, control plane, node VMs</span>
+    <span class="chip c-actual">running, Ready</span>
+    <span class="chip c-workload">your Pods</span>
+    <span class="chip c-extnet">external traffic: a cloud load balancer</span>
+    <span class="chip c-fail">failure: here, money leaking</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 3, middle part: "Create a hosted Kubernetes cluster in the cloud" (pages 30–33) and the chapter summary. <b>The book's cloud cluster is GKE</b> (Google Kubernetes Engine);
+    it only lists the other services. LKE (Akamai/Linode) and EKS (AWS) are added by this course and labeled so.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="managed">1. See it: who runs what</h2>
+  <p>"Hosted" or "managed" Kubernetes is, in the book's words, "a model where the cloud provider builds the cluster and manages things such as high availability (HA), performance, and updates".</p>
+  <div class="card who" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-plumbing a" style="--i:0">
+        <b>The provider runs</b>
+        <div class="an-box c-plumbing"><b>the control plane</b><p>API server, etcd, scheduler, controller managers: on machines you never see</p></div>
+        <div class="an-box c-plumbing"><b>its availability</b><p>several copies across zones, backups of etcd</p></div>
+        <div class="an-box c-plumbing"><b>its upgrades and patches</b><p>on a schedule you choose (a "release channel")</p></div>
+        <div class="an-box c-plumbing"><b>the glue to the cloud</b><p>load balancers, disks, identity: a Service or a volume claim becomes a real cloud resource</p></div>
+      </div>
+      <div class="an-box c-spec a" style="--i:1">
+        <b>You run</b>
+        <div class="an-box c-plumbing"><b>the worker nodes</b><p>how many, how big, in which zones (the provider creates the VMs and often patches them too)</p></div>
+        <div class="an-box c-workload"><b>your workloads</b><p>the same YAML as on kind</p></div>
+        <div class="an-box c-spec"><b>access</b><p>who may use the cluster: the cloud's identity system + Kubernetes RBAC</p></div>
+        <div class="an-box c-fail"><b>the bill</b><p>and remembering to delete what you no longer use</p></div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Same Kubernetes</h4><p>The parts are those of <a href="01-02-architecture.html">lesson 01-02</a>. Only who operates them changes. Your kubectl and your YAML do not notice the difference; the <b>context</b> does.</p></div>
+    <div class="card"><h4>You cannot see the control plane</h4><p><code>kubectl get nodes</code> lists workers only, all with ROLES <code>&lt;none&gt;</code>. There is no control-plane node to <code>exec</code> into, no static Pod files to read. On kind you can; here you can't.</p></div>
+    <div class="card"><h4>Real machines, real numbers</h4><p>Each node is its own VM: its CPU and memory are its own (<a href="01-02-architecture.html#kind-cpu">unlike a kind node</a>), in its own zone. A node failure is a real one.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="life">2. See it: the life of a rented cluster</h2>
+  <p>From sign-up to "nothing billable left". The book's GKE cluster: Standard mode, regional, one node per zone. Watch the tile "Billed".</p>
+  <div class="card">
+    <div id="cloud-scene"></div>
+    <p class="muted small">"Billed" counts the kinds of things on your bill at that step, not an amount: prices differ by provider, region and month (<a href="#cost">section 4</a>).
+      Step 7 uses a Service and a volume claim, which Modules 03 and 04 teach; here they only matter as things that create cloud resources.</p>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Running a control plane well is a job: three or five machines, etcd backups and restores, certificates that expire, an upgrade every few months, someone on call.
+      Small teams did it badly or not at all.</p></div>
+    <div class="card"><h4>Why hosted Kubernetes was built</h4><p>Clouds are good at exactly that kind of repeated machine work. They do it once, for everybody, and sell it. The book: "as close as you'll get to a zero-effort production-grade Kubernetes cluster".</p></div>
+    <div class="card"><h4>Where it is used</h4><p>Most production Kubernetes runs on a managed service. Building your own (kubeadm, on your own servers) is for those who must: data that may not leave the building, special hardware, or scale that makes it cheaper.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a hosted service gives you (the book's four points)</strong>
+    <b>1.</b> A fast and easy way to get a production-grade cluster. <b>2.</b> A managed control plane. <b>3.</b> Itemized billing: you can see what each part costs.
+    <b>4.</b> Integration with the cloud's other services: load balancers, volumes, service meshes and more. Of GKE the book says it "creates high-performance, highly-available clusters that implement security best practices out of the box. All with just a few simple clicks and your credit card details."
+  </div>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>Service (the book's list)</th><th>Cloud</th><th>In this lesson</th></tr>
+      <tr><td>GKE: Google Kubernetes Engine</td><td>Google Cloud</td><td><b>the book's choice</b>: <a href="#gke">section 5</a></td></tr>
+      <tr><td>LKE: Linode Kubernetes Engine</td><td>Akamai Cloud (formerly Linode)</td><td>course addition: <a href="#lke">section 6</a></td></tr>
+      <tr><td>EKS: Elastic Kubernetes Service</td><td>Amazon Web Services</td><td>course addition: <a href="#eks">section 7</a></td></tr>
+      <tr><td>AKS: Azure Kubernetes Service</td><td>Microsoft Azure</td><td>listed only</td></tr>
+      <tr><td>Civo Cloud Kubernetes</td><td>Civo</td><td>listed only</td></tr>
+      <tr><td>DOKS: DigitalOcean Kubernetes</td><td>DigitalOcean</td><td>listed only</td></tr>
+    </table>
+  </div>
+  <p class="muted small">"Not all hosted Kubernetes services are equal" (the book). They differ in what the control plane costs, how identity works, and what is left behind when you delete a cluster: the three things sections 4 to 9 compare.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="cost">4. What costs money</h2>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>Billed thing</th><th>GKE (Google Cloud)</th><th>LKE (Akamai)</th><th>EKS (AWS)</th></tr>
+      <tr><td>The control plane</td><td><b>US$0.10 per cluster per hour</b>, every mode and size. A free tier of US$74.40 a month per billing account covers one <b>zonal</b> Standard or one Autopilot cluster; it does <b>not</b> cover the fee of a <b>regional</b> cluster like the book's</td>
+        <td><b>no fee</b> for the standard control plane. Optional high-availability control plane: from US$60 per cluster per month</td>
+        <td><b>US$0.10 per cluster per hour</b>; US$0.60 per hour once the cluster's Kubernetes version is in "extended support"</td></tr>
+      <tr><td>Worker nodes</td><td>ordinary VMs at VM prices, per second. The book's cluster has 3</td><td>ordinary Linodes at Linode prices, per hour</td><td>ordinary EC2 instances (or Fargate), per second</td></tr>
+      <tr><td>Load balancers</td><td>one per Service of type LoadBalancer or Ingress, per hour + traffic</td><td>one <b>NodeBalancer</b> per Service of type LoadBalancer, per hour</td><td>one per Service of type LoadBalancer, per hour + traffic</td></tr>
+      <tr><td>Disks</td><td>one persistent disk per volume claim, per GB-month, attached or not</td><td>one Block Storage volume per volume claim, per GB-month</td><td>one EBS volume per volume claim, per GB-month</td></tr>
+      <tr><td>Easy to miss</td><td>reserved IP addresses, traffic leaving the cloud</td><td>traffic above the included allowance</td><td>a <b>NAT gateway</b> (hourly; <code>eksctl</code> creates one by default), public IPv4 addresses</td></tr>
+      <tr><td>Free credits for new accounts</td><td>US$300 for 90 days (Free Trial)</td><td>offers change: check Akamai's sign-up page</td><td>up to US$200 (US$100 at sign-up + up to US$100 for trying services); the free plan closes after 6 months or when credits run out</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Prices and offers as published by the providers and read on 2026-11-25 (sources at the end of the page). They change; node, load balancer and disk prices depend on type and region, so no numbers are given for them here:
+    use the provider's pricing calculator and the <b>estimated monthly cost</b> the console shows before you click Create.</p>
+
+  <h3 id="meter">The meter, as a rule</h3>
+  <div class="formula wrap" id="cost-formula">
+    <span class="eq"><span class="s-fail" data-sym="cost">cost</span> = ( <span class="s-plumbing" data-sym="fee">control plane fee</span> + <span class="s-plumbing" data-sym="nodes">nodes</span> × <span class="s-plumbing" data-sym="price">node price</span> ) × <span class="s-spec" data-sym="hours">hours it exists</span></span>
+  </div>
+  <p class="muted small">Per hour of <b>existing</b>, not of being used. Load balancers and disks add their own hourly and monthly lines on top. The only number you fully control is the last one.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="gke">5. GKE: the book's cluster</h2>
+  <h3>Before you start</h3>
+  <div class="table-scroll">
+    <table class="fields steps-table">
+      <tr><th>You need</th><th>What it is</th><th>Good to know</th></tr>
+      <tr><td>a Google Cloud account with billing</td><td>an account with a payment method attached</td><td>The book assumes you have it. Set a budget alert now.</td></tr>
+      <tr><td>a blank project</td><td>Google Cloud's container for resources and their bill</td><td>Use a project that holds <b>nothing else</b>. Then "delete the project" is a complete, certain teardown.</td></tr>
+      <tr><td>the gcloud CLI</td><td>Google Cloud's command-line tool, from <code>cloud.google.com/sdk</code></td><td>The book: its installer "will automatically install the kubectl command line utility". Check which kubectl is first on your PATH afterwards (<a href="01-06-kubectl-kubeconfig.html#skew">version rule</a>).</td></tr>
+      <tr><td>gcloud auth login</td><td>opens a browser; you sign in and allow the CLI to act for you</td><td>Then <code>gcloud config set project PROJECT_ID</code> picks the project.</td></tr>
+      <tr><td id="auth-plugin">gke-gcloud-auth-plugin</td><td>a small helper that hands kubectl a fresh Google token for every request</td><td><b>Required today.</b> <code>gcloud components install gke-gcloud-auth-plugin</code> (or your package manager's <code>google-cloud-cli-gke-gcloud-auth-plugin</code>); test: <code>gke-gcloud-auth-plugin --version</code>.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book: "If you get a warning about auth plugin deprecation, follow the instructions in the linked article." That warning is history. kubectl <b>1.26</b> removed its built-in Google login code;
+    since then kubectl cannot reach a GKE cluster without the plugin. Without it: <code>executable gke-gcloud-auth-plugin not found</code>.</div>
+
+  <h3>Create it: the book's nine console steps</h3>
+  <div class="table-scroll">
+    <table class="fields steps-table">
+      <tr><th>#</th><th>In the Google Cloud console</th><th>Why</th></tr>
+      <tr><td>1</td><td>Open <code>console.cloud.google.com</code> → navigation menu (the three bars, top left) → <b>Kubernetes Engine</b> → <b>Clusters</b>.</td><td></td></tr>
+      <tr><td>2</td><td>Create a cluster, then choose <b>SWITCH TO STANDARD CLUSTER</b> and confirm. Do <b>not</b> create an Autopilot cluster.</td><td>In <b>Standard</b> mode you choose and see the nodes. In <b>Autopilot</b> Google creates nodes to fit your Pods and bills per Pod. The book: Autopilot clusters "don't currently work with all examples".</td></tr>
+      <tr><td>3</td><td>Name: <code>gke-tkb</code>.</td><td>The name the book's later examples use.</td></tr>
+      <tr><td>4</td><td>Location type: <b>Regional</b>.</td><td>A <b>zonal</b> cluster lives in one data-center zone. A <b>regional</b> one spreads the control plane and the nodes over the region's zones (usually 3). "Some of the examples later in the book will only work with regional clusters" (the storage chapters).</td></tr>
+      <tr><td>5</td><td>Pick a <b>Region</b>.</td><td>One near you. Prices differ a little by region.</td></tr>
+      <tr><td>6</td><td><b>Release channel</b> → the latest version on the <b>Rapid</b> channel.</td><td>A release channel is an upgrade schedule Google runs for you. Rapid gets new Kubernetes versions first; Regular and Stable later. The book wants the newest version.</td></tr>
+      <tr><td>7</td><td>Left menu → <b>default-pool</b> → Size → <b>Number of nodes (per zone): 1</b>.</td><td><b>Per zone.</b> A regional cluster with 1 per zone has <b>3 nodes</b>. Leave the default of 3 and you pay for 9.</td></tr>
+      <tr><td>8</td><td>Look at the other settings; change none.</td><td>"They might impact the examples later in the book."</td></tr>
+      <tr><td>9</td><td>Read the <b>estimated monthly cost</b>, then <b>Create</b>.</td><td>A couple of minutes. The estimate is for a month of running: your teardown decides the real number.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> Autopilot has been the console's default and Google's recommended mode since 2023, so step 2 still applies: you must switch to Standard on purpose. Autopilot runs far more workloads now than when the book was written,
+    but the course follows the book: on Standard you can see nodes, zones and node pools, which is what you are here to learn. The console's wording and layout change often; the choices are the same.</div>
+
+  <h3>The same cluster from the command line</h3>
+  <pre class="code"><span class="pr">$ </span>gcloud container clusters create gke-tkb \
+    --location=europe-west1 \
+    --release-channel=rapid \
+    --num-nodes=1</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>container clusters create NAME</td><td>creates a <b>Standard</b> cluster (console step 2 + 3)</td><td></td><td><code>create-auto</code> is the Autopilot command.</td></tr>
+      <tr><td>--location=REGION</td><td>a region name (<code>europe-west1</code>) = a <b>regional</b> cluster (steps 4 + 5). A zone name (<code>europe-west1-b</code>) = a zonal one</td><td>your gcloud config's default, if set</td><td>gcloud asks, or fails. The book's older spelling <code>--region=</code> still works.</td></tr>
+      <tr><td>--release-channel=rapid</td><td>enrolls the cluster in the Rapid channel (step 6)</td><td><code>regular</code></td><td>A slightly older Kubernetes version.</td></tr>
+      <tr><td>--num-nodes=1</td><td>nodes <b>per zone</b> in the default pool (step 7)</td><td>3</td><td>9 nodes in a three-zone region.</td></tr>
+      <tr><td>\</td><td>continues the command on the next line</td><td></td><td>Windows: see <a href="01-06-kubectl-kubeconfig.html#windows">lesson 01-06</a>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book creates the cluster in the console only; the command is its equivalent, added here because a command can be repeated every evening. Replace the region with yours.</p>
+
+  <h3>Connect and test</h3>
+  <p>In the console: the three dots right of the cluster → <b>Connect</b> → "command-line access" shows the command to copy.</p>
+  <pre class="code"><span class="pr">$ </span>gcloud container clusters get-credentials gke-tkb --location=europe-west1
+<span class="out">Fetching cluster endpoint and auth data.
+kubeconfig entry generated for gke-tkb.</span>
+<span class="pr">$ </span>kubectl config current-context
+<span class="out">gke_my-project_europe-west1_gke-tkb</span>
+<span class="pr">$ </span>kubectl get nodes
+<span class="out">NAME                                     STATUS   ROLES    AGE   VERSION
+gke-gke-tkb-default-pool-1a2b3c4d-h2gp   Ready    &lt;none&gt;   3m    v1.37.1-gke.1012000
+gke-gke-tkb-default-pool-5e6f7a8b-l29b   Ready    &lt;none&gt;   3m    v1.37.1-gke.1012000
+gke-gke-tkb-default-pool-9c0d1e2f-qzv6   Ready    &lt;none&gt;   3m    v1.37.1-gke.1012000</span></pre>
+  <p class="muted small">Example output with an example project name; your names and version differ. <b>The book; here:</b> the book's nodes show <code>v1.29.0-gke.1381000</code>, and its command uses <code>--region</code>.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>get-credentials NAME --location=…</td><td>asks Google for the cluster's address and CA certificate and writes a cluster, a user and a context into your kubeconfig; makes the context current</td><td>It does not download a password. The user entry says "run <code>gke-gcloud-auth-plugin</code> to get a token".</td></tr>
+      <tr><td>gke_PROJECT_LOCATION_NAME</td><td>the context name gcloud generates</td><td>Long. <code>kubectl config rename-context gke_my-project_europe-west1_gke-tkb gke-tkb</code> makes it typeable.</td></tr>
+      <tr><td>ROLES &lt;none&gt;</td><td>every node is a worker</td><td>The book: "GKE is a hosted platform and only lets you see worker nodes. GKE manages the control plane nodes and hides them from you."</td></tr>
+      <tr><td>v1.37.1-gke.…</td><td>Kubernetes 1.37.1, built and patched by Google</td><td>Providers add a suffix: <code>-gke.N</code>, <code>-eks-…</code>.</td></tr>
+      <tr><td>node names</td><td><code>gke-</code> + cluster + node pool + random parts</td><td>One per zone: <code>kubectl get nodes -L topology.kubernetes.io/zone</code> adds a ZONE column.</td></tr>
+    </table>
+  </div>
+  <p class="code-label">what get-credentials wrote under users: (shortened)</p>
+  <pre class="code">- <span class="k">name</span>: gke_my-project_europe-west1_gke-tkb
+  <span class="k">user</span>:
+    <span class="k">exec</span>:
+      <span class="k">apiVersion</span>: client.authentication.k8s.io/v1beta1
+      <span class="k">command</span>: gke-gcloud-auth-plugin
+      <span class="k">provideClusterInfo</span>: true</pre>
+  <p class="muted small">An <b>exec plugin</b>: instead of a certificate in the file, kubectl runs this program before a request and uses the short-lived token it prints. The same pattern on EKS (<code>aws eks get-token</code>). More in <a href="01-06-kubectl-kubeconfig.html#sample">lesson 01-06</a>.</p>
+
+  <div class="callout warn">
+    <strong>The book's warning, repeated because it matters</strong>
+    "Be sure to delete the cluster as soon as you finish using it to avoid unwanted costs. I recommend deleting the cluster daily and creating a new one each time you pick up the book and need a cluster.
+    Doing this will obviously delete anything created on the cluster you delete." Delete: <a href="#teardown">section 9</a>.
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="lke">6. LKE: the simple one (course addition)</h2>
+  <div class="book-vs"><b>The book; here</b> The book names LKE only in its list of hosted services. This section is added by the course: LKE has no control plane fee and very few knobs, so it is the cheapest way to try a real cloud cluster.</div>
+  <pre class="code"><span class="pr">$ </span>linode-cli lke versions-list                       <span class="cm"># which Kubernetes versions LKE offers today</span>
+<span class="pr">$ </span>linode-cli lke cluster-create \
+    --label k8s-lab \
+    --region eu-central \
+    --k8s_version 1.37 \
+    --node_pools.type g6-standard-1 \
+    --node_pools.count 3
+<span class="pr">$ </span>linode-cli lke clusters-list                       <span class="cm"># note the cluster's numeric id</span>
+<span class="pr">$ </span>linode-cli lke kubeconfig-view &lt;cluster-id&gt; --text --no-headers | base64 -d &gt; ~/.kube/lke-k8s-lab.yaml
+<span class="pr">$ </span>export KUBECONFIG=~/.kube/config:~/.kube/lke-k8s-lab.yaml
+<span class="pr">$ </span>kubectl config get-contexts                        <span class="cm"># a new context: lke&lt;cluster-id&gt;-ctx</span>
+<span class="pr">$ </span>kubectl --context lke&lt;cluster-id&gt;-ctx get nodes</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>--label</td><td>the cluster's name</td><td>none (required)</td><td></td></tr>
+      <tr><td>--region</td><td>the data center</td><td>none (required)</td><td><code>linode-cli regions list</code> shows them. One region; no zones to choose.</td></tr>
+      <tr><td>--k8s_version</td><td>the Kubernetes minor version</td><td>none (required)</td><td>Use one from <code>versions-list</code>; the value above is an example.</td></tr>
+      <tr><td>--node_pools.type</td><td>the size (plan) of each node</td><td>none (required)</td><td><code>linode-cli linodes types</code> lists plans and prices. The value above is an example of a small shared-CPU plan.</td></tr>
+      <tr><td>--node_pools.count</td><td>how many nodes in the pool</td><td>none (required)</td><td>3 is the usual minimum for a cluster that survives a node.</td></tr>
+      <tr><td>kubeconfig-view ID</td><td>prints the cluster's kubeconfig, base64-encoded</td><td></td><td><code>base64 -d</code> decodes it. It holds an admin <b>token</b>: keep the file private. It is ready a few minutes after creation.</td></tr>
+      <tr><td>its own file + $KUBECONFIG</td><td>keeps the cloud credentials out of your main kubeconfig</td><td></td><td>Teardown is then one <code>rm</code>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Commands from Akamai's LKE CLI documentation; not run for this course yet. Differences you will notice: nodes are named <code>lke&lt;cluster-id&gt;-&lt;pool-id&gt;-…</code>; a Service of type LoadBalancer creates a <b>NodeBalancer</b>;
+    a volume claim creates a <b>Block Storage volume</b>. <b>Both stay behind when the cluster is deleted</b> unless you delete the Service and the claim first.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="eks">7. EKS: the one with the most parts (course addition)</h2>
+  <div class="book-vs"><b>The book; here</b> The book names EKS only in its list. This section is added by the course because EKS is the service you are most likely to meet at work. It is also the one where a forgotten cluster costs the most: a control plane fee <b>and</b> a NAT gateway, per hour.</div>
+  <p>EKS itself only gives you a control plane. The network (a VPC, subnets, a NAT gateway), the IAM roles and the node group around it are separate AWS resources. <b>eksctl</b> creates them all from one file, as CloudFormation stacks.</p>
+  <p class="code-label">eks-cluster.yaml (an eksctl config; the lab has it with TODO gaps)</p>
+  <pre class="code"><span class="k">apiVersion</span>: eksctl.io/v1alpha5
+<span class="k">kind</span>: ClusterConfig
+<span class="k">metadata</span>:
+  <span class="k">name</span>: k8s-lab
+  <span class="k">region</span>: eu-west-1
+<span class="k">managedNodeGroups</span>:
+- <span class="k">name</span>: workers
+  <span class="k">instanceType</span>: t3.medium
+  <span class="k">desiredCapacity</span>: 2
+  <span class="k">minSize</span>: 2
+  <span class="k">maxSize</span>: 2
+  <span class="k">volumeSize</span>: 20</pre>
+  <pre class="code"><span class="pr">$ </span>eksctl create cluster -f eks-cluster.yaml          <span class="cm"># 15 to 20 minutes</span>
+<span class="out">…
+[✓]  EKS cluster "k8s-lab" in "eu-west-1" region is ready</span>
+<span class="pr">$ </span>kubectl config current-context                    <span class="cm"># eksctl added a context and made it current</span>
+<span class="pr">$ </span>kubectl get nodes
+<span class="out">NAME                                       STATUS   ROLES    AGE   VERSION
+ip-192-168-12-34.eu-west-1.compute.internal   Ready    &lt;none&gt;   4m    v1.37.1-eks-1a2b3c4
+ip-192-168-56-78.eu-west-1.compute.internal   Ready    &lt;none&gt;   4m    v1.37.1-eks-1a2b3c4</span>
+<span class="pr">$ </span>aws eks update-kubeconfig --region eu-west-1 --name k8s-lab     <span class="cm"># writes the entry again, e.g. on another machine</span></pre>
+  <p class="muted small">Example output, shortened. Region and instance type are examples.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apiVersion, kind</td><td>eksctl's own config format. Like kind's file, it is <b>not</b> a Kubernetes object</td><td>none</td><td></td></tr>
+      <tr><td>metadata.name, region</td><td>the cluster's name and AWS region</td><td>none (required)</td><td>The CloudFormation stacks are named <code>eksctl-k8s-lab-…</code>.</td></tr>
+      <tr><td>metadata.version</td><td>(not set above) the Kubernetes version</td><td>eksctl's current default</td><td>Old versions fall into "extended support" at six times the control plane fee.</td></tr>
+      <tr><td>managedNodeGroups[]</td><td>groups of worker VMs that AWS creates and replaces for you</td><td>one group of 2 nodes if you give no file</td><td></td></tr>
+      <tr><td>instanceType</td><td>the VM size</td><td><code>m5.large</code></td><td>The default is bigger than a lab needs.</td></tr>
+      <tr><td>desiredCapacity, minSize, maxSize</td><td>how many nodes now, and the limits for scaling</td><td>2, 2, 2</td><td></td></tr>
+      <tr><td>volumeSize</td><td>each node's disk, in GiB</td><td>80</td><td>You pay per GB; 20 is plenty here.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Identity is IAM</h4><p>You reach the cluster as an AWS identity. The kubeconfig's user entry runs <code>aws eks get-token</code> (an exec plugin, like GKE's). At first, <b>only the identity that created the cluster</b> can use it; others must be granted access.</p></div>
+    <div class="card"><h4>Context names</h4><p><code>eksctl</code> writes <code>USER@k8s-lab.eu-west-1.eksctl.io</code>. <code>aws eks update-kubeconfig</code> writes the cluster's long ARN, <code>arn:aws:eks:eu-west-1:&lt;account&gt;:cluster/k8s-lab</code>. Rename them.</p></div>
+    <div class="card"><h4>Node names</h4><p><code>ip-…compute.internal</code>: the VM's private DNS name. ROLES <code>&lt;none&gt;</code> again, version suffix <code>-eks-…</code>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="pair">
+    <div class="card comp c-plumbing" id="standard-autopilot">
+      <h4>GKE Standard vs Autopilot</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>Two modes of one service. <b>Standard</b>: you define node pools. <b>Autopilot</b>: no node pools; Google adds nodes to fit your Pods.</dd>
+        <dt>Why two</dt><dd>Sizing nodes is work and waste. Autopilot removes it, at the price of control.</dd>
+        <dt>Where</dt><dd>Autopilot: teams that only want to run apps. Standard: special node needs, node-level agents, learning how nodes work.</dd>
+        <dt>How billed</dt><dd>Standard: per node VM, used or idle. Autopilot: per Pod's requested CPU and memory. Both: the cluster fee.</dd>
+        <dt>Not for</dt><dd>Autopilot is not for following the book: it changes what you can deploy and hides the nodes you are meant to look at.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="regional-zonal">
+      <h4>Regional vs zonal</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A <b>zone</b> is one data center (or a group) with its own power and network. A <b>region</b> is a few zones in one area. A regional cluster uses all of them.</dd>
+        <dt>Why</dt><dd>A zone can fail. With the control plane and the nodes spread over three, one failure leaves two thirds running and the API reachable.</dd>
+        <dt>Where</dt><dd>Regional for production. Zonal for cheap experiments (and it fits Google's free tier).</dd>
+        <dt>How</dt><dd>Each node carries the label <code>topology.kubernetes.io/zone</code>. The scheduler and the storage system use it to spread Pods and to put a disk in the Pod's zone.</dd>
+        <dt>Not for</dt><dd>Surviving the loss of a whole region. That takes more than one cluster.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>How does kubectl log in without a certificate?</h4><p>Through an <b>exec plugin</b>: the kubeconfig names a program (<code>gke-gcloud-auth-plugin</code>, <code>aws</code>); kubectl runs it and sends the token it prints. Your cloud login is your Kubernetes login.</p></div>
+    <div class="card"><h4>Why can't I just stop the cluster overnight?</h4><p>You can scale the node pool to 0 on most services, which stops the VM cost. The control plane fee (GKE, EKS), load balancers and disks keep running. Deleting is simpler and certain.</p></div>
+    <div class="card"><h4>Where does my data go when I delete?</h4><p>With the cluster: all objects, and by default the disks made for volume claims. "Doing this will obviously delete anything created on the cluster." Keep your YAML in files, not in the cluster.</p></div>
+    <div class="card"><h4>Is the kind cluster "less real"?</h4><p>The Kubernetes is the same. What kind lacks is the cloud around it: real zones, cloud load balancers, cloud disks, cloud identity. That is what a cloud lab adds, and all it adds.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a managed cluster is NOT</strong>
+    Not free of operations: you still size nodes, set access, watch costs and plan upgrades of your own workloads. Not identical between clouds: identity, load balancer and storage details differ (the tables above).
+    Not a place to keep things "for later": a cluster is rented by the hour. And not required for this course.
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="teardown">9. Hands-on, the part that is not optional: teardown</h2>
+  <p>If you created a cloud cluster, you do this the same day. Three steps, in this order.</p>
+
+  <h3>Step 1: delete what the cluster created <i>in the cloud</i></h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config current-context                                   <span class="cm"># the cloud cluster, not kind</span>
+<span class="pr">$ </span>kubectl get services --all-namespaces | grep LoadBalancer        <span class="cm"># each one is a cloud load balancer</span>
+<span class="pr">$ </span>kubectl get persistentvolumeclaims --all-namespaces              <span class="cm"># each one is a cloud disk</span>
+<span class="pr">$ </span>kubectl delete service &lt;name&gt; -n &lt;namespace&gt;                     <span class="cm"># wait until it is gone: the cloud removes the load balancer</span>
+<span class="pr">$ </span>kubectl delete persistentvolumeclaim &lt;name&gt; -n &lt;namespace&gt;
+<span class="pr">$ </span>kubectl get persistentvolumes                                    <span class="cm"># empty, or only volumes you mean to keep</span></pre>
+  <p class="muted small">Why first: these objects have a controller that cleans up the cloud resource when the object is deleted. Delete the cluster first and that controller dies with it; the load balancer or disk can be orphaned.
+    On a cluster where you only ran <code>kubectl get nodes</code>, both lists are empty.</p>
+
+  <h3>Step 2: delete the cluster</h3>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th></th><th>Command</th><th>Good to know</th></tr>
+      <tr><td>GKE</td><td><code>gcloud container clusters delete gke-tkb --location=europe-west1</code></td><td>Asks <code>(Y/n)</code>. Takes a few minutes. Most certain: delete the whole blank project, <code>gcloud projects delete PROJECT_ID</code>.</td></tr>
+      <tr><td>LKE</td><td><code>linode-cli lke cluster-delete &lt;cluster-id&gt;</code></td><td>Deletes the nodes. NodeBalancers and volumes are separate: step 3.</td></tr>
+      <tr><td>EKS</td><td><code>eksctl delete cluster --name k8s-lab --region eu-west-1</code></td><td>Deletes the node group, the control plane and the VPC stack with its NAT gateway. If a load balancer still exists, the VPC cannot be deleted and the stack ends in <code>DELETE_FAILED</code>.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="nothing-left">Step 3: prove that nothing billable is left</h3>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th></th><th>Every one of these must come back empty</th></tr>
+      <tr><td>GKE</td><td><code>gcloud container clusters list</code> · <code>gcloud compute instances list</code> · <code>gcloud compute disks list</code> · <code>gcloud compute forwarding-rules list</code> · <code>gcloud compute addresses list</code></td></tr>
+      <tr><td>LKE</td><td><code>linode-cli lke clusters-list</code> · <code>linode-cli linodes list</code> · <code>linode-cli nodebalancers list</code> · <code>linode-cli volumes list</code></td></tr>
+      <tr><td>EKS</td><td><code>eksctl get cluster --region eu-west-1</code> · <code>aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE DELETE_FAILED</code> (no <code>eksctl-…</code>) · <code>aws elbv2 describe-load-balancers</code> · <code>aws ec2 describe-volumes --filters Name=status,Values=available</code> · <code>aws ec2 describe-nat-gateways --filter Name=state,Values=available</code></td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl config use-context kind-k8s-lab                          <span class="cm"># back to the lab cluster</span>
+<span class="pr">$ </span>kubectl config delete-context gke_my-project_europe-west1_gke-tkb <span class="cm"># and delete-cluster / delete-user with the same name</span>
+<span class="pr">$ </span>kubectl config get-contexts                                      <span class="cm"># no cloud context left</span></pre>
+  <p class="muted small">Commands from each provider's CLI reference; not run for this course yet. They list the usual leftovers, not every possible resource. The final proof is the provider's <b>billing page</b> a day later:
+    yesterday's line items should stop. A stale cloud context is harmless to your wallet but makes kubectl hang on a cluster that no longer exists.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A leftover (the scene's steps 10 and 11)</strong>
+    <p>You delete the cluster while a volume claim still exists (or, on LKE, a LoadBalancer Service). The cluster disappears from the list. A day later the bill still grows.</p>
+    <pre class="code"><span class="pr">$ </span>gcloud container clusters list            <span class="cm"># empty: looks done</span>
+<span class="pr">$ </span>gcloud compute disks list
+<span class="out">NAME                                       LOCATION        SIZE_GB  TYPE         STATUS
+pvc-0a1b2c3d-4e5f-6789-abcd-ef0123456789   europe-west1-b  10       pd-balanced  READY</span></pre>
+    <b>Fix:</b> delete it by name with the provider's CLI (<code>gcloud compute disks delete NAME --zone=ZONE</code>; <code>linode-cli volumes delete ID</code>, <code>linode-cli nodebalancers delete ID</code>; <code>aws ec2 delete-volume --volume-id ID</code>), then run step 3 again.
+    <b>Prevention:</b> step 1, every time. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. The auth plugin is missing</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get nodes
+<span class="out">Unable to connect to the server: getting credentials: exec: executable gke-gcloud-auth-plugin not found</span></pre>
+    The kubeconfig entry is fine; the helper it names is not installed (or not on your PATH). <b>Fix:</b> <code>gcloud components install gke-gcloud-auth-plugin</code>, then <code>gke-gcloud-auth-plugin --version</code>. <span class="muted small">Example output, shortened.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. Nine nodes instead of three</strong>
+    <p>You create a regional GKE cluster and leave "number of nodes" at 3. <code>kubectl get nodes</code> shows 9: three per zone. Three times the node cost.</p>
+    <b>Fix:</b> <code>gcloud container clusters resize gke-tkb --node-pool=default-pool --num-nodes=1 --location=europe-west1</code> (per zone again), or delete and recreate with <code>--num-nodes=1</code>.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page. Screenshot it or print it. Each number is a step of <a href="#life">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Hosted (managed) Kubernetes</b>: the provider builds the cluster and manages high availability, performance and updates of the <b>control plane</b>. You get a fast production-grade cluster, itemized billing, and integration with cloud load balancers, volumes and more.</li>
+      <li>The book's list: EKS, AKS, Civo, DOKS, GKE, LKE. <b>The book builds GKE.</b> LKE and EKS are this course's additions.</li>
+      <li>GKE needs: an account with billing, a blank project, the <code>gcloud</code> CLI, <code>gcloud auth login</code>, and today the <code>gke-gcloud-auth-plugin</code>.</li>
+      <li>The book's cluster: <b>Standard</b> (not Autopilot) · name <code>gke-tkb</code> · <b>Regional</b> · latest version on the <b>Rapid</b> channel · <b>1 node per zone</b> = 3 nodes · change nothing else · check the estimated monthly cost.</li>
+      <li><code>gcloud container clusters get-credentials gke-tkb --location=…</code> writes the kubeconfig entry. <code>kubectl get nodes</code>: 3 workers, ROLES <code>&lt;none&gt;</code>, version <code>…-gke.…</code>; the control plane is hidden.</li>
+      <li>It costs money for every hour it <b>exists</b>. Delete it daily; deleting it deletes everything on it.</li>
+      <li>Teardown: delete LoadBalancer Services and volume claims → delete the cluster → list clusters, VMs, disks, load balancers, addresses until all are empty → switch back to <code>kind-k8s-lab</code>.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/01-05_cluster_cloud/</code></strong>
+    <b>Optional, and it costs money.</b> You create one managed cluster (GKE as in the book, or LKE, or EKS), read what the provider put in your kubeconfig, find the zones and the hidden control plane, and then do the mandatory teardown.
+    <code>check.py</code> works on whichever of the three your current context points at; it flags LoadBalancer Services and volume claims that would outlive the cluster, and after the teardown it checks that no cloud context is left and your receipt of "nothing billable left" is filled in.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 3: "Create a hosted Kubernetes cluster in the cloud" (pages 30–33) and the summary (page 35)</strong>
+    This lesson covers: the cost warning, what hosted Kubernetes is and its benefits, the list of services, the GKE prerequisites, the nine console steps, connecting with <code>get-credentials</code>, testing with <code>kubectl get nodes</code>,
+    the hidden control plane, the auth-plugin warning, and the "delete it daily" warning.
+    Added here, beyond the book: what is billed and the free tiers, the cost rule, the <code>gcloud</code> create command, the exec plugin, Standard vs Autopilot and regional vs zonal in full, LKE, EKS, the three-step teardown with a "nothing billable left" check, and the break-its.
+    <p class="small"><b>Sources</b> (prices and offers read on 2026-11-25). <i>The Kubernetes Book</i>, 2024 Edition, ch 3 ·
+      <a href="https://cloud.google.com/kubernetes-engine/pricing">Google Cloud: GKE pricing</a> (cluster management fee, free tier) ·
+      <a href="https://cloud.google.com/free">Google Cloud: Free Trial</a> ·
+      <a href="https://cloud.google.com/kubernetes-engine/docs/how-to/cluster-access-for-kubectl">Google Cloud: Install kubectl and configure cluster access</a> (gke-gcloud-auth-plugin, get-credentials) ·
+      <a href="https://cloud.google.com/kubernetes-engine/docs/deprecations/auth-plugin">Google Cloud: deprecated authentication plugin</a> ·
+      <a href="https://cloud.google.com/kubernetes-engine/docs/concepts/choose-cluster-mode">Google Cloud: Autopilot and Standard</a> ·
+      <a href="https://cloud.google.com/blog/products/containers-kubernetes/gke-autopilot-is-now-default-mode-of-cluster-operation">Google Cloud blog: Autopilot is the default mode</a> ·
+      <a href="https://cloud.google.com/sdk/gcloud/reference/container/clusters/create">gcloud reference: container clusters create</a> ·
+      <a href="https://www.akamai.com/cloud/pricing/kubernetes">Akamai: Kubernetes pricing</a> ·
+      <a href="https://techdocs.akamai.com/cloud-computing/docs/cli-commands-for-lke">Akamai: CLI commands for LKE</a> ·
+      <a href="https://aws.amazon.com/eks/pricing/">AWS: EKS pricing</a> ·
+      <a href="https://aws.amazon.com/free/">AWS: Free Tier</a> ·
+      <a href="https://docs.aws.amazon.com/eks/latest/userguide/getting-started-eksctl.html">AWS: Get started with EKS – eksctl</a> ·
+      <a href="https://eksctl.io/usage/schema/">eksctl: config file schema</a> ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins">kubernetes.io: client-go credential plugins</a> ·
+      <a href="https://kubernetes.io/docs/reference/labels-annotations-taints/#topologykubernetesiozone">kubernetes.io: topology.kubernetes.io/zone</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="01-04-cluster-kind.html"><small>◀ Back</small>01-04 · A cluster on your machine: kind</a>
+    <a class="next" href="01-06-kubectl-kubeconfig.html"><small>Next ▶</small>01-06 · kubectl, kubeconfig and contexts</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="01-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 2. the life of a rented cluster: a stepped system scene (K8sLab.scene) ──
+     The cluster is the book's (ch 3): GKE Standard, regional, gke-tkb, 1 node per zone. "Billed" counts kinds of billed things, not money. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const numbers = (nodes, ready, billed, context) => ({ nodes, ready, billed, context });
+    const CTX = "gke-tkb";
+    const UP = { n1: { hidden: false }, n2: { hidden: false }, n3: { hidden: false } };
+    const CLUSTER = { cp: { hidden: false }, region: { hidden: false }, za: { hidden: false }, zb: { hidden: false }, zc: { hidden: false } };
+    const READY = { n1: { hidden: false, badge: "Ready", badgeTone: "actual" }, n2: { hidden: false, badge: "Ready", badgeTone: "actual" }, n3: { hidden: false, badge: "Ready", badgeTone: "actual" } };
+
+    const DETAIL = [
+      `${S("sys", "before you create anything:")}
+  ☐ an account with a payment method
+  ☐ a budget alert
+  ☐ an empty project, only for this
+  ☐ the cloud's CLI, logged in
+${S("sys", "$ gcloud auth login")}
+${S("sys", "$ gcloud components install gke-gcloud-auth-plugin")}`,
+      `${S("spec", `mode:             Standard        (not Autopilot)
+name:             gke-tkb
+location type:    Regional
+release channel:  Rapid, latest version
+nodes per zone:   1`)}
+${S("sys", "estimated monthly cost:  read it, then Create")}
+
+${S("sys", "$ gcloud container clusters create gke-tkb \\")}
+${S("sys", "    --location=europe-west1 --release-channel=rapid --num-nodes=1")}`,
+      `${S("sys", "built and run by the provider, in every zone of the region:")}
+  API server · etcd · scheduler · controller managers
+  backups, patches, upgrades (Rapid channel)
+
+${S("sys", "what you get of it:")} one HTTPS endpoint`,
+      `${S("sys", "node pool default-pool: 1 VM per zone")}
+  zone a   gke-gke-tkb-default-pool-…-h2gp
+  zone b   gke-gke-tkb-default-pool-…-l29b
+  zone c   gke-gke-tkb-default-pool-…-qzv6
+
+${S("bad", "the meter is running:")} cluster fee + 3 VMs`,
+      `${S("sys", "$ gcloud container clusters get-credentials gke-tkb --location=europe-west1")}
+Fetching cluster endpoint and auth data.
+kubeconfig entry generated for gke-tkb.
+
+${S("sys", "users:")}
+  exec:
+    command: gke-gcloud-auth-plugin   ${S("sys", "# kubectl runs it to get a token")}`,
+      `${S("sys", "$ kubectl get nodes")}
+NAME                                 STATUS   ROLES
+gke-gke-tkb-default-pool-…-h2gp      ${S("ok", "Ready")}    ${S("sys", "&lt;none&gt;")}
+gke-gke-tkb-default-pool-…-l29b      ${S("ok", "Ready")}    ${S("sys", "&lt;none&gt;")}
+gke-gke-tkb-default-pool-…-qzv6      ${S("ok", "Ready")}    ${S("sys", "&lt;none&gt;")}
+
+${S("sys", "no control-plane node in the list: it is hidden")}`,
+      `${S("sys", "$ kubectl get service web")}
+NAME   TYPE           EXTERNAL-IP
+web    LoadBalancer   ${S("ext", "34.140.x.x")}        ${S("sys", "# a cloud load balancer")}
+
+${S("sys", "$ kubectl get persistentvolumeclaim data")}
+NAME   STATUS   CAPACITY
+data   Bound    10Gi                ${S("sys", "# a cloud disk")}
+
+${S("bad", "billed now:")} fee + 3 VMs + 1 load balancer + 1 disk`,
+      `${S("sys", "Friday 18:00   you close the terminal")}
+${S("sys", "Monday 09:00   63 hours later")}
+
+${S("bad", `cluster fee     × 63 h
+3 VMs           × 63 h
+load balancer   × 63 h
+disk            still there`)}
+${S("sys", "nobody used it for one second")}`,
+      `${S("sys", "1  what the cluster made in the cloud")}
+$ kubectl delete service web
+$ kubectl delete persistentvolumeclaim data
+
+${S("sys", "2  the cluster")}
+$ gcloud container clusters delete gke-tkb --location=europe-west1
+Deleting cluster gke-tkb...done.`,
+      `${S("sys", "you skipped step 1. The cluster is gone:")}
+$ gcloud container clusters list
+${S("ok", "(empty)")}
+
+$ gcloud compute disks list
+NAME           SIZE_GB   STATUS
+${S("bad", "pvc-0a1b2c…    10        READY")}        ${S("bad", "← still billed")}`,
+      `$ gcloud compute disks delete pvc-0a1b2c… --zone=europe-west1-b
+
+$ gcloud container clusters list            ${S("ok", "(empty)")}
+$ gcloud compute instances list             ${S("ok", "(empty)")}
+$ gcloud compute disks list                 ${S("ok", "(empty)")}
+$ gcloud compute forwarding-rules list      ${S("ok", "(empty)")}
+$ gcloud compute addresses list             ${S("ok", "(empty)")}
+
+$ kubectl config use-context kind-k8s-lab`,
+    ];
+
+    K8sLab.scene($("cloud-scene"), {
+      id: "cloud", label: "You use a cloud CLI and kubectl; in your cloud account a managed control plane, three worker VMs in three zones, a cloud load balancer and a cloud disk appear, are billed, and are deleted again",
+      size: { w: 640, h: 700 }, narrow: { layout: "column", gap: 92, collapse: true },
+      groups: [
+        { id: "account", label: "Your cloud account · billed by the hour", members: ["cp", "lb", "region", "disk"], narrow: { label: "Cloud account · billed" } },
+        { id: "cp", label: "Managed control plane", kind: "plumbing", members: ["api"], narrow: { label: "Control plane" } },
+        { id: "region", label: "Region", members: ["za", "zb", "zc"] },
+        { id: "za", label: "Zone a", members: ["n1"] },
+        { id: "zb", label: "Zone b", members: ["n2"] },
+        { id: "zc", label: "Zone c", members: ["n3"] },
+      ],
+      nodes: [
+        { id: "you", x: 56, y: 150, kind: "spec", icon: "kubectl", label: "You", sub: "cloud CLI + kubectl" },
+        { id: "api", x: 300, y: 150, kind: "plumbing", icon: "apiserver", label: "API server", sub: "the provider runs it", badgeAt: [0, -52] },
+        { id: "lb", x: 520, y: 150, kind: "extnet", icon: "lb", label: "Load balancer", sub: "a cloud resource", badgeAt: [0, -52] },
+        { id: "n1", x: 210, y: 420, kind: "plumbing", icon: "node", label: "Worker VM", sub: "1 node" },
+        { id: "n2", x: 350, y: 420, kind: "plumbing", icon: "node", label: "Worker VM", sub: "1 node" },
+        { id: "n3", x: 490, y: 420, kind: "plumbing", icon: "node", label: "Worker VM", sub: "1 node" },
+        { id: "disk", x: 350, y: 630, kind: "plumbing", icon: "volume", shape: "cylinder", label: "Disk", sub: "a cloud resource", labelAt: "right" },
+      ],
+      wires: [
+        { id: "you-api", from: "you", to: "api", both: true, labelOffset: [0, -14] },
+        { id: "api-n1", from: "api", to: "n1", both: true },
+        { id: "api-n2", from: "api", to: "n2", both: true },
+        { id: "api-n3", from: "api", to: "n3", both: true },
+        { id: "lb-n3", from: "lb", to: "n3" },
+        { id: "disk-n2", from: "disk", to: "n2", dashed: true },
+      ],
+      packets: {
+        ask: { kind: "spec", label: "what you ask for" },
+        work: { kind: "plumbing", label: "the provider at work" },
+        ok: { kind: "actual", label: "status: Ready" },
+        traffic: { kind: "extnet", label: "traffic from the internet" },
+      },
+      metrics: [
+        { id: "nodes", label: "Nodes" },
+        { id: "ready", label: "Ready", kind: "actual" },
+        { id: "billed", label: "Billed" },
+        { id: "context", label: "Context" },
+      ],
+      detailTitle: "What you type and see", detailClass: "wire",
+      state: { groups: { cp: { hidden: true }, region: { hidden: true }, za: { hidden: true }, zb: { hidden: true }, zc: { hidden: true } },
+        nodes: { api: { hidden: true }, lb: { hidden: true }, n1: { hidden: true }, n2: { hidden: true }, n3: { hidden: true }, disk: { hidden: true } } },
+      steps: [
+        { name: "Before", title: "Before you create anything",
+          body: ["A cloud account with billing, an <b>empty project</b> to hold the cluster, the provider's CLI, and a login.", "And one decision: <b>how and when you will delete it</b>. Set a budget alert now, while nothing is running."],
+          metrics: numbers(0, 0, "nothing", "kind"), detail: DETAIL[0],
+          state: { groups: { account: { hidden: false, label: "Your cloud account · empty" } }, focus: ["you"] } },
+        { name: "Create", title: "You ask for a cluster",
+          body: ["In the console or with one command. The book's choices: <b>Standard</b> mode, a <b>regional</b> cluster named <code>gke-tkb</code>, the newest version on the <b>Rapid</b> channel, <b>1 node per zone</b>.", "You describe it; the provider builds it. A couple of minutes."],
+          metrics: numbers(0, 0, "nothing", "kind"), detail: DETAIL[1],
+          state: { groups: { account: { hidden: false } }, focus: ["you"], nodes: { you: { badge: "create gke-tkb", badgeTone: "spec" } } } },
+        { name: "Control", title: "The provider builds the control plane",
+          body: ["API server, etcd, scheduler, controllers: created, spread over the region's zones, backed up and upgraded <b>by the provider</b>.", "This is the \"managed\" in managed Kubernetes. You get an address to talk to and nothing else of it."],
+          changes: [["+", "a control plane you cannot see"], ["~", "Billed: the cluster fee"]],
+          metrics: numbers(0, 0, "fee", "kind"), detail: DETAIL[2],
+          state: { groups: { ...CLUSTER, cp: { hidden: false, lit: true } }, focus: ["you", "api"], nodes: { api: { hidden: false, badge: "managed for you", badgeTone: "plumbing" } },
+            flows: [{ wire: "you-api", packet: "ask", count: 1, period: 2.4 }] } },
+        { name: "Nodes", title: "Three worker VMs, one per zone",
+          body: ["The <b>node pool</b>: ordinary cloud VMs with a kubelet, joined to the control plane. \"1 per zone\" in a three-zone region is <b>3 nodes</b>.", "Each is a real machine in a real, separate data center. From this moment the meter runs."],
+          changes: [["+", "3 VMs"], ["~", "Billed: fee + 3 VMs"]],
+          metrics: numbers(3, 0, "fee + VMs", "kind"), detail: DETAIL[3],
+          state: { groups: { ...CLUSTER }, focus: ["api", "n1", "n2", "n3"], nodes: { api: { hidden: false }, ...UP },
+            flows: [{ wire: "api-n1", packet: "work", count: 1, period: 2.2 }, { wire: "api-n2", packet: "work", count: 1, period: 2.2, phase: 0.3 }, { wire: "api-n3", packet: "work", count: 1, period: 2.2, phase: 0.6 }] } },
+        { name: "Connect", title: "The CLI writes your kubeconfig entry",
+          body: ["<code>gcloud container clusters get-credentials gke-tkb …</code> adds a cluster, a user and a context to your kubeconfig and switches to it.", "The user entry holds no password. It names a helper, <code>gke-gcloud-auth-plugin</code>, that kubectl runs to get a short-lived token from your cloud login."],
+          changes: [["~", "Context kind → gke-tkb"]],
+          metrics: numbers(3, 3, "fee + VMs", CTX), detail: DETAIL[4],
+          state: { groups: { ...CLUSTER }, focus: ["you", "api"], nodes: { api: { hidden: false }, ...UP, you: { badge: "context: gke_…_gke-tkb", badgeTone: "actual" } },
+            wires: { "you-api": { label: "token" } }, flows: [{ wire: "you-api", packet: "ask", count: 1, period: 2.4 }, { wire: "-you-api", packet: "ok", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Test", tag: "idea", title: "kubectl get nodes: three workers, no control plane",
+          body: ["Three nodes, all <b>Ready</b>, all with ROLES <code>&lt;none&gt;</code>.", "The book: \"GKE is a hosted platform and only lets you see worker nodes. GKE manages the control plane nodes and hides them from you.\"", "From here on, everything you learned on kind works the same. Same kubectl, same YAML."],
+          metrics: numbers(3, 3, "fee + VMs", CTX), detail: DETAIL[5],
+          state: { groups: { ...CLUSTER }, nodes: { api: { hidden: false }, ...READY },
+            wires: { "you-api": { label: "get nodes" } },
+            flows: [{ wire: "you-api", packet: "ask", count: 1, period: 2.4 }, { wire: "-api-n1", packet: "ok", count: 1, period: 2.6 }, { wire: "-api-n2", packet: "ok", count: 1, period: 2.6, phase: 0.3 }, { wire: "-api-n3", packet: "ok", count: 1, period: 2.6, phase: 0.6 }] } },
+        { name: "Use", title: "Your objects become cloud resources",
+          body: ["You deploy an app with a Service of type <code>LoadBalancer</code> and a volume claim. The cluster asks the cloud for a real <b>load balancer</b> and a real <b>disk</b>.", "This integration is a reason to use a cloud cluster. It also means your bill now has lines that are <b>not VMs</b> and that live <b>outside</b> the cluster."],
+          changes: [["+", "1 cloud load balancer"], ["+", "1 cloud disk"], ["~", "Billed: fee + VMs + LB + disk"]],
+          metrics: numbers(3, 3, "4 kinds", CTX), detail: DETAIL[6],
+          state: { groups: { ...CLUSTER }, nodes: { api: { hidden: false }, ...READY, lb: { hidden: false, badge: "new", badgeTone: "actual" }, disk: { hidden: false, badge: "new", badgeTone: "actual" } },
+            flows: [{ wire: "lb-n3", packet: "traffic", count: 2, period: 2 }] } },
+        { name: "Forgotten", tag: "problem", title: "Break it: you forget it over the weekend",
+          body: ["You close the terminal on Friday. Nothing in the cloud knows you went home.", "The control plane, three VMs, the load balancer and the disk are billed for every one of the next 63 hours. A cluster costs money for <b>existing</b>, not for being used."],
+          changes: [["!", "63 hours billed, 0 hours used"]],
+          metrics: numbers(3, 3, { value: "63 h idle", tone: "fail" }, CTX), detail: DETAIL[7],
+          state: { groups: { ...CLUSTER, account: { tone: "fail", label: "Your cloud account · meter running" } }, focus: ["api", "n1", "n2", "n3", "lb", "disk"],
+            nodes: { you: { badge: "away", badgeTone: "fail" }, api: { hidden: false }, ...UP, lb: { hidden: false }, disk: { hidden: false } },
+            wires: { "you-api": { cut: true, tone: "fail" } } } },
+        { name: "Teardown", tag: "fix", title: "Fix: tear it down, in the right order",
+          body: ["<b>First</b> delete the objects that own cloud resources: the LoadBalancer Service and the volume claim. Their controllers remove the load balancer and the disk.", "<b>Then</b> delete the cluster. The control plane and the VMs go.", "The book's author does this every night."],
+          changes: [["-", "load balancer, disk"], ["-", "3 VMs, the control plane"], ["~", "Billed: nothing"]],
+          metrics: numbers(0, 0, "nothing", "kind"), detail: DETAIL[8],
+          state: { groups: { account: { hidden: false, label: "Your cloud account · empty" } }, focus: ["you"], nodes: { you: { badge: "deleted, same day", badgeTone: "actual" } } } },
+        { name: "Leftover", tag: "problem", title: "Break it: the cluster is gone, a disk is not",
+          body: ["Another day you delete the cluster <b>without</b> deleting the volume claim first.", "The cluster vanishes from the list, so it looks finished. But the disk was a separate cloud resource, and the controller that would have removed it died with the cluster.", "It is billed every month until someone finds it."],
+          changes: [["!", "1 orphaned disk, still billed"]],
+          metrics: numbers(0, 0, { value: "1 disk", tone: "fail" }, "kind"), detail: DETAIL[9],
+          state: { groups: { account: { hidden: false, tone: "fail", label: "Your cloud account · 1 leftover" } }, focus: ["disk"],
+            nodes: { disk: { hidden: false, tone: "fail", badge: "orphaned", badgeTone: "fail" } }, wires: { "disk-n2": { hidden: true } } } },
+        { name: "Check", tag: "fix", title: "Fix: prove that nothing billable is left",
+          body: ["Delete the leftover by name with the cloud's CLI. Then <b>list everything that can cost money</b>: clusters, VMs, disks, load balancers, reserved addresses. Every list must be empty.", "Switch your context back to <code>kind-k8s-lab</code> and remove the dead cloud context.", "Tomorrow, look at the billing page once. That is the real check."],
+          changes: [["-", "the orphaned disk"], ["~", "Billed: nothing"]],
+          metrics: numbers(0, 0, "nothing", "kind"), detail: DETAIL[10],
+          state: { groups: { account: { hidden: false, label: "Your cloud account · empty", lit: true } }, focus: ["you"], nodes: { you: { badge: "all lists empty", badgeTone: "actual" } } } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 01-05-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "01-05");
+
+  /* ── 4. the meter: a "👁 See it" explainer (figure kind "ladder") ──
+     fee = US$0.10 per cluster-hour: GKE's and EKS's published control plane fee (read 2026-11-25).
+     price = US$0.05 per node-hour is an ASSUMED round number for a small VM, said so in the panel: node prices depend on type and region. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const usd = (value) => `US$${value.toFixed(2)}`;
+    K8sLab.explain($("cost-formula"), {
+      says: `A rented cluster costs a fixed amount <b>per hour that it exists</b>. Multiply by the hours until you delete it. Idle hours cost the same as busy ones.`,
+      readAloud: [{ say: "the cost", key: "cost" }, "equals", { say: "the control plane fee per hour", key: "fee" }, "plus", { say: "the number of nodes", key: "nodes" }, "times", { say: "the price of one node per hour,", key: "price" }, "all of that times", { say: "the hours the cluster exists", key: "hours" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("plumbing", "control plane fee"), name: "cluster fee", say: "control plane fee", key: "fee", means: "What the provider charges per hour for running the control plane.", example: "US$0.10 on GKE and EKS, 0 on LKE" },
+        { symbol: P("plumbing", "nodes"), name: "worker VMs", say: "nodes", key: "nodes", means: "How many worker VMs the node pool has.", example: "3 (1 per zone × 3 zones)" },
+        { symbol: P("plumbing", "node price"), name: "per node-hour", say: "node price", key: "price", means: "The hourly price of one VM of the type you chose.", example: "assumed here: US$0.05" },
+        { symbol: P("spec", "hours it exists"), name: "lifetime", say: "hours", key: "hours", means: "From Create to the end of Delete. Not the hours you worked.", example: "an evening: 3" },
+        { symbol: P("fail", "cost"), name: "the bill", say: "cost", key: "cost", means: "What you pay for this cluster, before load balancers, disks and traffic.", example: "" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the node price in this panel is an <b>assumed round number</b> to make the arithmetic visible, not a quote. Put in the real price of your node type from the provider's calculator.`,
+      parts: [
+        { key: "fee", fig: "fee", means: "Fixed by the provider.", depends: "the service (and on EKS, how old your version is)" },
+        { key: "nodes", fig: "nodes pernode", means: "Your choice at creation.", depends: "nodes per zone × zones" },
+        { key: "price", fig: "pernode", means: "Your choice of machine type.", depends: "type and region" },
+        { key: "hours", fig: "hours", means: "The one you control every day.", depends: "when you delete" },
+        { key: "cost", fig: "perhour cost", means: "The result.", depends: "everything above" },
+      ],
+      buildTitle: "How the bill is built",
+      buildSteps: [
+        { math: `${P("plumbing", "control plane fee")} = US$0.10 per hour`, caption: "GKE and EKS publish this fee.", step: 0, key: "fee" },
+        { math: `${P("plumbing", "nodes")} × ${P("plumbing", "node price")} = 3 × US$0.05 = US$0.15 per hour`, caption: "Three small VMs, at the assumed price.", step: 2, key: "nodes" },
+        { math: `per hour = 0.10 + 0.15 = US$0.25`, caption: "What one hour of existing costs.", step: 3 },
+        { math: `${P("fail", "cost")} = 0.25 × ${P("spec", "3 hours")} = US$0.75`, caption: "An evening of practice, deleted before bed.", step: 5, key: "cost" },
+      ],
+      figure: { kind: "ladder", label: "From the control plane fee, the number of nodes and the node price to the cost per hour, and with the hours the cluster exists to the total cost", digits: 2,
+        data: () => ({ fee: 0.10, nodes: 3, price: 0.05, hours: 3 }),
+        rows: [
+          { key: "fee", label: "fee / hour", kind: "plumbing", unit: "h", digits: 2, calc: (d) => d.fee, full: () => 1, format: usd },
+          { key: "nodes", label: "nodes", kind: "plumbing", digits: 0, calc: (d) => d.nodes, full: () => 9 },
+          { key: "pernode", label: "nodes / hour", kind: "plumbing", unit: "h", digits: 2, calc: (d) => d.nodes * d.price, format: usd, how: (d, v, t) => `${d.nodes} × ${usd(d.price)} (assumed)` },
+          { key: "perhour", label: "per hour", kind: "fail", unit: "h", digits: 2, total: true, calc: (d, v) => v.fee + v.pernode, format: usd, how: (d, v) => `${usd(v.fee)} + ${usd(v.pernode)}` },
+          { key: "hours", label: "hours exists", kind: "spec", digits: 0, calc: (d) => d.hours, full: () => 730 },
+          { key: "cost", label: "cost", kind: "fail", digits: 2, total: true, calc: (d, v) => v.perhour * d.hours, full: () => 200, format: usd, how: (d, v) => `${usd(v.perhour)} × ${d.hours} h` },
+        ],
+        results: [{ token: "perhour", label: "per hour", kind: "fail", digits: 2 }, { token: "cost", label: "cost", kind: "fail", digits: 2 }] },
+      steps: [
+        { stage: "fee", title: "The fee", html: `The control plane: <b>{fee.text}</b> per hour.` },
+        { stage: "nodes", title: "Nodes", html: `<b>{nodes|0}</b> worker VMs.` },
+        { stage: "pernode", title: "Node cost", html: `Together they cost <b>{pernode.text}</b> per hour (at the assumed node price).` },
+        { stage: "perhour", title: "Per hour", html: `Fee + nodes = <b>{perhour.text}</b> for every hour the cluster exists.` },
+        { stage: "hours", title: "Hours", html: `It exists for <b>{hours|0}</b> hours.` },
+        { stage: "cost", title: "The bill", html: `{perhour.text} × {hours|0} h = <b class="s-fail">{cost.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "Forgotten over a weekend (63 h)", set: { hours: 63 }, step: 5, html: `Same cluster, {hours|0} hours instead of 3: <b>{cost.text}</b> (before: US&#36;{cost.before|2}). You used none of them.` },
+        { label: "Forgotten for a month (730 h)", set: { hours: 730 }, step: 5, html: `{perhour.text} × {hours|0} h = <b>{cost.text}</b>. That is what an "estimated monthly cost" means: a full month of existing.` },
+        { label: "Default node count: 3 per zone = 9", set: { nodes: 9 }, step: 5, html: `Nodes cost <b>{pernode.text}</b> per hour now; the cluster <b>{perhour.text}</b> per hour (before: US&#36;{perhour.before|2}). One unread setting.` },
+        { label: "LKE: no control plane fee", set: { fee: 0 }, step: 5, html: `Fee {fee.text}: per hour <b>{perhour.text}</b>, for the evening <b>{cost.text}</b>. Only the nodes are billed (plus NodeBalancers and volumes).` },
+        { label: "EKS on an old version: extended support", set: { fee: 0.60 }, step: 5, html: `The fee alone is {fee.text} per hour: the cluster costs <b>{perhour.text}</b> per hour before a single Pod runs. Keep versions current.` },
+      ],
+      whatIfReset: "Back to one evening: fee 0.10, 3 nodes, 3 hours",
+      whatIfHint: "Pick one. The bars and the result change. The node price is an assumed US$0.05 per hour in every case.",
+      why: [
+        `<b>Why per hour of existing?</b> The provider has set machines aside for you. Whether your Pods are busy is your business, not theirs.`,
+        `<b>Why does the book say "delete it every night"?</b> Because hours are the only factor you can bring to zero, and a cluster takes minutes to recreate from your files.`,
+      ],
+      again: [
+        { href: "#cloud-8", label: "Scene, step 8", note: "the forgotten weekend." },
+        { href: "#teardown", label: "Section 9", note: "bring the hours to an end." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

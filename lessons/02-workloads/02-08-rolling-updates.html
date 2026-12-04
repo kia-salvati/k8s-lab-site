@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-08 · Rolling updates and rollbacks</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The ReplicaSet frames are neutral; their Pods are blue; the Deployment controller is purple. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 168px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    /* one square = one Pod */
+    .sq { display: inline-block; width: 15px; height: 15px; border-radius: 3px; margin: 1px 2px 1px 0; border: 1.5px solid var(--workload);
+      background: color-mix(in srgb, var(--workload) 35%, transparent); vertical-align: middle; }
+    .sq.new { border-color: var(--actual); background: color-mix(in srgb, var(--actual) 45%, transparent); }
+    .sq.wait { border-color: var(--actual); border-style: dashed; background: none; }
+    .sq.bad { border-color: var(--fail); border-style: dashed; background: color-mix(in srgb, var(--fail) 25%, transparent); }
+    /* the rolling-update figure of the explainer: plain HTML (the math rows, then the rollout wave by wave) */
+    .hfig { display: grid; gap: 8px; padding: 10px; font-size: 13px; }
+    .hfig .rl-row { display: grid; grid-template-columns: minmax(0, 9.5em) minmax(0, 1fr) auto; gap: 8px; align-items: baseline; border: 1.5px solid var(--line); border-left: 4px solid var(--c, var(--line));
+      border-radius: 8px; padding: 5px 9px; background: var(--bg-raised); transition: opacity .25s; }
+    .hfig .rl-row.off { opacity: .25; }
+    .hfig .rl-row b { font: 600 12.5px var(--mono); color: var(--c, var(--text)); overflow-wrap: anywhere; }
+    .hfig .rl-row span { font: 12px var(--mono); color: var(--text-dim); overflow-wrap: anywhere; }
+    .hfig .rl-row strong { font: 700 14px var(--mono); }
+    .hfig .rl-waves { border: 1.5px solid var(--line); border-radius: 8px; padding: 7px 9px; background: var(--bg-raised); transition: opacity .25s; }
+    .hfig .rl-waves.off { opacity: .25; }
+    .hfig .rl-waves h6 { margin: 0 0 4px; font: 600 11px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--text-dim); }
+    .hfig .wave { display: grid; grid-template-columns: 3.6em minmax(0, 1fr); gap: 6px; align-items: start; padding: 2px 0; border-top: 1px dashed var(--line); }
+    .hfig .wave:first-of-type { border-top: 0; }
+    .hfig .wave > i { font: normal 11.5px var(--mono); color: var(--text-dim); padding-top: 2px; }
+    .hfig .wave small { display: block; font: 11.5px var(--mono); color: var(--text-dim); }
+    .hfig .wave small b.lim { color: var(--spec); }
+    .hfig .wave.down small b.lim, .hfig .wave.stuck small b { color: var(--fail); }
+    .hfig .hf-out { border-radius: 8px; padding: 7px 10px; border: 1.5px solid var(--actual); background: color-mix(in srgb, var(--actual) 10%, var(--bg-raised)); }
+    .hfig .hf-out.bad { border-color: var(--fail); background: color-mix(in srgb, var(--fail) 12%, var(--bg-raised)); }
+    .hfig .hf-key { font: 11.5px var(--mono); color: var(--text-dim); }
+    .hfig.ex-dim [data-fig]:not(.ex-glow) { opacity: .25; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 08 · ~50 min</span>
+  <h1>Rolling updates and rollbacks</h1>
+  <p class="lede">You change one line, the image tag. Kubernetes replaces ten Pods <b>two at a time</b>, while users keep getting answers.
+    Two numbers set the pace: <code>maxSurge</code> and <code>maxUnavailable</code>. And when the new version is bad, the old one is one command away.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: deploy.yml and its settings</span>
+    <span class="chip c-actual">actual state: Ready, available</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loop: the Deployment controller</span>
+    <span class="chip c-plumbing">plumbing: kubectl, API server</span>
+    <span class="chip c-svcnet">the Service</span>
+    <span class="chip c-extnet">users' traffic</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 6, "Kubernetes Deployments", sections "Perform a rolling update", "Perform a rollback" and "Rollouts and labels". It continues with the Deployment of <a href="02-07-deployments-scale.html">lesson 02-07</a>.
+    The book uses four words for one thing: <b>rollout</b>, <b>release</b>, <b>zero-downtime update</b> and <b>rolling update</b>. So does this lesson.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="rollout-flow">1. See it: version 1.0 → 2.0, a pause, a rollback, a broken image</h2>
+  <p>The Deployment <code>hello-deploy</code> owns one ReplicaSet per version of its Pod template. A rollout moves Pods from one to the next. Watch the frames.</p>
+  <div class="card">
+    <div id="rollout-scene"></div>
+    <p class="muted small">The numbers are the book's: 10 replicas, <code>maxSurge: 1</code>, <code>maxUnavailable: 1</code>, <code>minReadySeconds: 10</code>. The ReplicaSet names are the book's too (yours end in other hashes).
+      <b>Added here:</b> the Service and the users in the picture (to show who is served during the rollout), and the broken image of step 10.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Every update is a replacement</h4><p>A Pod is never changed in place. "Update a Pod" means: delete it and create a new one from the new template.
+      That is why new Pods have new names and new IPs, and why your app must cope with both versions running side by side.</p></div>
+    <div class="card"><h4>The same loop, two ReplicaSets</h4><p>The Deployment controller never touches a Pod. It only changes two numbers: the new ReplicaSet's <code>replicas</code> up, the old one's down.
+      The ReplicaSet controller does the creating and deleting.</p></div>
+    <div class="card"><h4>A rollback is a rollout</h4><p>Rolling back scales an old ReplicaSet up and the current one down, under the same rules and at the same pace. The "new" image just happens to be an older one.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Releasing meant a maintenance window: stop the app, install the new version, start it, hope. Or a hand-written script that updated servers one by one and had no idea what "healthy" meant.
+      Going back meant doing it all again with the old package, if anyone still had it.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>So a release is <b>one changed line in a file</b>. The cluster does the careful part: start a few new copies, wait until they are healthy, remove a few old ones, repeat.
+      It stops by itself when the new copies never become healthy. And the previous versions stay on record for a quick undo.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every <code>kubectl apply</code> that changes a Deployment's Pod template is a rolling update: a new image, a new environment variable, a new resource limit.
+      In real teams a CI/CD pipeline builds the image and changes the tag; the book leaves that out to keep the focus on Kubernetes, and so does this lesson.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="settings">3. The settings that steer a rollout</h2>
+  <p class="code-label">deploy.yml, the part between <code>selector</code> and <code>template</code> (the book's values)</p>
+  <pre class="code">  <span class="k">revisionHistoryLimit</span>: 5
+  <span class="k">progressDeadlineSeconds</span>: 300
+  <span class="k">minReadySeconds</span>: 10
+  <span class="k">strategy</span>:
+    <span class="k">type</span>: RollingUpdate
+    <span class="k">rollingUpdate</span>:
+      <span class="k">maxUnavailable</span>: 1
+      <span class="k">maxSurge</span>: 1</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>strategy.type: RollingUpdate</td><td>replace Pods step by step, old and new side by side</td><td>RollingUpdate</td><td>The other type is <code>Recreate</code>: all old Pods are killed <b>first</b>, then the new ones are created. Downtime, but never two versions at once.</td></tr>
+      <tr><td>rollingUpdate.maxUnavailable: 1</td><td>never have more than 1 Pod <b>below</b> the desired count. Ten desired → at least 9 available at any moment</td><td>25%</td><td>A number or a percent of <code>replicas</code>. A percent is rounded <b>down</b>. May be 0 only if <code>maxSurge</code> is not 0.</td></tr>
+      <tr><td>rollingUpdate.maxSurge: 1</td><td>never have more than 1 Pod <b>above</b> the desired count. Ten desired → at most 11 Pods at any moment</td><td>25%</td><td>A number or a percent. A percent is rounded <b>up</b>. Extra Pods need room on the nodes. May be 0 only if <code>maxUnavailable</code> is not 0.</td></tr>
+      <tr><td>minReadySeconds: 10</td><td>a new Pod must stay Ready for 10 s, without a container crashing, before it counts as <b>available</b></td><td>0</td><td>With 0 a Pod is available the moment it is Ready: a version that crashes after 5 s can replace every healthy Pod before anyone notices.</td></tr>
+      <tr><td>progressDeadlineSeconds: 300</td><td>after 300 s without progress the Deployment reports <code>Progressing=False</code>, reason <code>ProgressDeadlineExceeded</code></td><td>600</td><td>A report only: nothing is stopped and nothing is rolled back. Not checked while the rollout is paused.</td></tr>
+      <tr><td>revisionHistoryLimit: 5</td><td>keep the ReplicaSets (with their configs) of the previous 5 releases, for easy rollbacks</td><td>10</td><td>Older ones are deleted. <code>0</code> = nothing to roll back to.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="math">The math: how many Pods at a time</h3>
+  <div class="formula wrap rule" id="roll-rule">
+    <span class="eq"><span class="s-spec" data-sym="surge">maxSurge</span> in Pods = a number as it is, or ⌈ <span class="s-spec" data-sym="n">replicas</span> × percent ⌉ &nbsp;<span class="muted">(rounded <b>up</b>)</span></span>
+    <span class="eq"><span class="s-spec" data-sym="unav">maxUnavailable</span> in Pods = a number as it is, or ⌊ <span class="s-spec" data-sym="n">replicas</span> × percent ⌋ &nbsp;<span class="muted">(rounded <b>down</b>)</span></span>
+    <span class="eq"><span class="s-plumbing" data-sym="max">most Pods</span> = <span class="s-spec" data-sym="n">replicas</span> + <span class="s-spec" data-sym="surge">maxSurge</span> &nbsp;·&nbsp;
+      <span class="s-actual" data-sym="min">fewest available</span> = <span class="s-spec" data-sym="n">replicas</span> − <span class="s-spec" data-sym="unav">maxUnavailable</span></span>
+  </div>
+  <p>The book's numbers: desired state is 10 replicas. <code>maxSurge: 1</code> lets Kubernetes go up to <b>11</b> Pods; <code>maxUnavailable: 1</code> lets it go down to <b>9</b> available.
+    The gap between 9 and 11 is 2, so the rollout replaces <b>two Pods at a time</b>. Open "See it" to run other settings.</p>
+
+  <div class="book-vs"><b>The book; today</b> The book says <code>minReadySeconds: 10</code> tells Kubernetes to "wait 10 seconds between each replica".
+    The Kubernetes documentation defines it per Pod: the minimum number of seconds a newly created Pod must be Ready, without any of its containers crashing, to be considered <b>available</b>.
+    The effect is the one the book describes (each wave waits about ten seconds, because old Pods may only go when new ones are available), but the wait belongs to the Pod, not to a timer between replicas.
+    In the real world make it long enough to catch your app's usual failures; real health checks (readiness probes) are lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html#readiness-services">07-01</a>.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="questions">4. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>What starts a rollout?</h4><p>A change to the Pod template (<code>spec.template</code>), and nothing else: an image, a label, an env variable, a limit. Scaling, or editing <code>strategy</code>, starts none.
+      Applying the same file twice does nothing: same template, same hash.</p></div>
+    <div class="card" id="labels"><h4>How does Kubernetes know which Pods to replace?</h4><p><b>Labels.</b> The Deployment's <code>selector</code> lists the labels the controllers look for (<code>app=hello-world</code>); the Pod template stamps the same label on every Pod.
+      The Deployment creates Pods with that label and selects Pods with that label. Each ReplicaSet adds <code>pod-template-hash</code> to tell the versions apart.</p></div>
+    <div class="card"><h4>Can I change the selector or the labels later?</h4><p><b>The book</b> says no: "you cannot change the selector or labels after you create the Deployment".
+      <b>More exactly:</b> <code>spec.selector</code> is immutable in <code>apps/v1</code>. The template's labels <b>can</b> change (that is a template change, so a rollout), but they must still match the selector.</p></div>
+    <div class="card"><h4>What if I scale during a rollout?</h4><p>The extra replicas are spread over the ReplicaSets <b>in proportion to their size</b>: more go to the bigger one, the leftovers too; a ReplicaSet with 0 Pods gets none.
+      <b>The book; here:</b> the book scales the paused rollout from 10 to 20 and, counting with its printed 3 old : 6 new, gives about 3 of the 10 new replicas to the old ReplicaSet and about 6 to the new one. That printout cannot exist (3 + 6 is not 11: <a href="#pause">the note under the paused describe</a>). With the real paused state, 5 old : 6 new, the same rule gives about 5 to each: old 5 → 10, new 6 → 11, together 21 = 20 + maxSurge.</p></div>
+    <div class="card"><h4>Why is a rollout slow and scaling fast?</h4><p>Scaling just creates Pods. A rollout waits at every wave: the new Pods must start, become Ready, and stay Ready for <code>minReadySeconds</code>.
+      Ten Pods, two at a time, ten seconds each: a minute or two. That slowness is the safety.</p></div>
+    <div class="card"><h4>Where is the history kept?</h4><p>In the old ReplicaSets. Each one is a <b>revision</b>: a complete Pod template with a number (the annotation <code>deployment.kubernetes.io/revision</code>).
+      <code>revisionHistoryLimit</code> says how many are kept.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a rolling update is NOT</strong>
+    Not atomic: for a while both versions answer requests, so releases must be backward and forward compatible. Not a test: Kubernetes only sees "Ready", not "correct".
+    Not self-reversing: a stalled rollout is reported, never rolled back for you. Not for changes that cannot run side by side (use <code>Recreate</code>, with downtime).
+    And <code>kubectl rollout undo</code> is not a deploy tool: it changes the cluster, not your YAML.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="hands-on">5. Hands-on: the book's rollout and rollback, command by command</h2>
+  <p>Start from the end of lesson <a href="02-07-deployments-scale.html">02-07</a>: <code>hello-deploy</code> with ten Pods of <code>nigelpoulton/k8sbook:1.0</code>, and the Service <code>lb-svc</code>.
+    The new version is already built, tested and on Docker Hub as <code>nigelpoulton/k8sbook:2.0</code>.</p>
+
+  <h3>Change one line</h3>
+  <p class="code-label">deploy.yml: the only edit</p>
+  <pre class="code">    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: hello-pod
+<span class="s-spec">        image: nigelpoulton/k8sbook:2.0</span>         <span class="cm"># was 1.0</span>
+        <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 8080</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f deploy.yml
+<span class="out">deployment.apps/hello-deploy configured</span>
+<span class="pr">$ </span>kubectl rollout status deployment hello-deploy
+<span class="out">Waiting for deployment "hello-deploy" rollout to finish: 4 out of 10 new replicas have been updated...
+Waiting for deployment "hello-deploy" rollout to finish: 4 out of 10 new replicas have been updated...
+Waiting for deployment "hello-deploy" rollout to finish: 6 out of 10 new replicas have been updated...
+^C</span>
+<span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   9/10    6            9           63m</span></pre>
+  <p class="muted small">Example output (the book shortens the status lines). 6 Pods already run the new template, and 9 are available: one fewer than ten, the effect of <code>maxUnavailable: 1</code>.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apply -f deploy.yml</td><td>posts the new desired state. The template changed, so the Deployment controller starts a rollout</td><td></td><td>Every Pod on 1.0 will be deleted and replaced by a Pod on 2.0.</td></tr>
+      <tr><td>rollout status deployment &lt;name&gt;</td><td>follows the rollout until it is done, then prints <code>successfully rolled out</code> and exits 0</td><td>waits</td><td>Exit code 1 when the progress deadline is exceeded: this is the line a CI pipeline waits on.</td></tr>
+      <tr><td>Ctrl+C</td><td>stops <b>watching</b></td><td></td><td>The rollout itself goes on in the cluster.</td></tr>
+      <tr><td>--timeout=120s</td><td>give up watching after that long</td><td>no limit</td><td></td></tr>
+      <tr><td>kubectl set image deployment/hello-deploy hello-pod=nigelpoulton/k8sbook:2.0</td><td>the imperative way to change the image: <code>container=image</code></td><td></td><td>Not in the book. Quick, but your YAML still says 1.0: the drift of lesson <a href="02-07-deployments-scale.html">02-07</a>.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="pause">Pause and resume</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl rollout pause deploy hello-deploy
+<span class="out">deployment.apps/hello-deploy paused</span>
+<span class="pr">$ </span>kubectl describe deploy hello-deploy
+<span class="out">Name:                   hello-deploy
+Namespace:              default
+Annotations:            deployment.kubernetes.io/revision: 2
+Selector:               app=hello-world
+Replicas:               10 desired | 6 updated | 11 total | 9 available | 2 unavailable
+StrategyType:           RollingUpdate
+MinReadySeconds:        10
+RollingUpdateStrategy:  1 max unavailable, 1 max surge
+…
+Conditions:
+  Type           Status   Reason
+  ----           ------   ------
+  Available      True     MinimumReplicasAvailable
+  Progressing    Unknown  DeploymentPaused
+OldReplicaSets:  hello-deploy-54f5d46964 (5/5 replicas created)
+NewReplicaSet:   hello-deploy-5f84c5b7b7 (6/6 replicas created)</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it tells you</th></tr>
+      <tr><td>revision: 2</td><td>revision 1 was the first rollout; this update is revision 2</td></tr>
+      <tr><td>10 desired | 6 updated | 11 total | 9 available | 2 unavailable</td><td>the rollout is not finished: 6 new Pods + 5 old = 11 (one above ten: maxSurge). 9 available (one below ten: maxUnavailable). unavailable = 11 − 9</td></tr>
+      <tr><td>Available True · MinimumReplicasAvailable</td><td>at least 9 Pods are available: the app is up</td></tr>
+      <tr><td>Progressing Unknown · DeploymentPaused</td><td>a rollout is under way, and it is paused</td></tr>
+      <tr><td>OldReplicaSets / NewReplicaSet</td><td>the ReplicaSet of the first release still manages some Pods; the new release's manages 6</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. <b>The book</b> prints <code>OldReplicaSets: … (3/3 replicas created)</code> under the same "11 total". Those two lines cannot come from the same moment: 3 + 6 = 9.
+    With 6 new Pods and 11 in total the old ReplicaSet holds 5, as shown here.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl rollout resume deploy hello-deploy
+<span class="out">deployment.apps/hello-deploy resumed</span>
+<span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   10/10   10           10          71m</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Command</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>rollout pause</td><td>sets <code>spec.paused: true</code>: the controller stops moving Pods between ReplicaSets</td><td>Both versions keep serving. While paused, changes to the template start <b>no</b> rollout: you can make several edits and release them as one. Scaling still works. The progress deadline is not checked.</td></tr>
+      <tr><td>rollout resume</td><td>removes the pause: the rollout goes on from where it stopped</td><td>You cannot roll back a paused Deployment: resume it first.</td></tr>
+    </table>
+  </div>
+  <p>Refresh the browser tab from lesson <a href="02-07-deployments-scale.html">02-07</a>. Version 1.0 said <b>"Kubernetes rocks!"</b>. Version 2.0 says <b>"WebAssembly is coming!"</b> (the book's Figure 6.7). During the rollout, reloading shows both.</p>
+
+  <h3 id="history">History: what you can go back to</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl rollout history deployment hello-deploy
+<span class="out">deployment.apps/hello-deploy
+REVISION  CHANGE-CAUSE
+1         &lt;none&gt;
+2         &lt;none&gt;</span>
+<span class="pr">$ </span>kubectl get rs
+<span class="out">NAME                      DESIRED   CURRENT   READY   AGE
+hello-deploy-5f84c5b7b7   10        10        10      27m
+hello-deploy-54f5d46964   0         0         0       93m</span>
+<span class="pr">$ </span>kubectl describe rs hello-deploy-54f5d46964
+<span class="out">Name:           hello-deploy-54f5d46964
+Selector:       app=hello-world,pod-template-hash=54f5d46964
+Annotations:    deployment.kubernetes.io/desired-replicas: 10
+                deployment.kubernetes.io/max-replicas: 11
+                deployment.kubernetes.io/revision: 1
+Controlled By:  Deployment/hello-deploy
+Replicas:       0 current / 0 desired
+Pods Status:    0 Running / 0 Waiting / 0 Succeeded / 0 Failed
+Pod Template:
+  Containers:
+   hello-pod:
+    Image:        nigelpoulton/k8sbook:1.0
+    Port:         8080/TCP
+…</span></pre>
+  <p class="muted small">Example output, shortened. Revision 1 = the first release (image 1.0). Revision 2 = the rollout you just did (image 2.0). The old ReplicaSet manages 0 Pods, but its template still says <code>k8sbook:1.0</code>:
+    flip the Deployment back to it and every Pod is replaced by one running 1.0.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>rollout history</td><td>lists the revisions: one per kept ReplicaSet</td><td></td><td></td></tr>
+      <tr><td>--revision=2</td><td>prints the Pod template of that revision</td><td>the list</td><td>Look before you roll back.</td></tr>
+      <tr><td>CHANGE-CAUSE</td><td>the value of the annotation <code>kubernetes.io/change-cause</code> on the Deployment at the time of the rollout</td><td><code>&lt;none&gt;</code></td><td>Write it yourself: <code>kubectl annotate deployment hello-deploy kubernetes.io/change-cause="image 2.0"</code>, or put the annotation in the YAML.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book's output shows <code>CHANGE-CAUSE &lt;none&gt;</code> and leaves it there. Older guides fill the column with the flag <code>--record</code>;
+    the Kubernetes documentation marks that flag deprecated ("will be removed in a future release"). Set the annotation instead.</div>
+
+  <h3 id="rollback">Roll back</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl rollout undo deployment hello-deploy --to-revision=1
+<span class="out">deployment.apps/hello-deploy rolled back</span>
+<span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   9/10    6            9           96m</span>
+<span class="pr">$ </span>kubectl rollout status deployment hello-deploy
+<span class="out">Waiting for deployment "hello-deploy" rollout to finish: 6 out of 10 new replicas have been updated...
+Waiting for deployment "hello-deploy" rollout to finish: 8 out of 10 new replicas have been updated...
+Waiting for deployment "hello-deploy" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "hello-deploy" rollout to finish: 9 of 10 updated replicas are available...
+deployment "hello-deploy" successfully rolled out</span>
+<span class="pr">$ </span>kubectl rollout history deployment hello-deploy
+<span class="out">deployment.apps/hello-deploy
+REVISION  CHANGE-CAUSE
+2         &lt;none&gt;
+3         &lt;none&gt;</span></pre>
+  <p class="muted small">Example output. The book prints <code>deployment.apps "hello-deploy" rolled back</code>; current kubectl writes it with a slash.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>rollout undo</td><td>copies the Pod template of an old revision back into the Deployment. That is a template change, so: a rollout</td><td></td><td>It looks instant. It is not: it follows the same <code>strategy</code> block, two Pods at a time with the ten-second wait.</td></tr>
+      <tr><td>--to-revision=1</td><td>which revision to go back to</td><td>the previous one</td><td>Revision 1 does not stay "1": its ReplicaSet becomes the newest revision, <b>3</b>. The history then lists 2 and 3.</td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>An undo changes the cluster, not your file</strong>
+    <code>rollout undo</code> is an imperative command: the book calls it "not recommended", but convenient for quick rollbacks. After it, the cluster runs 1.0 and <code>deploy.yml</code> still says 2.0.
+    The next <code>kubectl apply -f deploy.yml</code> would roll 2.0 out again. Update the source YAML to match what you rolled back to.
+  </div>
+
+  <h3 id="hash">Rollouts and labels: <code>pod-template-hash</code></h3>
+  <pre class="code"><span class="pr">$ </span>kubectl describe deploy hello-deploy | grep NewReplicaSet
+<span class="out">NewReplicaSet:   hello-deploy-54f5d46964 (10/10 replicas created)</span>
+<span class="pr">$ </span>kubectl describe rs hello-deploy-54f5d46964 | grep Selector
+<span class="out">Selector:       app=hello-world,pod-template-hash=54f5d46964</span>
+<span class="pr">$ </span>kubectl get pods --show-labels
+<span class="out">NAME                            READY   STATUS    LABELS
+hello-deploy-54f5d46964-2bq8m   1/1     Running   app=hello-world,pod-template-hash=54f5d46964
+hello-deploy-54f5d46964-4x9wz   1/1     Running   app=hello-world,pod-template-hash=54f5d46964
+…</span></pre>
+  <p>The hash is the thread through all three layers: the Deployment names its ReplicaSet by it, the ReplicaSet selects by it, every Pod carries it.
+    ReplicaSets include <code>pod-template-hash</code> in their selectors; the Deployment does not. That is fine: it is the ReplicaSets that manage Pods. Never modify this label yourself.</p>
+  <div class="book-vs"><b>The book; more exactly</b> The book tells it as history: older versions of Kubernetes let a Deployment <b>seize</b> existing "static Pods" whose labels matched its selector.
+    Five such Pods with <code>app=front-end</code>, plus a new Deployment asking for ten with that label: it would take over the five and create only five more, though the five might run a different app.
+    Today every Pod made through a Deployment carries the system-generated <code>pod-template-hash</code>, which stops that.
+    Two details: the Pods the book means are <b>bare Pods</b> (created from a Pod manifest, owned by no controller); "static Pod" is the kubelet's word for Pods started from files on a node.
+    And a ReplicaSet still adopts an ownerless Pod that matches its <b>whole</b> selector; the hash in the selector is what makes an accidental match practically impossible.</div>
+
+  <h3 id="more">Three more commands worth knowing</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl rollout restart deployment hello-deploy      <span class="cm"># replace every Pod with a fresh one, same image, by the rolling rules</span>
+<span class="pr">$ </span>kubectl rollout history deployment hello-deploy --revision=2
+<span class="pr">$ </span>kubectl get rs -l app=hello-world -o custom-columns='NAME:.metadata.name,REV:.metadata.annotations.deployment\.kubernetes\.io/revision,PODS:.status.replicas,IMAGE:.spec.template.spec.containers[0].image'</pre>
+  <p class="muted small">Not in the book. <code>rollout restart</code> adds a timestamp annotation to the Pod template: a template change, so a normal rollout and a new revision. Use it to pick up a changed ConfigMap or to clear a stuck state without downtime.
+    The last command prints the whole history as a table: ReplicaSet, revision, Pods, image.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Roll out an image that does not exist</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl set image deployment/hello-deploy hello-pod=nigelpoulton/k8sbook:2.0-typo
+<span class="pr">$ </span>kubectl get deploy hello-deploy
+<span class="out">NAME           READY   UP-TO-DATE   AVAILABLE   AGE
+hello-deploy   9/10    2            9           2h</span>
+<span class="pr">$ </span>kubectl get pods | grep -v Running
+<span class="out">NAME                            READY   STATUS             RESTARTS   AGE
+hello-deploy-7c6f8d9c9d-lq5vt   0/1     ImagePullBackOff   0          40s
+hello-deploy-7c6f8d9c9d-n4w6b   0/1     ErrImagePull       0          40s</span>
+<span class="pr">$ </span>kubectl rollout status deployment hello-deploy      <span class="cm"># waits… after progressDeadlineSeconds (300 s):</span>
+<span class="out">error: deployment "hello-deploy" exceeded its progress deadline</span>
+<span class="pr">$ </span>kubectl describe deploy hello-deploy | grep -A4 Conditions
+<span class="out">Conditions:
+  Type           Status  Reason
+  ----           ------  ------
+  Available      True    MinimumReplicasAvailable
+  Progressing    False   ProgressDeadlineExceeded</span></pre>
+    The rollout took its first step (one old Pod gone, two new Pods created) and then <b>stopped by itself</b>: the new Pods never become available, so no further old Pod may be removed. Nine healthy Pods keep serving.
+    That is <code>maxUnavailable</code> doing its job. After 300 s Kubernetes reports the stall. It does <b>not</b> roll back.
+    <b>Fix:</b> <code>kubectl rollout undo deployment hello-deploy</code> (no revision = the previous one), then <code>kubectl rollout status deployment hello-deploy</code> → <code>successfully rolled out</code>.
+    <span class="muted small">Example output. The declarative fix is the same thing through the file: correct the tag in <code>deploy.yml</code> and apply.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. Roll back while paused</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl rollout pause deploy hello-deploy
+<span class="pr">$ </span>kubectl rollout undo deployment hello-deploy
+<span class="out">error: you cannot rollback a paused deployment; resume it first with 'kubectl rollout resume' and try again</span></pre>
+    A paused Deployment accepts no rollback. <b>Fix:</b> <code>kubectl rollout resume deploy hello-deploy</code>, then undo. <span class="muted small">Example output; the exact wording differs between kubectl versions.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. Template labels that leave the selector</strong>
+    <p>In a copy of <code>deploy.yml</code>, change <b>only</b> the template's label to <code>app: hello-world-v2</code> and apply.</p>
+    <pre class="code"><span class="out">The Deployment "hello-deploy" is invalid: spec.template.metadata.labels: Invalid value: map[string]string{"app":"hello-world-v2"}: `selector` does not match template `labels`</span></pre>
+    Template labels may change, but only while they still match the selector. And the selector itself is immutable (lesson <a href="02-06-deployment-theory.html">02-06</a>, break-it D). <b>Fix:</b> add labels next to <code>app</code> (for example <code>version: "2"</code>) instead of changing it.
+  </div>
+  <div class="tryit">
+    <strong>D. Both limits zero</strong>
+    <p>Set <code>maxSurge: 0</code> and <code>maxUnavailable: 0</code> and apply.</p>
+    <pre class="code"><span class="out">The Deployment "hello-deploy" is invalid: spec.strategy.rollingUpdate.maxUnavailable: Invalid value: intstr.IntOrString{Type:0, IntVal:0, StrVal:""}: may not be 0 when `maxSurge` is 0</span></pre>
+    No extra Pod and no missing Pod leaves no move to make. <b>Fix:</b> at least one of the two above 0.
+    <span class="muted small">Example output for C and D.</span>
+  </div>
+
+  <h3 id="cleanup">Clean up</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -f deploy.yml
+<span class="out">deployment.apps "hello-deploy" deleted</span>
+<span class="pr">$ </span>kubectl delete -f lb.yml
+<span class="out">service "lb-svc" deleted</span></pre>
+  <p class="muted small">Deleting the Deployment deletes every ReplicaSet it owns (the whole history) and all their Pods. Stop <code>cloud-provider-kind</code> with Ctrl+C if you started it.</p>
+
+  <!-- ─────────────────────────────── cheat sheet -->
+  <h2 id="cheat-sheet">Cheat sheet</h2>
+  <p>Module 02 on one page: the pictures of all eight lessons. Each number opens the step of that lesson's scene. Print it and pin it up.</p>
+  <div id="cheat-sheet-figure"></div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: one Deployment, one ReplicaSet per revision, and the commands that move Pods between them. Each number is a step of <a href="#rollout-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Rollout = release = zero-downtime update = rolling update. Every update is a <b>replacement</b>: old Pods are deleted, new ones created.</li>
+      <li>A change under <code>spec.template</code> → new hash → new ReplicaSet → new up, old down. <code>kubectl apply -f deploy.yml</code> starts it.</li>
+      <li><code>maxSurge</code> (percent rounds up) = how many Pods above <code>replicas</code>. <code>maxUnavailable</code> (percent rounds down) = how many below. 10 with 1 / 1 → between 9 and 11 → two at a time. Defaults: 25% / 25%.</li>
+      <li><code>minReadySeconds</code>: how long a new Pod must stay Ready to count as available. <code>progressDeadlineSeconds</code>: when a stall is reported. <code>revisionHistoryLimit</code>: how many old ReplicaSets are kept.</li>
+      <li><code>kubectl rollout status</code> / <code>pause</code> / <code>resume</code> / <code>history</code> / <code>undo [--to-revision=N]</code>.</li>
+      <li>Old ReplicaSets keep their template: a rollback is a rollout to an older template, under the same rules. Then fix the YAML, or the next apply undoes your undo.</li>
+      <li>Labels decide which Pods a Deployment manages. ReplicaSets add <code>pod-template-hash</code> to their selector; do not touch it. <code>spec.selector</code> is immutable.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-08_rolling_updates/</code></strong>
+    You fill the rollout settings in <code>deploy.yml</code>, release 2.0, watch the numbers move, pause and resume, read the history, and roll back to revision 1 as the book does.
+    Then you roll out an image that does not exist, watch the rollout stall with nine Pods still serving, and undo it.
+    <code>check.py</code> reads the Deployment and its ReplicaSets: the revisions in the history, which image is live, and whether the undo brought the old ReplicaSet back.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 6: "Kubernetes Deployments", "Perform a rolling update", "Perform a rollback", "Rollouts and labels", "Clean up" (pages 84–92)</strong>
+    This lesson covers all four sections. Added here, beyond the book: percent values and their rounding, the defaults, <code>Recreate</code>, what exactly triggers a rollout, the wave-by-wave arithmetic,
+    <code>kubectl set image</code>, <code>rollout restart</code>, <code>--revision</code>, the change-cause annotation, how revision numbers move after an undo, and the four break-its.
+    Corrected against the Kubernetes documentation and labeled in place: the meaning of <code>minReadySeconds</code>, which label fields are immutable, the old-ReplicaSet count in the paused <code>describe</code>, and "static" versus bare Pods.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 6; <code>deploy.yml</code> from the book's repository (<code>deployments</code> folder, read 2026-11-25) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/">kubernetes.io: Deployments</a> (max surge "rounding up", max unavailable "rounding down", defaults 25%; min ready seconds; progress deadline and "takes no action on a stalled Deployment";
+      rollover; proportional scaling; pausing; "a rollout is triggered if and only if the Pod template is changed"; revision history limit; change-cause and the deprecated <code>--record</code>; selector immutable; pod-template-hash) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/">kubernetes.io: kubectl rollout</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/">kubernetes.io: kubectl set image</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/">kubernetes.io: ReplicaSet</a> (acquiring Pods that match the selector) ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/">kubernetes.io: Static Pods</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-07-deployments-scale.html"><small>◀ Back</small>02-07 · Create, inspect and scale a Deployment</a>
+    <a class="next" href="../03-networking/03-01-service-theory.html"><small>Next ▶</small>03-01 · Services: stable networking for Pods</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-01-picture.js"></script>
+<script src="02-02-picture.js"></script>
+<script src="02-03-picture.js"></script>
+<script src="02-04-picture.js"></script>
+<script src="02-05-picture.js"></script>
+<script src="02-06-picture.js"></script>
+<script src="02-07-picture.js"></script>
+<script src="02-08-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, el, esc } = K8sLab;
+
+  /* ── 1. the scene: a rollout, a pause, a rollback, a broken image (K8sLab.scene) ──
+     The book's numbers: 10 replicas, maxSurge 1, maxUnavailable 1. Three ReplicaSets: A = image 1.0, B = image 2.0, C = a tag that does not exist.
+     at(a, b, c, readyB) = how many Pods each ReplicaSet has. Every Pod of A and readyB Pods of B are available; C's Pods never are. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const A = "hello-deploy-54f5d46964", B = "hello-deploy-5f84c5b7b7", C = "hello-deploy-7c6f8d9c9d";
+    const hide = { hidden: true }, show = { hidden: false };
+    const q = (count, text, extra = {}) => ({ hidden: false, queue: count, queueText: text === undefined ? `${count} Running` : text, ...extra });
+    const nums = (v1, v2, total, available) => ({ v1, v2, total, available });
+    const serve = (a, b) => [
+      ...(a ? [{ path: ["u-svc", "svc-a"], packet: "http", count: 2, period: 3 }] : []),
+      ...(b ? [{ path: ["u-svc", "svc-b"], packet: "http", count: 2, period: 3, phase: 0.5 }] : []),
+    ];
+    const wires = (a, b) => ({ "svc-a": a ? show : hide, "svc-b": b ? show : hide });
+    const DETAIL = [
+      `${S("sys", "$ kubectl get deploy hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE
+hello-deploy   ${S("ok", "10/10")}   10           10
+
+${S("sys", "$ kubectl get rs")}
+${A}   10   10   10
+
+${S("sys", "$ curl -s &lt;load balancer&gt;:8080 | grep h1")}
+Kubernetes rocks!`,
+      `${S("sys", "# deploy.yml, one line changed")}
+${S("spec", "        image: nigelpoulton/k8sbook:2.0")}    ${S("sys", "# was 1.0")}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy configured
+
+${S("ctl", "Deployment controller")}
+  template hash:  54f5d46964 → ${S("spec", "5f84c5b7b7")}
+  does:           creates ReplicaSet ${S("spec", "…5f84c5b7b7")}, replicas 0`,
+      `${S("sys", "limits:")}  most Pods 10 + ${S("spec", "maxSurge 1")} = 11
+         fewest available 10 − ${S("spec", "maxUnavailable 1")} = 9
+
+${S("ctl", "Deployment controller")}
+  new ReplicaSet  0 → 1 → 2     ${S("sys", "(room up to 11)")}
+  old ReplicaSet  10 → 9        ${S("sys", "(9 still available)")}
+
+total ${S("spec", "11")}   available ${S("ok", "9")}   new, not ready yet: 2`,
+      `${S("sys", "a new Pod, second by second")}
+  0 s    created, image pulled, container started
+  2 s    ${S("ok", "Ready")}       → the Service adds it as an endpoint
+  12 s   ${S("ok", "available")}   ← Ready for minReadySeconds (10)
+
+${S("ctl", "Deployment controller")}  available is 11 now:
+  old ReplicaSet  9 → 7
+  new ReplicaSet  2 → 4`,
+      `${S("sys", "$ kubectl rollout status deployment hello-deploy")}
+Waiting for deployment "hello-deploy" rollout to finish:
+6 out of 10 new replicas have been updated...
+${S("sys", "^C")}
+${S("sys", "$ kubectl get deploy hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE
+hello-deploy   ${S("ok", "9/10")}    6            9`,
+      `${S("sys", "$ kubectl rollout pause deploy hello-deploy")}
+deployment.apps/hello-deploy paused
+${S("sys", "$ kubectl describe deploy hello-deploy")}
+Replicas:  10 desired | 6 updated | 11 total | 9 available | 2 unavailable
+Conditions:
+  Available     True     MinimumReplicasAvailable
+  Progressing   ${S("spec", "Unknown  DeploymentPaused")}
+OldReplicaSets:  …54f5d46964 (5/5 replicas created)
+NewReplicaSet:   …5f84c5b7b7 (6/6 replicas created)`,
+      `${S("sys", "$ kubectl rollout resume deploy hello-deploy")}
+deployment.apps/hello-deploy resumed
+${S("sys", "$ kubectl get deploy hello-deploy")}
+hello-deploy   ${S("ok", "10/10")}   10           10
+
+${S("sys", "$ curl -s &lt;load balancer&gt;:8080 | grep h1")}
+WebAssembly is coming!`,
+      `${S("sys", "$ kubectl rollout history deployment hello-deploy")}
+REVISION  CHANGE-CAUSE
+1         &lt;none&gt;
+2         &lt;none&gt;
+${S("sys", "$ kubectl get rs")}
+${B}   10   10   10
+${A}   0    0    0
+${S("sys", `$ kubectl describe rs ${A} | grep Image`)}
+    Image:        ${S("spec", "nigelpoulton/k8sbook:1.0")}`,
+      `${S("sys", "$ kubectl rollout undo deployment hello-deploy --to-revision=1")}
+deployment.apps/hello-deploy rolled back
+${S("sys", "$ kubectl get deploy hello-deploy")}
+hello-deploy   9/10    6            9      ${S("sys", "# same pace as a rollout")}
+
+${S("sys", "$ kubectl rollout history deployment hello-deploy")}
+REVISION  CHANGE-CAUSE
+2         &lt;none&gt;
+3         &lt;none&gt;              ${S("sys", "# revision 1 is now 3")}`,
+      `${S("sys", "$ kubectl set image deployment/hello-deploy \\")}
+${S("bad", "    hello-pod=nigelpoulton/k8sbook:2.0-typo")}
+${S("sys", "$ kubectl get pods | grep -v Running")}
+…7c6f8d9c9d-lq5vt   0/1   ${S("bad", "ImagePullBackOff")}
+…7c6f8d9c9d-n4w6b   0/1   ${S("bad", "ErrImagePull")}
+${S("sys", "$ kubectl get deploy hello-deploy")}
+hello-deploy   9/10    ${S("bad", "2")}            9
+${S("sys", "after 300 s:")}  Progressing  ${S("bad", "False  ProgressDeadlineExceeded")}`,
+      `${S("sys", "$ kubectl rollout undo deployment hello-deploy")}
+deployment.apps/hello-deploy rolled back
+${S("sys", "$ kubectl rollout status deployment hello-deploy")}
+deployment "hello-deploy" ${S("ok", "successfully rolled out")}
+${S("sys", "$ kubectl rollout history deployment hello-deploy")}
+REVISION  CHANGE-CAUSE
+2         &lt;none&gt;              ${S("sys", "# image 2.0")}
+4         &lt;none&gt;              ${S("sys", "# the typo")}
+5         &lt;none&gt;              ${S("sys", "# image 1.0, live")}`,
+      `${S("sys", "the cluster")}    image: nigelpoulton/k8sbook:${S("ok", "1.0")}
+${S("sys", "deploy.yml")}     image: nigelpoulton/k8sbook:${S("bad", "2.0")}
+
+${S("sys", "$ kubectl diff -f deploy.yml")}
+${S("bad", "-        image: nigelpoulton/k8sbook:1.0")}
+${S("ok", "+        image: nigelpoulton/k8sbook:2.0")}
+${S("sys", "the next apply would roll 2.0 out again")}`,
+      `${S("sys", "# deploy.yml")}
+${S("spec", "        image: nigelpoulton/k8sbook:1.0")}    ${S("sys", "# what really runs")}
+${S("sys", "$ kubectl diff -f deploy.yml")}                 ${S("sys", "# prints nothing")}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy ${S("ok", "unchanged")}`,
+    ];
+    K8sLab.scene($("rollout-scene"), {
+      id: "rollout", label: "kubectl and the Deployment controller on the control plane; the Deployment hello-deploy with one ReplicaSet per revision and their Pods; a Service and users",
+      size: { w: 624, h: 714 }, narrow: { layout: "column", gap: 92, collapse: true },
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "svc", "dep"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "dc"], narrow: { label: "Control plane" } },
+        { id: "dep", label: "Deployment hello-deploy", members: ["ga", "gb", "gc"], narrow: { label: "Deployment" } },
+        { id: "ga", label: "ReplicaSet · rev 1", members: ["pa"] },
+        { id: "gb", label: "ReplicaSet · rev 2", members: ["pb"] },
+        { id: "gc", label: "ReplicaSet · rev 4", members: ["pc"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 46, y: 118, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "api", x: 200, y: 118, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "dc", x: 340, y: 118, kind: "controller", icon: "controller", label: "Deployment", sub: "controller", badgeAt: [128, 0], narrow: { badgeAt: [150, -26] } },
+        { id: "svc", x: 196, y: 456, kind: "svcnet", icon: "service", label: "Service", sub: "lb-svc" },
+        { id: "pa", x: 400, y: 338, kind: "workload", icon: "pod", label: "Pods", sub: "…6964 · image 1.0", queue: { kind: "workload", cols: 5, rows: 2 } },
+        { id: "pb", x: 400, y: 574, kind: "workload", icon: "pod", label: "Pods", sub: "…b7b7 · image 2.0", queue: { kind: "workload", cols: 5, rows: 2 } },
+        { id: "pc", x: 546, y: 574, kind: "workload", icon: "pod", label: "Pods", sub: "…9c9d · bad tag", queue: { kind: "fail", cols: 5, rows: 1 } },
+        { id: "users", x: 46, y: 456, kind: "extnet", icon: "client", label: "Users", sub: "browsers" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-dc", from: "api", to: "dc", both: true },
+        { id: "u-svc", from: "users", to: "svc" },
+        { id: "svc-a", from: "svc", to: "pa", labelOffset: [-6, -14] },
+        { id: "svc-b", from: "svc", to: "pb", labelOffset: [-6, 16] },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event: wakes the Deployment controller" },
+        http: { kind: "extnet", label: "a user's request" },
+      },
+      legend: [{ kind: "workload", label: "a Running Pod" }, { kind: "fail", label: "a Pod that cannot start" }],
+      metrics: [
+        { id: "v1", label: "Pods on 1.0" },
+        { id: "v2", label: "Pods on 2.0" },
+        { id: "total", label: "Total", unit: "Pods" },
+        { id: "available", label: "Available", unit: "Pods", kind: "actual" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { pa: q(10), pb: { hidden: true, queue: 0 }, pc: { hidden: true, queue: 0 } }, wires: wires(true, false) },
+      steps: [
+        { name: "v1", title: "Before: ten Pods on version 1.0",
+          body: ["One ReplicaSet, revision 1, holds all ten Pods. The Service sends users' requests to any of them.", "The page says \"Kubernetes rocks!\".", "A newer image, <code>nigelpoulton/k8sbook:2.0</code>, is already on Docker Hub."],
+          metrics: nums(10, 0, 10, 10), detail: DETAIL[0],
+          state: { focus: ["users", "svc", "pa"], flows: serve(true, false) } },
+        { name: "Edit", title: "Change the image in deploy.yml and apply",
+          body: ["The Pod template changed, so its hash changed. The Deployment controller creates a <b>second ReplicaSet</b> for the new template, with 0 Pods.", "No existing Pod is edited. Pods are immutable: an update always means deleting old Pods and creating new ones.", "From here on the controller only moves two numbers: this ReplicaSet's size up, the old one's down."],
+          changes: [["+", "ReplicaSet <code>hello-deploy-5f84c5b7b7</code>, revision 2, 0 Pods"]],
+          metrics: nums(10, 0, 10, 10), detail: DETAIL[1],
+          state: { focus: ["kubectl", "api", "dc", "pb"], groups: { gb: { lit: true } },
+            nodes: { pb: q(0, "0 Pods", { badge: "new", badgeTone: "spec" }), dc: { badge: "new hash → new ReplicaSet", badgeTone: "controller" } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-dc", packet: "watch", once: true, delay: 1.3, period: 1.1 }, { wire: "-api-dc", packet: "obj", once: true, delay: 2.6, period: 1.1 }, ...serve(true, false)] } },
+        { name: "Wave 1", title: "First wave: two in, one out",
+          body: ["<code>maxSurge: 1</code>: at most 11 Pods. <code>maxUnavailable: 1</code>: at least 9 available.", "So the controller adds one new Pod (11), removes one old Pod (10, and 9 available), and adds one more new Pod (11).", "Now it must wait. The two new Pods are not available yet, and removing another old Pod would drop below 9."],
+          changes: [["+", "2 Pods on 2.0, starting"], ["-", "1 Pod on 1.0"], ["~", "Total 10 → 11 · Available 10 → 9"]],
+          metrics: nums(9, 2, 11, 9), detail: DETAIL[2],
+          state: { focus: ["dc", "pa", "pb", "svc"], nodes: { pa: q(9), pb: q(2, "2 starting", { badge: "not ready yet", badgeTone: "plumbing" }), dc: { badge: "new +2 · old −1", badgeTone: "controller" } },
+            flows: serve(true, false) } },
+        { name: "Wait", title: "Ready, then ten seconds, then the next wave",
+          body: ["A new Pod starts and becomes <b>Ready</b>: the Service adds it to its endpoints, so it gets real traffic. Both versions now answer users.", "<code>minReadySeconds: 10</code>: only after ten seconds of staying Ready does it count as <b>available</b>.", "Then there are 11 available Pods, two more than the floor of 9: the controller removes two old Pods and adds two new ones."],
+          tip: { label: "Why wait?", html: "A version that starts fine and falls over five seconds later would otherwise replace every healthy Pod. The wait is your chance to catch it." },
+          changes: [["~", "2 new Pods: Ready → available"], ["-", "2 Pods on 1.0"], ["+", "2 Pods on 2.0"]],
+          metrics: nums(7, 4, 11, 9), detail: DETAIL[3],
+          state: { focus: ["dc", "pa", "pb", "svc", "users"], nodes: { pa: q(7), pb: q(4, "2 of 4 available"), dc: { badge: "new +2 · old −2", badgeTone: "controller" } }, wires: wires(true, true), flows: serve(true, true) } },
+        { name: "Halfway", title: "Mid-rollout: what the commands show",
+          body: ["<code>kubectl rollout status</code> prints progress lines until the rollout is done. Ctrl+C stops the watching, not the rollout.", "<code>kubectl get deploy</code>: READY <b>9/10</b>, UP-TO-DATE <b>6</b>, AVAILABLE <b>9</b>.", "Six Pods run the new template; nine are available: one below ten, exactly what <code>maxUnavailable: 1</code> allows."],
+          changes: [["~", "old 7 → 5 · new 4 → 6"]],
+          metrics: nums(5, 6, 11, 9), detail: DETAIL[4],
+          state: { nodes: { pa: q(5), pb: q(6, "4 of 6 available") }, wires: wires(true, true), flows: serve(true, true) } },
+        { name: "Pause", tag: "idea", title: "Pause: freeze the rollout halfway",
+          body: ["<code>kubectl rollout pause</code>. The controller stops moving Pods. Five old and six new Pods keep running, and both keep serving.", "Use it to look at the new version under real traffic before going on.", "<code>describe</code> shows revision 2, the counts, and the condition <code>Progressing: Unknown, DeploymentPaused</code>."],
+          tip: { label: "Good to know", html: "While paused, template changes start no rollout and the progress deadline is not checked. Scaling still works: extra replicas are shared out over both ReplicaSets in proportion to their size." },
+          changes: [["~", "<code>spec.paused: true</code>"]],
+          metrics: nums(5, 6, 11, 9), detail: DETAIL[5],
+          state: { focus: ["kubectl", "api", "dc", "pa", "pb"], nodes: { pa: q(5), pb: q(6, "4 of 6 available"), dc: { badge: "paused", badgeTone: "spec" } }, wires: wires(true, true), flows: serve(true, true) } },
+        { name: "Resume", title: "Resume: the rollout finishes",
+          body: ["<code>kubectl rollout resume</code>. Wave after wave, until the new ReplicaSet holds ten available Pods and the old one holds none.", "The old ReplicaSet is <b>not deleted</b>. It stays at 0 Pods, with its whole Pod template.", "Users never saw an error. The page now says \"WebAssembly is coming!\"."],
+          changes: [["~", "Pods on 2.0: 6 → 10"], ["~", "Pods on 1.0: 5 → 0, ReplicaSet kept"]],
+          metrics: nums(0, 10, 10, 10), detail: DETAIL[6],
+          state: { nodes: { pa: q(0, "0 Pods · kept"), pb: q(10) }, wires: wires(false, true), flows: serve(false, true) } },
+        { name: "History", tag: "idea", title: "Each old ReplicaSet is a revision you can return to",
+          body: ["<code>kubectl rollout history</code> lists two revisions. Revision 1 = image 1.0, revision 2 = image 2.0.", "<code>kubectl describe rs</code> on the old one: 0 replicas, and the template still says <code>k8sbook:1.0</code>.", "<code>revisionHistoryLimit: 5</code> keeps the last five of these."],
+          metrics: nums(0, 10, 10, 10), detail: DETAIL[7],
+          state: { focus: ["kubectl", "api", "pa", "pb"], groups: { ga: { lit: true } }, nodes: { pa: q(0, "0 Pods · kept", { badge: "template: image 1.0", badgeTone: "spec" }), pb: q(10) }, wires: wires(false, true), flows: serve(false, true) } },
+        { name: "Roll back", title: "Roll back to revision 1",
+          body: ["<code>kubectl rollout undo deployment hello-deploy --to-revision=1</code>.", "It is a rollout in the other direction, under the same rules: two Pods at a time, ten seconds each. The old ReplicaSet winds up, the current one winds down.", "The ReplicaSet of revision 1 becomes the newest revision: <b>3</b>."],
+          changes: [["~", "Pods on 1.0: 0 → 10"], ["~", "Pods on 2.0: 10 → 0, ReplicaSet kept"], ["~", "revision 1 → 3"]],
+          metrics: nums(10, 0, 10, 10), detail: DETAIL[8],
+          state: { groups: { ga: { label: "ReplicaSet · rev 3", lit: true } }, nodes: { pa: q(10), pb: q(0, "0 Pods · kept"), dc: { badge: "old up · new down", badgeTone: "controller" } }, wires: wires(true, false), flows: serve(true, false) } },
+        { name: "Bad image", tag: "problem", title: "Break it: a release with an image that does not exist",
+          body: ["A typo in the tag. The controller starts as always: a third ReplicaSet, one old Pod removed, two new Pods created.", "The new Pods cannot pull their image: <code>ImagePullBackOff</code>. They never become available, so the controller may not remove another old Pod. <b>The rollout stops by itself</b>, and nine Pods keep serving.", "After <code>progressDeadlineSeconds</code> (300 s) the Deployment reports <code>ProgressDeadlineExceeded</code>. It reports. It does not roll back."],
+          tip: { label: "How to see it", html: "<code>kubectl rollout status</code> ends with <code>error: … exceeded its progress deadline</code> and exit code 1. <code>kubectl get deploy</code> stays at <code>9/10 · 2 · 9</code>." },
+          changes: [["+", "ReplicaSet <code>…7c6f8d9c9d</code>, revision 4: 2 Pods, 0 Ready"], ["!", "stuck: Total 11 · Available 9"]],
+          metrics: nums(9, 0, { value: 11, tone: "fail" }, 9), detail: DETAIL[9],
+          state: { focus: ["dc", "pa", "pc", "svc", "users"], groups: { ga: { label: "ReplicaSet · rev 3" }, gc: { tone: "fail" } },
+            nodes: { pa: q(9), pb: q(0, "0 Pods · kept"), pc: { hidden: false, queue: 2, queueText: "ImagePullBackOff", tone: "fail", badge: "stuck", badgeTone: "fail" }, dc: { badge: "no progress", badgeTone: "fail" } },
+            wires: wires(true, false), flows: serve(true, false) } },
+        { name: "Undo", tag: "fix", title: "Fix: undo to the previous revision",
+          body: ["<code>kubectl rollout undo deployment hello-deploy</code>. Without <code>--to-revision</code> it goes back one step: to the template that ran before the typo.", "The broken ReplicaSet is scaled to 0, the healthy one back to 10. Its revision number moves again: now <b>5</b>.", "The broken revision stays in the history as number 4, so you can read what went wrong."],
+          changes: [["-", "2 broken Pods"], ["~", "Pods on 1.0: 9 → 10"], ["~", "revision 3 → 5"]],
+          metrics: nums(10, 0, 10, 10), detail: DETAIL[10],
+          state: { groups: { ga: { label: "ReplicaSet · rev 5", lit: true } }, nodes: { pa: q(10), pb: q(0, "0 Pods · kept"), pc: { hidden: false, queue: 0, queueText: "0 Pods · kept" }, dc: { badge: "rolled back", badgeTone: "actual" } },
+            wires: wires(true, false), flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }, ...serve(true, false)] } },
+        { name: "Drift", tag: "problem", title: "Break it: the cluster and the file disagree again",
+          body: ["Two undos later the cluster runs <b>1.0</b>. Your <code>deploy.yml</code> still says <b>2.0</b>.", "<code>rollout undo</code> is imperative: it changed the live object only.", "The next person who applies the file, for any reason, releases 2.0 again without meaning to."],
+          changes: [["!", "live image 1.0 · file image 2.0"]],
+          metrics: nums({ value: 10, tone: "fail" }, 0, 10, 10), detail: DETAIL[11],
+          state: { focus: ["kubectl", "api", "pa"], groups: { ga: { label: "ReplicaSet · rev 5" } }, nodes: { pa: q(10, "10 Running", { badge: "live 1.0 ≠ file 2.0", badgeTone: "fail" }), pb: q(0, "0 Pods · kept"), pc: { hidden: false, queue: 0, queueText: "0 Pods · kept" }, kubectl: { badge: "deploy.yml: 2.0", badgeTone: "fail" } },
+            wires: wires(true, false), flows: serve(true, false) } },
+        { name: "File", tag: "fix", title: "Fix: make the YAML say what runs",
+          body: ["Edit <code>deploy.yml</code> to the image you rolled back to, and apply. kubectl answers <code>unchanged</code>: the file and the cluster agree.", "The file in version control is the source of truth again.", "A rollback is finished when the YAML is fixed, not when the Pods are."],
+          changes: [["~", "deploy.yml: image 2.0 → 1.0"]],
+          metrics: nums(10, 0, 10, 10), detail: DETAIL[12],
+          state: { focus: ["kubectl", "api", "pa"], groups: { ga: { label: "ReplicaSet · rev 5" } }, nodes: { pa: q(10), pb: q(0, "0 Pods · kept"), pc: { hidden: false, queue: 0, queueText: "0 Pods · kept" }, kubectl: { badge: "deploy.yml: 1.0", badgeTone: "actual" } },
+            wires: wires(true, false), flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }, ...serve(true, false)] } },
+      ],
+    });
+  }
+
+  /* ── Module cheat sheet: every lesson's picture of module 02 (nothing copied by hand), then this lesson's own picture ── */
+  K8sLab.onePicture.sheet($("cheat-sheet-figure"), { title: "Module 02 · Workloads on one page",
+    pictures: ["02-01", "02-02", "02-03", "02-04", "02-05", "02-06", "02-07", "02-08"], cols: 2, flow: false });
+  K8sLab.onePicture($("one-picture-figure"), "02-08");
+
+  /* ── 3. maxSurge / maxUnavailable: a "👁 See it" explainer with its own figure ──
+     Plain HTML: five computed rows, then the rollout simulated wave by wave (one square = one Pod).
+     The simulation is the Deployment controller's own bookkeeping, simplified to whole waves:
+       scale the new ReplicaSet up while  total < replicas + maxSurge
+       scale the old one down while       available > replicas − maxUnavailable     (new Pods count as available only after minReadySeconds)
+     then wait until the new Pods are available, and repeat. S = the settings shown; a what-if replaces them. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const BASE = { n: 10, surge: "1", unav: "1", type: "RollingUpdate", broken: false };
+    const toPods = (value, n, up) => (String(value).endsWith("%") ? (up ? Math.ceil : Math.floor)(n * parseFloat(value) / 100 - 1e-9 * (up ? 1 : -1)) : Number(value));
+    const rawOf = (value, n) => (String(value).endsWith("%") ? `${n} × ${parseFloat(value)}% = ${K8sLab.num(n * parseFloat(value) / 100, 2)}` : "a number: used as it is");
+    function plan(s) {
+      const recreate = s.type === "Recreate", surge = recreate ? 0 : toPods(s.surge, s.n, true), unav = recreate ? s.n : toPods(s.unav, s.n, false);
+      const invalid = !recreate && surge === 0 && unav === 0, max = s.n + surge, min = s.n - unav, waves = [];
+      const push = (name, old, neu, ready, note = "") => waves.push({ name, old, neu, ready, total: old + neu, available: old + ready, note });
+      push("start", s.n, 0, 0);
+      if (invalid) return { surge, unav, max, min, waves, invalid, stuck: false, recreate };
+      if (recreate) {
+        push("wave 1", 0, 0, 0, "every old Pod is deleted first");
+        push("wave 2", 0, s.n, 0, "the new Pods start");
+        if (!s.broken) push("done", 0, s.n, s.n);
+        return { surge, unav, max, min, waves, invalid, stuck: s.broken, recreate };
+      }
+      let old = s.n, neu = 0, ready = 0, stuck = false;
+      for (let k = 1; k <= 40; k += 1) {
+        for (let changed = true; changed;) {
+          changed = false;
+          const add = Math.min(max - (old + neu), s.n - neu);
+          if (add > 0) { neu += add; changed = true; }
+          const remove = Math.min(old, old + ready - min);
+          if (remove > 0) { old -= remove; changed = true; }
+        }
+        const done = old === 0 && neu === s.n && ready === s.n;
+        push(done ? "done" : `wave ${k}`, old, neu, ready);
+        if (done) break;
+        if (s.broken) { stuck = true; break; }
+        ready = neu;                                   // the new Pods become available (Ready + minReadySeconds)
+      }
+      return { surge, unav, max, min, waves, invalid, stuck, recreate };
+    }
+    /* a wave = a row in which Pods are created or deleted ("start" and "done" are states, not waves): 10 Pods, 2 per wave = 5 waves */
+    const waveCount = (p) => p.waves.filter((wave) => wave.name.startsWith("wave")).length;
+    const squares = (wave, broken) => `${"<i class=\"sq\"></i>".repeat(wave.old)}${"<i class=\"sq new\"></i>".repeat(wave.ready)}${`<i class="sq ${broken ? "bad" : "wait"}"></i>`.repeat(wave.neu - wave.ready)}`;
+    const rollFigure = (stageEl, figureSpec, ui) => {
+      const box = el("div", "hfig");
+      stageEl.append(box);
+      let S = { ...BASE }, shown = 0, glow = [];
+      function paint() {
+        const p = plan(S), on = (k) => (shown >= k ? "" : " off"), pct = (value) => String(value).endsWith("%");
+        const rows = [
+          ["n", "spec", "replicas", "what you asked for", S.n],
+          ["surge", "spec", `maxSurge: ${S.surge}`, p.recreate ? "not used by Recreate" : `${rawOf(S.surge, S.n)}${pct(S.surge) ? " → rounded up" : ""}`, p.recreate ? "–" : p.surge],
+          ["unav", "spec", `maxUnavailable: ${S.unav}`, p.recreate ? "not used by Recreate" : `${rawOf(S.unav, S.n)}${pct(S.unav) ? " → rounded down" : ""}`, p.recreate ? "–" : p.unav],
+          ["max", "plumbing", "most Pods", p.recreate ? "never old and new together" : `${S.n} + ${p.surge}`, p.max],
+          ["min", "actual", "fewest available", p.recreate ? "all old Pods go first" : `${S.n} − ${p.unav}`, p.min],
+        ];
+        const last = p.waves[p.waves.length - 1];
+        const verdict = p.invalid ? `<div class="hf-out bad" data-fig="waves">Rejected by the API server: <code>maxUnavailable: may not be 0 when maxSurge is 0</code>. No Pod could ever be replaced.</div>`
+          : p.stuck ? `<div class="hf-out bad" data-fig="waves"><b>Stuck</b> at ${last.total} Pods, ${last.available} available. The new Pods never become available, so nothing more is removed.${p.recreate ? " With Recreate there is nothing left to serve." : " The old Pods keep serving."}</div>`
+            : `<div class="hf-out" data-fig="waves">Done in <b>${waveCount(p)}</b> wave(s)${p.recreate ? ", with a gap where <b>0</b> Pods were available" : `: up to <b>${p.surge + p.unav}</b> Pod(s) replaced per wave, never above ${p.max} Pods, never below ${p.min} available. The "done" row is not a wave: no new Pod starts in it, the last new Pods become available and the last old ones go`}.</div>`;
+        box.innerHTML = rows.map(([key, kind, name, how, value], k) =>
+            `<div class="rl-row${on(k + 1)}" data-fig="${key}" style="--c: var(--${kind})"><b>${esc(name)}</b><span>${esc(how)}</span><strong>${value}</strong></div>`).join("") +
+          `<div class="rl-waves${on(6)}" data-fig="waves"><h6>${p.recreate ? "strategy: Recreate" : "the rollout, wave by wave"}</h6>${p.waves.map((wave) =>
+            `<div class="wave${wave.available < p.min || (p.recreate && wave.available === 0) ? " down" : ""}${p.stuck && wave === last ? " stuck" : ""}"><i>${wave.name}</i><span>${squares(wave, S.broken) || "<span class=\"hf-key\">no Pods</span>"}` +
+            `<small>total <b${wave.total === p.max && !p.recreate && wave.name !== "start" && wave.name !== "done" ? " class=\"lim\"" : ""}>${wave.total}</b> · available <b${(wave.available === p.min && wave.name !== "start" && wave.name !== "done") || wave.available === 0 ? " class=\"lim\"" : ""}>${wave.available}</b>${wave.note ? ` · ${wave.note}` : ""}</small></span></div>`).join("")}` +
+          `<p class="hf-key"><i class="sq"></i> old Pod · <i class="sq new"></i> new Pod, available · <i class="sq wait"></i> new Pod, not available yet${S.broken ? " · <i class=\"sq bad\"></i> new Pod that cannot start" : ""}</p></div>` +
+          (shown >= 6 ? verdict : "");
+        box.classList.toggle("ex-dim", glow.length > 0);
+        box.querySelectorAll("[data-fig]").forEach((node) => node.classList.toggle("ex-glow", glow.includes(node.dataset.fig)));
+        ui.calc.textContent = p.recreate ? "Recreate ignores maxSurge and maxUnavailable: all old Pods are killed, then all new Pods are created."
+          : `Between waves the controller waits until the new Pods are available: Ready, and still Ready after minReadySeconds.`;
+        ui.item.textContent = "A colored number sits exactly on a limit.";
+      }
+      paint();
+      const numbers = (s) => { const p = plan(s); return { p, max: p.max, min: p.min, waves: waveCount(p), per: p.surge + p.unav }; };
+      return {
+        go(step) { shown = { start: 0, n: 1, surge: 2, unav: 3, max: 4, min: 5, waves: 6 }[step.stage] ?? 6; paint(); return Promise.resolve(true); },
+        stop() {}, refresh: paint,
+        highlight(layers) { glow = layers; paint(); },
+        apply(set) { S = { ...BASE, ...(set || {}) }; paint(); },
+        values() {
+          const now = numbers(S), p = now.p, last = p.waves[p.waves.length - 1];
+          return { n: String(S.n), surge: String(S.surge), unav: String(S.unav), surgeN: p.recreate ? "–" : String(p.surge), unavN: p.recreate ? "–" : String(p.unav),
+            max: String(p.max), min: String(p.min), per: String(now.per), waves: String(now.waves), total: String(last.total), available: String(last.available),
+            surgeHow: rawOf(S.surge, S.n), unavHow: rawOf(S.unav, S.n) };
+        },
+        results() {
+          const now = numbers(S), base = numbers(BASE), changed = JSON.stringify(S) !== JSON.stringify(BASE), before = (value) => (changed ? value : undefined);
+          return [{ label: "most Pods", kind: "plumbing", value: now.max, before: before(base.max), digits: 0 }, { label: "fewest available", kind: "actual", value: now.min, before: before(base.min), digits: 0 },
+            { label: "waves", kind: "controller", value: now.waves, before: before(base.waves), digits: 0 }];
+        },
+      };
+    };
+    K8sLab.explain($("roll-rule"), {
+      says: `During a rollout the number of Pods may rise at most <b>maxSurge</b> above <code>replicas</code>, and the number of available Pods may fall at most <b>maxUnavailable</b> below it. The room between those two limits is how many Pods can be replaced at a time.`,
+      readAloud: [
+        [{ say: "max surge, in Pods,", key: "surge" }, "is the number as written, or", { say: "replicas", key: "n" }, "times the percent, rounded up"],
+        [{ say: "max unavailable, in Pods,", key: "unav" }, "is the number as written, or", { say: "replicas", key: "n" }, "times the percent, rounded down"],
+        [{ say: "The most Pods", key: "max" }, "is replicas plus max surge;", { say: "the fewest available", key: "min" }, "is replicas minus max unavailable"],
+      ],
+      symbolsTitle: "Symbols and fields",
+      symbols: [
+        { symbol: P("spec", "replicas"), name: "desired count", say: "replicas", key: "n", means: "<code>spec.replicas</code>. Both limits are measured from it.", example: "10" },
+        { symbol: P("spec", "maxSurge"), name: "room above", say: "max surge", key: "surge", means: "<code>spec.strategy.rollingUpdate.maxSurge</code>: extra Pods allowed during the rollout. A number or a percent. Default 25%.", example: "1 · or 25% of 10 = 2.5 → 3" },
+        { symbol: P("spec", "maxUnavailable"), name: "room below", say: "max unavailable", key: "unav", means: "<code>spec.strategy.rollingUpdate.maxUnavailable</code>: Pods that may be missing or not yet available. A number or a percent. Default 25%.", example: "1 · or 25% of 10 = 2.5 → 2" },
+        { symbol: "⌈ ⌉", name: "ceiling", say: "rounded up", means: "The next whole number at or above.", example: "⌈2.5⌉ = 3 · ⌈0.75⌉ = 1" },
+        { symbol: "⌊ ⌋", name: "floor", say: "rounded down", means: "Drop everything after the decimal point.", example: "⌊2.5⌋ = 2 · ⌊0.75⌋ = 0" },
+        { symbol: P("actual", "available"), name: "available Pod", say: "available", key: "min", means: "A Pod that has been Ready for at least <code>minReadySeconds</code>. A new Pod that is still starting is not available.", example: "9 of 10" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> surge rounds <b>up</b> and unavailable rounds <b>down</b>, so a percent always errs towards <i>more</i> running Pods. And the two may not both be 0.`,
+      parts: [
+        { key: "n", fig: "n", means: "The line both limits are measured from.", depends: "<code>spec.replicas</code>" },
+        { key: "surge", fig: "surge", means: "Speed bought with extra Pods (they need CPU and memory on the nodes).", depends: "you; a percent also depends on replicas" },
+        { key: "unav", fig: "unav", means: "Speed bought with less capacity for a while.", depends: "you; a percent also depends on replicas" },
+        { key: "max", fig: "max", means: "The ceiling: never more Pods than this, old and new together.", depends: "replicas + maxSurge" },
+        { key: "min", fig: "min", means: "The floor: never fewer available Pods than this.", depends: "replicas − maxUnavailable" },
+      ],
+      buildTitle: "How the pace is computed",
+      buildSteps: [
+        { math: `${P("spec", "replicas")} = 10`, caption: "The book's Deployment.", step: 0, key: "n" },
+        { math: `${P("spec", "maxSurge")}: 1 → 1 Pod`, caption: "A plain number is used as it is. A percent would be rounded up.", step: 1, key: "surge" },
+        { math: `${P("spec", "maxUnavailable")}: 1 → 1 Pod`, caption: "A plain number again. A percent would be rounded down.", step: 2, key: "unav" },
+        { math: `${P("plumbing", "most Pods")} = 10 + 1 = 11`, caption: "The controller may create new Pods while the total is below 11.", step: 3, key: "max" },
+        { math: `${P("actual", "fewest available")} = 10 − 1 = 9`, caption: "It may delete old Pods while more than 9 are available.", step: 4, key: "min" },
+        { math: `11 − 9 = 2 Pods per wave`, caption: "The book's \"two Pods at a time\". Watch the waves.", step: 5 },
+      ],
+      figureTitle: "Watch it roll",
+      figure: rollFigure,
+      steps: [
+        { stage: "n", title: "Replicas", html: `You asked for <b class="s-spec">{n}</b> Pods.` },
+        { stage: "surge", title: "maxSurge", html: `<code>maxSurge: {surge}</code> ({surgeHow}) = <b>{surgeN}</b> Pod(s) above {n}.` },
+        { stage: "unav", title: "maxUnavailable", html: `<code>maxUnavailable: {unav}</code> ({unavHow}) = <b>{unavN}</b> Pod(s) below {n}.` },
+        { stage: "max", title: "The ceiling", html: `Never more than <b>{max}</b> Pods, old and new together.` },
+        { stage: "min", title: "The floor", html: `Never fewer than <b class="s-actual">{min}</b> available Pods.` },
+        { stage: "waves", title: "The rollout", html: `<b>{waves}</b> wave(s), up to <b>{per}</b> Pod(s) replaced in each, then "done": the last new Pods are available and the last old ones go. At the end: {total} Pods, {available} available.` },
+      ],
+      whatIf: [
+        { label: "the defaults: 25% / 25%", set: { surge: "25%", unav: "25%" }, step: 5,
+          html: `25% of 10 is 2.5. Surge rounds <b>up</b> to {surgeN}, unavailable rounds <b>down</b> to {unavN}: between {min} and {max} Pods. {per} Pods per wave, done in <b>{waves}</b> waves.` },
+        { label: "3 replicas, 25% / 25%", set: { n: 3, surge: "25%", unav: "25%" }, step: 5,
+          html: `25% of 3 is 0.75. Up: {surgeN}. Down: <b>{unavN}</b>. A small Deployment never drops below {min} available Pods: the rounding protects it. One Pod per wave, {waves} waves.` },
+        { label: "maxUnavailable: 0, maxSurge: 1", set: { unav: "0" }, step: 5,
+          html: `Never below {min}: full capacity all the time. Only one extra Pod of room, so one Pod per wave: <b>{waves}</b> waves. The slow, careful setting.` },
+        { label: "maxSurge: 0, maxUnavailable: 1", set: { surge: "0" }, step: 5,
+          html: `Never above {max} Pods: for clusters with no spare room. An old Pod must go <b>before</b> its replacement starts, so you run on {min} for the whole rollout. {waves} waves.` },
+        { label: "maxSurge: 100%, maxUnavailable: 0", set: { surge: "100%", unav: "0" }, step: 5,
+          html: `All {n} new Pods start at once next to the old ones ({max} Pods: you need double the room), and the old ones go only when the new ones are available. <b>{waves}</b> wave.` },
+        { label: "the new image is broken", set: { broken: true }, step: 5,
+          html: `The first wave happens, then nothing: the new Pods never become available, so the floor of {min} forbids removing more. Stuck at {total} Pods, <b>{available} available and serving</b>. Break-it A.` },
+        { label: "both set to 0", set: { surge: "0", unav: "0" }, step: 5,
+          html: `Ceiling {max}, floor {min}: no room to add a Pod and no room to remove one. The API server refuses the Deployment.` },
+        { label: "strategy: Recreate", set: { type: "Recreate" }, step: 5,
+          html: `No waves of two. Every old Pod is killed, and only then are the new ones created: for a while <b>0</b> Pods are available. Downtime, in exchange for never running two versions at once.` },
+      ],
+      whatIfReset: "Back to the book's 10 replicas, 1 / 1",
+      whatIfHint: "Pick one. The limits and the waves change. The start: the book's deploy.yml (10 replicas, maxSurge 1, maxUnavailable 1).",
+      why: [
+        `<b>Why two limits and not one "batch size"?</b> They cost different things. Surge costs spare capacity on your nodes; unavailable costs serving capacity. You choose which one you can afford.`,
+        `<b>Why does a percent round in opposite directions?</b> Both roundings favor availability: one more Pod of room above, one fewer Pod missing below. With 25% of 3 replicas you get +1 and −0, not +0 and −0 (which could never move).`,
+        `<b>Why does a broken release stop by itself?</b> Old Pods are removed only while the available count stays at or above the floor. New Pods that never become available never free up that room.`,
+      ],
+      again: [
+        { href: "#rollout-3", label: "Scene, step 3", note: "the first wave of the book's rollout: 11 Pods, 9 available." },
+        { href: "#rollout-10", label: "Scene, step 10", note: "the rollout that gets stuck, and why nine Pods survive." },
+        { href: "02-07-deployments-scale.html#inspect", label: "02-07: the columns of kubectl get deploy", note: "<code>9/10 · 6 · 9</code> read number by number." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,900 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05-10 · Isolation, IAM and security auditing</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Red only where isolation or the record fails. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 190px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    /* the audit level picker: an event, line by line */
+    .ev { font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 4px 0 8px; background: var(--bg-raised); }
+    .ev .add { color: var(--spec); } .ev .leak { color: var(--fail); font-weight: 700; } .ev .dim { color: var(--text-dim); }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="05-01-api-request-authn.html">05-01 Request + authN</a>
+  <a href="05-02-rbac.html">05-02 RBAC</a>
+  <a href="05-03-admission-control.html">05-03 Admission</a>
+  <a href="05-04-api-server-rest.html">05-04 REST API</a>
+  <a href="05-05-api-groups-crds.html">05-05 Groups + CRDs</a>
+  <a href="05-06-stride-spoofing-tampering.html">05-06 STRIDE 1</a>
+  <a href="05-07-stride-disclosure-dos.html">05-07 STRIDE 2</a>
+  <a href="05-08-pod-security.html">05-08 Pod security</a>
+  <a href="05-09-supply-chain.html">05-09 Supply chain</a>
+  <a href="05-10-isolation-iam-audit.html">05-10 IAM + audit</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 05 · Lesson 10 · ~70 min</span>
+  <h1>Isolation, IAM and security auditing</h1>
+  <p class="lede">Three questions close the module. <b>How far apart</b> are two workloads that share a cluster, and when is that not far enough? <b>Who</b> gets in, and how does access disappear when a person leaves? And when something does go wrong, <b>what record</b> lets you see it and prove it?
+    You answer the last one for real: you switch on the API server's audit log in kind and find your own Secret read, your own <code>exec</code> and your own privileged Pod in it.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods of two teams</span>
+    <span class="chip c-spec">desired state: a policy, a RuntimeClass you choose</span>
+    <span class="chip c-actual">actual state: a record that exists, a boundary that holds</span>
+    <span class="chip c-fail">failure: no record, or a boundary that breaks</span>
+    <span class="chip c-plumbing">plumbing: identity provider, API server, kernel, log store</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 17, "Real-world Kubernetes security": "Workload isolation", "Identity and access management (IAM)", "Security monitoring and auditing", "Migrating existing apps to Kubernetes", "Real-world example" and the chapter summary. The chapter's first section, the delivery pipeline, is <a href="05-09-supply-chain.html">lesson 05-09</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="audit-flow">1. See it: who did what, and how far could they get?</h2>
+  <div class="card">
+    <div id="audit-scene"></div>
+    <p class="muted small">Steps 3 to 7 are what you do in the hands-on (section 6) with the course's audit variant of the kind cluster. The two teams, the user <code>sky</code> and the kernel attack are this course's illustration of the book's isolation and auditing sections. One worker node is drawn.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Assume a breach</h4><p>The book: "No system is 100% secure, and you should always plan for the eventuality that your systems will be breached." Then you must "recognize that a breach has occurred" and "build a detailed timeline of events that cannot be repudiated".</p></div>
+    <div class="card"><h4>Namespaces group, they do not wall off</h4><p>"Namespaces do not prevent compromised workloads in one Namespace from impacting workloads in other Namespaces." Two Namespaces on one node still share one kernel.</p></div>
+    <div class="card"><h4>Identity comes from outside</h4><p>Kubernetes has no user database. It "leverages existing IAM providers instead of implementing its own": the company directory says who you are and which groups you are in; RBAC says what those groups may do.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>One shared admin kubeconfig, passed around. Every team in one cluster "because Namespaces separate them". No audit log, because it is off by default. After an incident: no way to say who, when or how.</p></div>
+    <div class="card"><h4>Why it matters</h4><p>The book's four post-event questions: "What happened · How did it happen · When did it happen · Who did it". "In extreme circumstances, this information can be called upon in court." Its conclusion: "you shouldn't go live in production without" auditing and monitoring.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>A customer asking whether their data runs next to another customer's. An auditor asking for the list of people with cluster-admin. An alert at night: "exec into a production Pod by a human user".</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="isolation">3. Workload isolation</h2>
+  <p>The book looks at three levels: "We'll start at the cluster level, switch to the runtime level, and then look outside the cluster at infrastructure such as network firewalls."</p>
+
+  <h3 id="cluster-level">Cluster level: Namespaces and multi-tenancy</h3>
+  <p>The book, "cutting straight to the chase": "<b>Kubernetes does not support secure multi-tenant clusters.</b> The only way to isolate two workloads is to run them on their own clusters with their own hardware." A <b>tenant</b> is a team, a customer or a project that shares the platform with others.</p>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>Namespace <code>as a boundary</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>"The only way to divide a Kubernetes cluster". "Little more than a way of grouping resources and applying things such as: Limits · Quotas · RBAC rules."</dd>
+        <dt>Why built</dt><dd>To let several teams share one cluster without name clashes, each with its own quotas and permissions (lesson <a href="../02-workloads/02-05-namespaces.html">02-05</a>).</dd>
+        <dt>Where</dt><dd>In the API: names, RBAC, quotas, NetworkPolicy and Pod Security labels are all per Namespace.</dd>
+        <dt>How</dt><dd>It scopes <b>API objects</b>. It does nothing on the node: Pods of all Namespaces run side by side on the same kernel, and by default on the same flat network.</dd>
+        <dt>Not for</dt><dd>Security between workloads that do not trust each other. "Kubernetes Namespaces are useful, and you should use them. Just don't use them as security boundaries."</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Two kinds of sharing</h4>
+      <div class="table-scroll">
+        <table class="fields">
+          <tr><th></th><th>Soft multi-tenancy</th><th>Hard multi-tenancy</th></tr>
+          <tr><td>The book's definition</td><td>"hosting multiple trusted workloads on shared infrastructure": workloads "that don't require absolute guarantees that one workload cannot impact another"</td><td>"hosting untrusted and potentially hostile workloads on shared infrastructure"</td></tr>
+          <tr><td>Its example</td><td>"an e-commerce application with a web front-end service and a back-end recommendation service": not hostile, but with their "own resource limits managed by different teams"</td><td>"Isolating production and non-production workloads · Isolating different customers · Isolating sensitive projects and business functions"</td></tr>
+          <tr><td>Its answer</td><td>"a single cluster with a Namespace for the front-end service and another for the back-end service"</td><td>"this isn't currently possible with Kubernetes": "workloads requiring strong separation need their own clusters"</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book notes that a "Multitenancy Working Group" is "actively working on multitenancy models". Kubernetes still has no built-in hard multi-tenancy. What exists today, and where the documentation now describes "hardness" as "a broad spectrum":
+    Namespaces with RBAC, quotas, NetworkPolicy and Pod Security (soft); <b>sandboxed runtimes</b> and <b>dedicated nodes</b> per tenant (harder, below); a <b>virtual control plane</b> per tenant (tools such as vCluster or Kamaji run a separate API server for each tenant on a shared set of nodes); and <b>one cluster per tenant</b>, which stays the only answer for tenants that are hostile to each other.</div>
+
+  <h3 id="node-isolation">Node isolation</h3>
+  <p>"There will be times when you have applications that require non-standard privileges, such as running as root or executing non-standard syscalls. Isolating these on their own clusters might be overkill, but you might justify running them on a ring-fenced subset of worker nodes." A compromised workload then only reaches "other workloads on the same node". Add "stricter audit logging and tighter runtime defense options" on those nodes.</p>
+  <pre class="code"><span class="cm"># ring-fence two nodes for workloads with special privileges (scheduling is lesson 07-06)</span>
+<span class="pr">$ </span>kubectl label node k8s-lab-worker2 workload-class=privileged
+<span class="pr">$ </span>kubectl taint node k8s-lab-worker2 workload-class=privileged:NoSchedule
+<span class="cm"># a Pod that belongs there says both: "I tolerate the taint" and "I must run there"</span>
+<span class="k">spec</span>:
+  <span class="k">nodeSelector</span>: { workload-class: privileged }
+  <span class="k">tolerations</span>:
+  - { <span class="k">key</span>: workload-class, <span class="k">operator</span>: Equal, <span class="k">value</span>: privileged, <span class="k">effect</span>: NoSchedule }</pre>
+  <p class="muted small">The book names the tools: "labels, affinity and anti-affinity rules, and taints". The taint keeps everyone else <b>off</b> the node; the node selector keeps this Pod <b>on</b> it. You need both. Not in the book: the commands.</p>
+
+  <h3 id="runtime-isolation">Runtime isolation</h3>
+  <p>"When it came to workload isolation there is only ever one winner… virtual machines." Most platforms run <b>namespaced containers</b>: "every container shares the host's kernel, and isolation is provided by kernel constructs, such as namespaces and cgroups, that were never designed as strong security boundaries." Docker, containerd and CRI-O work this way. In "the hypervisor model … every virtual machine gets its own dedicated kernel and is strongly isolated from other virtual machines using hardware enforcement."</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>The book's five options</th><th>Kernel</th><th>Isolation</th><th>Cost</th></tr>
+      <tr><td>1. <b>Virtual machines</b></td><td>"Every workload gets its own dedicated kernel"</td><td>"excellent"</td><td>"comparatively slow and resource-intensive"</td></tr>
+      <tr><td>2. <b>Namespaced containers</b></td><td>"All containers share the host's kernel"</td><td>needs "extra effort": AppArmor, SELinux, seccomp, capabilities, user namespaces (lesson <a href="05-08-pod-security.html">05-08</a>). Runtimes and hosted services set "sensible defaults for them all", but "they can still be complex, especially when troubleshooting"</td><td>"fast and lightweight"</td></tr>
+      <tr><td>3. <b>Every container in its own virtual machine</b></td><td>one small VM per container</td><td>"the security of VMs"</td><td>"lose much of the appeal of containers, and they're not very popular"</td></tr>
+      <tr><td>4. <b>Different runtime classes</b></td><td>per workload: the shared kernel for most, a sandbox for those "requiring stronger isolation"</td><td>as strong as the runtime you pick</td><td>only the sandboxed workloads pay</td></tr>
+      <tr><td>5. <b>Wasm containers</b></td><td>the app runs "inside a secure deny-by-default Wasm host"; containers are used only "for packaging and scheduling"</td><td>the Wasm sandbox</td><td>the app must be compiled to WebAssembly (Module 06)</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>RuntimeClass <code>node.k8s.io/v1</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A named pointer to a container runtime configured on the nodes. A Pod picks one with <code>spec.runtimeClassName</code>.</dd>
+        <dt>Why built</dt><dd>So one cluster can run most Pods with the normal runtime and some with a stronger (or different) one. The book: gVisor and Kata Containers "are easy to integrate with Kubernetes thanks to the Container Runtime Interface (CRI) and Runtime Classes."</dd>
+        <dt>Where</dt><dd>Cluster-scoped object. The runtime itself must be installed on the nodes and registered in containerd's configuration under the <code>handler</code> name.</dd>
+        <dt>How</dt><dd>The kubelet passes the handler name through the CRI; containerd starts the Pod with that runtime's shim instead of <code>runc</code>. Lesson <a href="../06-wasm/06-02-wasm-runtimes.html#runtimeclass">06-02</a> follows this path step by step, for Wasm.</dd>
+        <dt>Not for</dt><dd>Installing a runtime (it only names one), or isolating the network or the API: it changes what stands between the container and the kernel.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Two sandboxed runtimes</h4>
+      <p><b>gVisor</b> (handler <code>runsc</code>): a kernel written for this purpose that runs in user space. The container's system calls go to gVisor, not to the node's kernel; only a small, filtered set reaches the real one.</p>
+      <p><b>Kata Containers</b>: each Pod runs in its own lightweight virtual machine with its own Linux kernel. The book's option 3, made practical through RuntimeClass.</p>
+      <pre class="code"><span class="k">apiVersion</span>: node.k8s.io/v1
+<span class="k">kind</span>: RuntimeClass
+<span class="k">metadata</span>:
+  <span class="k">name</span>: gvisor
+<span class="k">handler</span>: runsc          <span class="cm"># must exist in containerd's config on the node</span>
+---
+<span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: untrusted
+<span class="k">spec</span>:
+  <span class="k">runtimeClassName</span>: gvisor
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: app
+    <span class="k">image</span>: nginx</pre>
+      <p class="muted small">Not in the book as YAML. Not run in the course: neither runtime is on a kind node. A Pod that names a RuntimeClass whose handler is missing stays in <code>ContainerCreating</code> with <code>no runtime for "runsc" is configured</code>. GKE Sandbox is gVisor offered as a node pool setting.</p>
+    </div>
+  </div>
+
+  <h3 id="network-isolation">Network isolation</h3>
+  <p>"Firewalls are an integral part of any layered information security system. The goal is only to allow authorized communications." Pods talk over the <b>pod network</b>, which Kubernetes does not implement itself: a CNI plugin does (lesson <a href="../03-networking/03-01-service-theory.html">03-01</a>). Plugins "fall into two broad categories", and the category decides what a firewall between your nodes can see.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Overlay</th><th>BGP</th></tr>
+      <tr><td>Idea</td><td>"a simple flat overlay network that hides any network complexity between cluster nodes": nodes may sit "across ten different networks connected by routers", Pods see one flat network (the book's Figure 17.4)</td><td>"the protocol that powers the internet": "peer relationships that are used to share routes". The nodes tell the network's routers where each Pod range lives</td></tr>
+      <tr><td>On the wire</td><td>VXLAN (the book prints "VLXAN") <b>encapsulates</b>: the Pod's packet travels inside another packet from node to node (Figure 17.5)</td><td>"BGP doesn't encapsulate packets": the Pod's packet travels as it is (Figure 17.6)</td></tr>
+      <tr><td>What a firewall between nodes sees</td><td>node IP → node IP. The encapsulation "hides the original source and target IP addresses, making it harder for firewalls to know what's going on"</td><td>Pod IP → Pod IP: "much simpler for firewalls"</td></tr>
+      <tr><td>The book's analogy</td><td></td><td>A birthday card for a friend whose address you lost: you give it to your child, who gives it to a school friend, whose parents know the address. "A network of peers that help each other find routes."</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>How this impacts firewalls</h4><p>Firewalls decide by address: "Allow traffic from the 10.0.0.0/24 network · Disallow traffic from the 192.168.0.0/24 network". With an overlay, "only firewalls that can open packets and inspect their contents will be able to make useful decisions". If yours cannot: "consider a BGP pod network".</p></div>
+    <div class="card"><h4>Physical or host-based</h4><p>"Physical firewalls are dedicated network hardware devices … usually managed by a central team. Host-based firewalls are operating system (OS) features." Combining both "is often the most secure". But a "long and complex procedure" for changing physical firewalls "might not suit the nature of your Kubernetes environment", where things change every minute.</p></div>
+    <div class="card"><h4>Packet capture and IP churn</h4><p>Pod IPs are "dynamic and can be recycled and re-used by different Pods. We call this IP churn". An address in a capture from last night may belong to another Pod today. Tools that attach "Pod IDs, Service aliases, and container IDs" to the addresses "can be extremely useful".</p></div>
+  </div>
+  <p class="muted small">Inside the cluster, the firewall that understands Pods is a NetworkPolicy (previewed in lesson <a href="05-07-stride-disclosure-dos.html#api-leaks">05-07</a>, taught in lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>): it selects by label, so IP churn does not matter. kind's network plugin routes Pod traffic between nodes without encapsulation.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="iam">4. Identity and access management (IAM)</h2>
+  <div class="grid">
+    <div class="card"><h4>One directory, many systems</h4><p>"Most organizations already have a centralized IAM provider that's integrated with company HR systems to simplify employee lifecycle management": Active Directory, another LDAP system, or a cloud's IAM. Kubernetes RBAC "integrates with existing IAM providers".</p></div>
+    <div class="card"><h4>Joiners and leavers</h4><p>"New employees get an identity in the corporate IAM database, and assuming you make them members of the appropriate groups, they will automatically get permissions in Kubernetes." When they leave, "an HR process will automatically remove their identity … and their Kubernetes access will cease."</p></div>
+    <div class="card"><h4>RBAC is the other half</h4><p>"RBAC has been a stable Kubernetes feature since v1.8 and you should leverage its full capabilities." The directory answers <i>who</i>; RoleBindings to <b>groups</b> answer <i>what</i> (lesson <a href="05-02-rbac.html">05-02</a>). Bind groups, never single people.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Where the cluster runs</th><th>How a person logs in</th><th>How the identity reaches RBAC</th></tr>
+      <tr><td>Your own cluster (kubeadm, kind)</td><td>OIDC: the API server trusts tokens from your identity provider (lesson <a href="05-01-api-request-authn.html#oidc">05-01</a>)</td><td>the token's claims become the user name and the groups that RoleBindings name</td></tr>
+      <tr><td>GKE (the book's cloud)</td><td>a Google identity; <code>gcloud container clusters get-credentials</code> writes a kubeconfig that fetches tokens for it</td><td>Google Cloud IAM roles grant coarse, project-wide rights on clusters; Kubernetes RBAC adds fine-grained rights, bound to the user or to Google Groups</td></tr>
+      <tr><td>EKS</td><td>an AWS IAM user or role; <code>aws eks update-kubeconfig</code></td><td>an EKS <b>access entry</b> maps the IAM identity to Kubernetes groups or to a ready-made access policy (older clusters: the <code>aws-auth</code> ConfigMap)</td></tr>
+      <tr><td>AKS</td><td>a Microsoft Entra ID identity</td><td>Entra groups in RoleBindings, or Azure's own role assignments</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book beyond "cloud-based IAM solutions". The cloud rows name each provider's mechanism as of 2026; the details change, so read the provider's documentation before you rely on one.</p>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>Workload identity <code>Pods as cloud identities</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A way for a Pod to call the cloud's APIs (a storage bucket, a key service) as its <b>ServiceAccount</b>, without any stored cloud key.</dd>
+        <dt>Why built</dt><dd>The old way was a long-lived cloud key in a Secret: copyable, never expiring, shared by every replica. Information disclosure waiting to happen (lesson <a href="05-07-stride-disclosure-dos.html">05-07</a>).</dd>
+        <dt>Where</dt><dd>Managed clouds: Workload Identity Federation for GKE, EKS Pod Identity (and the older IAM Roles for Service Accounts), AKS Workload ID.</dd>
+        <dt>How</dt><dd>The Pod gets a projected ServiceAccount token with the cloud as its <code>audience</code> (lesson <a href="05-06-stride-spoofing-tampering.html#pod-identity">05-06</a>). The cloud's token service checks it against the cluster's public signing keys and returns short-lived cloud credentials for the cloud role bound to that ServiceAccount.</dd>
+        <dt>Not for</dt><dd>People, or access between Pods inside the cluster. And it is only as narrow as the cloud role you bind.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>SSH to nodes: rarely</h4>
+      <p>"You'll do almost all Kubernetes administration via REST calls to the API server", so "users should rarely need remote SSH access to Kubernetes cluster nodes". Only for:</p>
+      <ul>
+        <li>"Node management activities that you cannot perform via the Kubernetes API"</li>
+        <li>"Break the Glass activities, such as when the API server is down"</li>
+        <li>"Deep troubleshooting"</li>
+      </ul>
+      <p>Why so strict: SSH goes around every gate of the API (lesson <a href="05-07-stride-disclosure-dos.html">05-07</a>), and around the API's audit log.</p>
+    </div>
+    <div class="card">
+      <h4>Multi-factor authentication (MFA)</h4>
+      <p>"Accounts with root access to the API server and root access to cluster nodes are extremely powerful and are prime targets for attackers and disgruntled employees." Protect them with two stages:</p>
+      <ul>
+        <li>"Stage 1: Tests knowledge of a username and password"</li>
+        <li>"Stage 2: Tests possession of something like a one-time password"</li>
+      </ul>
+      <p>MFA is enforced by the identity provider at login, not by Kubernetes. "You should also secure access to workstations and user profiles that have kubectl installed": a kubeconfig on an unlocked laptop is a logged-in admin.</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="monitoring">5. Security monitoring and auditing</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>The book's topic</th><th>What it says</th><th>In practice</th></tr>
+      <tr><td><b>Baseline best practices</b></td><td>"The Center for Information Security (CIS) publishes an industry-standard benchmark for Kubernetes security"; Aqua Security's <code>kube-bench</code> runs "the CIS tests against your cluster" and generates reports. It "can't inspect the control plane nodes of hosted Kubernetes services".</td><td>Run it "as part of the node provisioning process and pass or fail node provisioning based on the results". Keep the reports: after an incident, compare "before and after … and determine if and where any configuration changes occurred".</td></tr>
+      <tr><td><b>Container and Pod lifecycle events</b></td><td>"Pods and containers are ephemeral objects that come and go all the time": many events about new and terminated ones.</td><td>"Configure log retention to keep the logs from terminated Pods": by default a Pod's logs are deleted with it, and Kubernetes events after about an hour. Ship both off the cluster. The runtime keeps its own lifecycle logs.</td></tr>
+      <tr><td><b>Forensic checkpointing</b></td><td>"Checkpoint/Restore in Userspace (CRIU)" makes it possible "to silently capture the state of running containers and restore them in a sandbox environment for deeper analysis".</td><td>Freeze the evidence before you delete a compromised Pod. See the note below.</td></tr>
+      <tr><td><b>Application logs</b></td><td>Some apps log to "standard out (stdout) or standard error (stderr)", where logging tools pick them up; "some send logs to proprietary log files in bespoke locations".</td><td>"Research this for each application and configure things so you don't miss logs." A sidecar that tails the file to stdout is the usual fix (lesson <a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>).</td></tr>
+      <tr><td><b>Actions performed by users</b></td><td>API requests "should be logged". But attackers may "gain remote SSH access to control plane nodes and directly manipulate Kubernetes objects", including etcd.</td><td>"Log all SSH activity and ship it to a secure log aggregator." "Consider mandating that two competent people be present for all SSH access to control plane nodes."</td></tr>
+      <tr><td><b>Managing log data</b></td><td>Container density means "massive amounts of log data and audit data that is overwhelming without specialized tools".</td><td>A log platform that stores, searches and correlates: "proactive analysis as well as post-event reactive analysis". Observability is lesson <a href="../07-beyond-the-book/07-10-observability.html">07-10</a>.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book: "At the time of writing, CRIU is an alpha feature in Kubernetes, and the only runtime currently supporting it is CRI-O." Today the kubelet's checkpoint API is <b>beta since Kubernetes 1.30 and on by default</b>: <code>POST /checkpoint/{namespace}/{pod}/{container}</code> on the kubelet's own port writes an archive to <code>/var/lib/kubelet/checkpoints/</code> on the node.
+    It works when the container runtime implements checkpointing: CRI-O does, and containerd added it in its 2.x releases (the second point is from a secondary source, not re-checked for this lesson). The archive holds the container's memory: treat it like a Secret.</div>
+
+  <h3 id="alerts">Events worth an immediate alert</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>The book's example</th><th>Why</th><th>How it looks in the API audit log</th></tr>
+      <tr><td>"Privileged Pod creation by a human user"</td><td>"Privileged Pods can often gain root-level access on the node." When needed at all, "they will usually be created by automated processes with service accounts".</td><td><code>verb: create</code>, <code>objectRef.resource: pods</code>, a <code>user.username</code> that does not start with <code>system:</code>, and in <code>requestObject</code>: <code>"privileged":true</code> (needs level <code>Request</code>)</td></tr>
+      <tr><td>"Exec sessions by human users"</td><td>"Exec sessions grant shell-like access to containers and are typically only used to troubleshoot issues." Investigate the others, "and consider deleting them to prevent tampering" (delete the Pod: it may have been changed).</td><td><code>objectRef.resource: pods</code>, <code>objectRef.subresource: exec</code>; the first command is in <code>requestURI</code></td></tr>
+      <tr><td>"Attempts to access the cluster from the internet"</td><td>The control plane should not be reachable from there. Successful attempts "typically indicate a security misconfiguration you should fix".</td><td><code>sourceIPs</code> outside your networks; <code>responseStatus.code</code> 401 or 403 for failed attempts</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Tools that watch for such events as they happen: a log platform with alert rules on the audit log, or a runtime security tool such as Falco, which also sees what happens <b>inside</b> containers (a shell started, a sensitive file read) from the node's kernel. Not in the book.</p>
+
+  <h3 id="audit-policy">The audit policy: how much to record</h3>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>API audit log <code>audit.k8s.io/v1</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>One JSON line per request (and stage) the API server handles: who, what, on which object, from where, when, with which result.</dd>
+        <dt>Why built</dt><dd>Because the API server is the only door to the cluster's state (lesson <a href="05-01-api-request-authn.html">05-01</a>), one log there sees every change, whoever made it: a person, a controller, a Pod.</dd>
+        <dt>Where</dt><dd>Written by <code>kube-apiserver</code> to a file (<code>--audit-log-path</code>) or sent to a webhook. Managed clouds expose it as a logging option.</dd>
+        <dt>How</dt><dd>A <b>policy file</b> (<code>--audit-policy-file</code>) lists rules. For each request, the <b>first rule that matches</b> sets the level. Without a policy file, nothing is logged.</dd>
+        <dt>Not for</dt><dd>What happens inside a container or over SSH on a node, and not a place for secrets: at the wrong level it records them.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Stages</h4>
+      <p>One request can produce several events, one per stage, with the same <code>auditID</code>:</p>
+      <ul>
+        <li><code>RequestReceived</code>: arrived, nothing done yet (the stage of the book's example event in lesson <a href="05-06-stride-spoofing-tampering.html#repudiation">05-06</a>)</li>
+        <li><code>ResponseStarted</code>: headers sent; only for long requests such as <code>watch</code> and <code>exec</code></li>
+        <li><code>ResponseComplete</code>: finished; carries <code>responseStatus.code</code></li>
+        <li><code>Panic</code>: the API server failed while handling it</li>
+      </ul>
+      <p><code>omitStages: ["RequestReceived"]</code> in the policy halves the volume and loses nothing you need.</p>
+    </div>
+  </div>
+  <div class="formula wrap rule" id="level-rule">
+    <span class="eq"><span class="s-plumbing" data-sym="none">None</span> = nothing · <span class="s-actual" data-sym="meta">Metadata</span> = who, what, when, result · <span class="s-spec" data-sym="req">Request</span> = Metadata + the request body · <span class="s-spec" data-sym="rr">RequestResponse</span> = Request + the response body</span>
+  </div>
+  <div class="formula wrap rule" id="policy-rule">
+    <span class="eq">for each request: go through <span class="s-spec" data-sym="rules">the rules</span> top to bottom; the <span class="s-actual" data-sym="first">first rule that matches</span> sets <span class="s-plumbing" data-sym="lvl">the level</span>; no match = not logged</span>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hands-on">6. Hands-on: audit logging on kind</h2>
+  <p>The book explains why to audit and shows one event (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>); it has no hands-on for it. Here you do it with the course's audit variant of the kind cluster: the same three nodes, with two files added.</p>
+  <h3 id="audit-cluster">Create the cluster with auditing on</h3>
+  <pre class="code"><span class="pr">$ </span>kind delete cluster --name k8s-lab                              <span class="cm"># one k8s-lab cluster at a time</span>
+<span class="pr">$ </span>kind create cluster --config labs/kind/cluster-audit.yaml       <span class="cm"># from the course root</span>
+<span class="pr">$ </span>podman exec k8s-lab-control-plane grep audit /etc/kubernetes/manifests/kube-apiserver.yaml
+<span class="out">    - --audit-log-maxage=1
+    - --audit-log-maxbackup=2
+    - --audit-log-maxsize=50
+    - --audit-log-path=/var/log/kubernetes/kube-apiserver-audit.log
+    - --audit-policy-file=/etc/kubernetes/policies/audit-policy.yaml
+…</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag of kube-apiserver</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>--audit-policy-file=PATH</td><td>the rules: which requests are recorded at which level</td><td>none</td><td>"If the flag is omitted, no events are logged." A file with zero rules is refused. Read at start only: change it = restart the API server.</td></tr>
+      <tr><td>--audit-log-path=PATH</td><td>the log backend: write events as JSON lines to this file</td><td>none</td><td>Without it (and without a webhook) the policy has nowhere to write. <code>-</code> = standard output.</td></tr>
+      <tr><td>--audit-log-maxsize=50</td><td>rotate the file when it reaches 50 MB</td><td>100</td><td>A busy cluster writes gigabytes a day at high levels.</td></tr>
+      <tr><td>--audit-log-maxbackup=2 · --audit-log-maxage=1</td><td>keep at most 2 rotated files, and none older than 1 day</td><td>keep all</td><td>Small values for a lab's disk. In production you ship the events away and keep little locally.</td></tr>
+      <tr><td>--audit-webhook-config-file (not used here)</td><td>the webhook backend: send events to an external service</td><td>none</td><td>The way to get events off the node at once, so that someone who owns the node cannot edit them (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>).</td></tr>
+    </table>
+  </div>
+  <p class="muted small">How the files get there, in kind: the kind config mounts the policy file from your machine into the control plane node container, and a kubeadm patch adds the flags and mounts the two folders into the <code>kube-apiserver</code> static Pod. Two hops, because the API server is a Pod inside the node container. The lab's kind folder explains each line. Example output; not yet run on the course's reference machine.</p>
+
+  <h3 id="policy-file">The policy file, rule by rule</h3>
+  <p class="code-label">audit-policy.yaml (the course's; shortened: the full file has comments on every rule)</p>
+  <pre class="code"><span class="k">apiVersion</span>: audit.k8s.io/v1
+<span class="k">kind</span>: Policy
+<span class="k">omitStages</span>:
+  - "RequestReceived"
+<span class="k">rules</span>:
+  - <span class="k">level</span>: None                                   <span class="cm"># 1. health checks: every few seconds, uninteresting</span>
+    <span class="k">nonResourceURLs</span>: ["/healthz*", "/livez*", "/readyz*", "/version"]
+  - <span class="k">level</span>: None                                   <span class="cm"># 2. kube-proxy's constant watches</span>
+    <span class="k">users</span>: ["system:kube-proxy"]
+    <span class="k">verbs</span>: ["watch"]
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "", <span class="k">resources</span>: ["endpoints", "services"] }
+      - { <span class="k">group</span>: "discovery.k8s.io", <span class="k">resources</span>: ["endpointslices"] }
+  - <span class="k">level</span>: None                                   <span class="cm"># 3. leader-election heartbeats</span>
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "coordination.k8s.io", <span class="k">resources</span>: ["leases"] }
+  - <span class="k">level</span>: None                                   <span class="cm"># 4. Events are a log already</span>
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "", <span class="k">resources</span>: ["events"] }
+      - { <span class="k">group</span>: "events.k8s.io", <span class="k">resources</span>: ["events"] }
+  - <span class="k">level</span>: Metadata                               <span class="cm"># 5. Secrets, ConfigMaps, tokens: NEVER their content</span>
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "", <span class="k">resources</span>: ["secrets", "configmaps", "serviceaccounts/token"] }
+      - { <span class="k">group</span>: "authentication.k8s.io", <span class="k">resources</span>: ["tokenreviews"] }
+  - <span class="k">level</span>: Metadata                               <span class="cm"># 6. exec / attach / port-forward: who, into which Pod</span>
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "", <span class="k">resources</span>: ["pods/exec", "pods/attach", "pods/portforward"] }
+  - <span class="k">level</span>: Request                                <span class="cm"># 7. Pod changes with their body: privileged? hostPath?</span>
+    <span class="k">verbs</span>: ["create", "update", "patch"]
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "", <span class="k">resources</span>: ["pods"] }
+  - <span class="k">level</span>: Request                                <span class="cm"># 8. RBAC changes: who granted what to whom</span>
+    <span class="k">verbs</span>: ["create", "update", "patch", "delete"]
+    <span class="k">resources</span>:
+      - { <span class="k">group</span>: "rbac.authorization.k8s.io" }
+  - <span class="k">level</span>: Metadata                               <span class="cm"># 9. catch-all: everything else, without bodies</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apiVersion: audit.k8s.io/v1 · kind: Policy</td><td>a configuration file of the API server</td><td></td><td>Not a cluster object: you never <code>kubectl apply</code> it, and <code>kubectl get</code> cannot show it.</td></tr>
+      <tr><td>omitStages</td><td>stages never recorded, for all rules</td><td>none omitted</td><td>A rule can have its own <code>omitStages</code> too.</td></tr>
+      <tr><td>rules[].level</td><td><code>None</code>, <code>Metadata</code>, <code>Request</code> or <code>RequestResponse</code></td><td>required</td><td>The only required field of a rule. A rule with nothing else matches every request: the catch-all, which must come <b>last</b>.</td></tr>
+      <tr><td>rules[].users · userGroups</td><td>match by the authenticated user name or group</td><td>any</td><td><code>userGroups: ["system:serviceaccounts"]</code> = every ServiceAccount.</td></tr>
+      <tr><td>rules[].verbs</td><td>match by API verb</td><td>any</td><td><code>get list watch create update patch delete deletecollection</code> (lesson <a href="05-02-rbac.html">05-02</a>).</td></tr>
+      <tr><td>rules[].resources[]</td><td>match by API group and resource; <code>pods/exec</code> = a subresource; <code>resourceNames</code> = single objects</td><td>any</td><td><code>group: ""</code> is the core group. A list entry with only <code>group</code> matches all its resources.</td></tr>
+      <tr><td>rules[].namespaces</td><td>match by Namespace</td><td>any</td><td><code>""</code> matches cluster-scoped requests.</td></tr>
+      <tr><td>rules[].nonResourceURLs</td><td>match paths that are not resources: <code>/healthz</code>, <code>/metrics</code>, <code>/version</code></td><td>none</td><td>Such requests have no body: <code>Request</code> and <code>RequestResponse</code> "do not apply" to them.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="read-log">Make three events, and find them</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl create namespace audit-lab
+<span class="pr">$ </span>kubectl -n audit-lab create secret generic db-pass --from-literal=password=S3cr3t-pg-2026
+<span class="pr">$ </span>kubectl -n audit-lab run web --image=nginx
+<span class="pr">$ </span>kubectl -n audit-lab get secret db-pass -o yaml                    <span class="cm"># 1. a Secret is read</span>
+<span class="pr">$ </span>kubectl -n audit-lab exec web -- cat /etc/hostname                 <span class="cm"># 2. an exec session</span>
+<span class="pr">$ </span>kubectl -n audit-lab run priv --image=nginx --privileged           <span class="cm"># 3. a privileged Pod, by a human</span>
+
+<span class="pr">$ </span>LOG=/var/log/kubernetes/kube-apiserver-audit.log
+<span class="pr">$ </span>podman exec k8s-lab-control-plane grep '"resource":"secrets"' $LOG | grep '"name":"db-pass"' | grep '"verb":"get"' | tail -1 | jq .
+<span class="out">{
+  "kind": "Event",
+  "apiVersion": "audit.k8s.io/v1",
+  "level": "Metadata",
+  "auditID": "3f0e6c1a-8a41-4c58-9a0e-5d1b2f7c9e44",
+  "stage": "ResponseComplete",
+  "requestURI": "/api/v1/namespaces/audit-lab/secrets/db-pass",
+  "verb": "get",
+  "user": { "username": "kubernetes-admin", "groups": ["kubeadm:cluster-admins", "system:authenticated"] },
+  "sourceIPs": ["10.89.0.1"],
+  "userAgent": "kubectl/v1.37.0 (linux/amd64) kubernetes/…",
+  "objectRef": { "resource": "secrets", "namespace": "audit-lab", "name": "db-pass", "apiVersion": "v1" },
+  "responseStatus": { "metadata": {}, "code": 200 },
+  "requestReceivedTimestamp": "2026-12-02T11:40:12.118204Z",
+  "stageTimestamp": "2026-12-02T11:40:12.121377Z",
+  "annotations": {
+    "authorization.k8s.io/decision": "allow",
+    "authorization.k8s.io/reason": "RBAC: allowed by ClusterRoleBinding \"kubeadm:cluster-admins\" of ClusterRole \"cluster-admin\" to Group \"kubeadm:cluster-admins\""
+  }
+}</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it tells you</th><th>Good to know</th></tr>
+      <tr><td>podman exec k8s-lab-control-plane grep … $LOG</td><td>runs <code>grep</code> inside the control plane node container, where the log file is</td><td>With Docker: <code>docker exec</code>. One event per line, so <code>grep</code> and <code>jq</code> work line by line.</td></tr>
+      <tr><td>level: Metadata</td><td>rule 5 matched: a Secret</td><td>No <code>requestObject</code>, no <code>responseObject</code>: the password is <b>not</b> in the log. That is the point of rule 5.</td></tr>
+      <tr><td>user.username: kubernetes-admin</td><td>the name in kind's admin certificate</td><td>A shared admin identity: the log cannot say which human it was (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>). With personal logins it is a person's name.</td></tr>
+      <tr><td>sourceIPs · userAgent</td><td>where from, with which client</td><td><code>kubectl</code>, <code>kubelet</code>, <code>kube-controller-manager</code>, a browser, <code>curl</code>: often the fastest hint.</td></tr>
+      <tr><td>responseStatus.code: 200</td><td>the request succeeded</td><td><code>403</code> here = someone tried and was refused: often more interesting.</td></tr>
+      <tr><td>annotations: authorization.k8s.io/decision · reason</td><td><b>why</b> it was allowed: the exact binding and role</td><td>The answer to "how did they have that right?". Pod Security's <code>audit</code> mode (lesson <a href="05-08-pod-security.html">05-08</a>) adds its findings here too, as <code>pod-security.kubernetes.io/audit-violations</code>.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="cm"># 2. who opened a shell where? (rule 6: Metadata)</span>
+<span class="pr">$ </span>podman exec k8s-lab-control-plane grep '"subresource":"exec"' $LOG | jq -c '{user: .user.username, pod: .objectRef.name, ns: .objectRef.namespace, uri: .requestURI}' | tail -1
+<span class="out">{"user":"kubernetes-admin","pod":"web","ns":"audit-lab","uri":"/api/v1/namespaces/audit-lab/pods/web/exec?command=cat&amp;command=%2Fetc%2Fhostname&amp;container=web&amp;stderr=true&amp;stdout=true"}</span>
+
+<span class="cm"># 3. privileged Pods created by non-system users (rule 7: Request, so the body is there)</span>
+<span class="pr">$ </span>podman exec k8s-lab-control-plane grep '"resource":"pods"' $LOG | \
+    jq -c 'select(.verb=="create" and .objectRef.subresource==null and (.user.username|startswith("system:")|not))
+           | select([.requestObject.spec.containers[]?.securityContext.privileged] | any)
+           | {user: .user.username, pod: .requestObject.metadata.name, ns: .objectRef.namespace, code: .responseStatus.code}'
+<span class="out">{"user":"kubernetes-admin","pod":"priv","ns":"audit-lab","code":201}</span>
+
+<span class="cm"># what is NOT there (rules 1 and 3: None)</span>
+<span class="pr">$ </span>podman exec k8s-lab-control-plane grep -c -e '"requestURI":"/readyz' -e '"resource":"leases"' $LOG
+<span class="out">0</span></pre>
+  <p class="muted small">Example output: IDs, times and addresses differ on your machine, and the exact verb of an <code>exec</code> event depends on the client (<code>create</code> for the older POST-based connection, <code>get</code> when kubectl opens a WebSocket). The command given to <code>exec</code> is in the request's URL and therefore in the log; what is typed later in an interactive shell is a data stream and is not.
+    These three queries are the book's three alert examples in miniature. A real setup sends the events to a log platform and runs the same queries there, all the time.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The default cluster: nothing was recorded</strong>
+    <pre class="code"><span class="pr">$ </span>podman exec k8s-lab-control-plane ls /var/log/kubernetes/
+<span class="out">ls: cannot access '/var/log/kubernetes/': No such file or directory</span></pre>
+    On the default course cluster (no audit flags), the same three actions leave no trace in any audit log. Kubernetes events and Pod logs show that a Pod named <code>priv</code> exists, not who made it.
+    <b>Fix:</b> an audit policy and a log path, before you need them. You cannot switch auditing on for the past.
+  </div>
+  <div class="tryit">
+    <strong>B. The audit log that leaks every Secret</strong>
+    A policy with one rule, <code>- level: RequestResponse</code>, looks thorough. Now every <code>kubectl get secret</code> writes the response body, and with it <code>"data":{"password":"UzNjcjN0LXBnLTIwMjY="}</code>, into a file on the node, and from there into your log platform, readable by everyone who can search logs. base64 is not encryption (lesson <a href="../04-state-and-config/04-04-secrets.html">04-04</a>).
+    <b>Fix:</b> a <code>Metadata</code> rule for <code>secrets</code>, <code>configmaps</code> and token requests <b>above</b> any broader rule, as in rule 5. Rotate every Secret that was read while the bad policy was active.
+  </div>
+  <div class="tryit">
+    <strong>C. The catch-all at the top</strong>
+    Move rule 9 (<code>- level: Metadata</code> with nothing else) to the first place: it matches everything, so no later rule is ever reached. Health checks flood the log, and Pod creations lose their body, so the privileged-Pod query finds nothing.
+    <b>Fix:</b> specific rules first, the catch-all last. The second "👁 See it" panel under section 5 plays this.
+  </div>
+  <div class="tryit">
+    <strong>D. The leaver who still has access</strong>
+    Access was given with a client certificate signed by the cluster CA (lesson <a href="05-01-api-request-authn.html">05-01</a>). The person leaves; the HR process removes them from the directory; the certificate keeps working until it expires, because Kubernetes cannot revoke certificates.
+    <b>Fix:</b> people log in through the identity provider with short-lived tokens, and RBAC binds <b>groups</b>. Then removing the person from the directory really ends their access, as the book describes. Until then: delete their RoleBindings, and keep certificate lifetimes short.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="migration">7. Moving existing apps in, and a real-world example</h2>
+  <div class="grid">
+    <div class="card"><h4>Crawl</h4><p>"Threat modeling your existing apps will help you understand their current security posture. For example, which of your existing apps do and don't communicate over TLS."</p></div>
+    <div class="card"><h4>Walk</h4><p>"When moving to Kubernetes, ensure the security posture of these apps remains unchanged. For example, if an app doesn't communicate over TLS, do not change this as part of the migration."</p></div>
+    <div class="card"><h4>Run</h4><p>"Start improving the security of applications after the migration. Start with simple non-critical apps, and carefully work your way up to mission-critical apps." Go deeper step by step: "one-way TLS and then eventually … two-way TLS".</p></div>
+  </div>
+  <p>"The key point is not to change the security posture of an app as part of migrating it to Kubernetes. This is because performing a migration and making changes can make it easier to misdiagnose issues — was it the security change or the migration?"</p>
+  <div class="callout">
+    <strong>The book's real-world example: CVE-2019-5736</strong>
+    In February 2019 a vulnerability in <code>runc</code>, the low-level runtime under containerd and CRI-O, "allowed a container process running as root to gain root access on the worker node and all containers running on the host". The book: three things from this chapter "would've prevented the issue":
+    <ul>
+      <li>"Image vulnerability scanning": "as the vulnerability has a CVE number, scanning tools would've found it and alerted on it" (lesson <a href="05-09-supply-chain.html#scanning">05-09</a>).</li>
+      <li>"Not running processes as root": the attack needed UID 0 in the container (lesson <a href="05-08-pod-security.html#non-root">05-08</a>).</li>
+      <li>"Enabling SELinux": "standard SELinux policies would have prevented exploitation".</li>
+    </ul>
+    Three independent layers, any one of which was enough: defense in depth, with a date on it. Today a user namespace (<code>hostUsers: false</code>) is a fourth: root in the container would not have been root on the node.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>When is a Namespace enough?</h4><p>When the tenants trust each other and you want order: names, quotas, permissions. Add NetworkPolicy and Pod Security and you have good soft multi-tenancy. When one tenant might attack another: not enough.</p></div>
+    <div class="card"><h4>How do I choose between sandbox, nodes and clusters?</h4><p>By what a breakout would cost. Different teams of one company: Namespaces. Code you did not write (customer plugins, CI jobs from forks): a sandboxed RuntimeClass or dedicated nodes. Different customers' data, or regulation: separate clusters.</p></div>
+    <div class="card"><h4>Why not log everything at RequestResponse?</h4><p>Volume (each <code>list</code> response can be megabytes), cost, API server memory, and leaks: bodies contain Secrets and tokens. Record bodies only where the body is the evidence.</p></div>
+    <div class="card"><h4>Where does the audit log end up?</h4><p>On the control plane node first. Someone who takes over that node can edit it, so ship it away at once: the webhook backend, or an agent that tails the file (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>'s DaemonSet).</p></div>
+    <div class="card"><h4>Does auditing slow the API server?</h4><p>A little, and it uses memory per request. Dropping noise with <code>None</code> rules and <code>omitStages</code> keeps the cost small.</p></div>
+    <div class="card"><h4>What is the audit log NOT?</h4><p>Not a debugger for apps, not a record of what ran inside a container, not tamper-proof by itself, and not retroactive.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── cheat sheet -->
+  <h2 id="cheat-sheet">Cheat sheet</h2>
+  <p>Module 05 on one page: the pictures of all ten lessons. Each number opens the step of that lesson's scene. Print it and pin it up.</p>
+  <div id="cheat-sheet-figure"></div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page. Each number is a step of <a href="#audit-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Isolation</b> has layers: cluster, node, runtime, network. Namespaces group and carry limits, quotas and RBAC; they are not security boundaries. Trusted tenants: Namespaces (soft). Hostile tenants: separate clusters (hard).</li>
+      <li>In between: ring-fenced nodes (labels, taints, affinity) and stronger runtimes through <b>RuntimeClass</b> (gVisor, Kata). Namespaced containers share one kernel; a VM has its own.</li>
+      <li>Network: overlay plugins encapsulate and hide Pod addresses from firewalls; BGP plugins do not. Pod IPs churn: map them to Pods before you trust a capture.</li>
+      <li><b>IAM</b>: Kubernetes uses your existing identity provider; group membership gives access, leaving the directory ends it. RBAC is stable since 1.8. SSH to nodes only for what the API cannot do; MFA for powerful accounts; guard workstations with kubectl.</li>
+      <li><b>Auditing</b>: assume a breach; be able to notice it and to build a timeline nobody can deny. CIS benchmark with kube-bench; keep logs of terminated Pods; checkpoint containers for forensics; collect app logs wherever they go; log SSH.</li>
+      <li>The API audit log is off until you pass <code>--audit-policy-file</code> and <code>--audit-log-path</code>. First matching rule wins. Levels: <code>None</code> ⊂ <code>Metadata</code> ⊂ <code>Request</code> ⊂ <code>RequestResponse</code>. Secrets at <code>Metadata</code>, always.</li>
+      <li>Alert on: privileged Pods created by humans, exec sessions by humans, access attempts from the internet.</li>
+      <li>Migrating: crawl, walk, run. Never change security and platform in the same step. CVE-2019-5736: scanning, non-root or SELinux, each alone, would have stopped it.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/05-10_isolation_iam_audit/</code></strong>
+    You recreate the course cluster from the audit variant of the kind configuration, read a Secret, open an exec session and create a privileged Pod, and find all three in the API server's audit log with <code>grep</code> and <code>jq</code>. You check that the Secret's value is not in the log and that health checks are not either, then read the policy rule that explains each.
+    <code>check.py</code> reads the <code>kube-apiserver</code> Pod's flags with kubectl and the last lines of the log file with one read-only <code>podman exec … tail</code>.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 17: "Workload isolation", "Identity and access management (IAM)", "Security monitoring and auditing", "Migrating existing apps to Kubernetes", "Real-world example", "Chapter summary" (pages 280–290)</strong>
+    This lesson covers the rest of chapter 17 section by section. Added here, beyond the book: the node-isolation commands, RuntimeClass with gVisor and Kata, the cloud IAM table and workload identity, the audit policy and the API server's flags field by field, a complete audit hands-on on kind with three queries, and the four break-its.
+    Changed since the book and labeled in place: the multi-tenancy options that exist today; forensic checkpointing (kubelet API beta since 1.30). The book's Figures 17.4 to 17.6 (overlay, encapsulation, BGP) are described in a table, not copied; the book's slips "VLXAN" and "Chpater 9" are noted or silently corrected.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 17 ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/">kubernetes.io: Auditing</a> (the four levels; "Request … does not apply for non-resource requests"; the stages; "If the flag is omitted, no events are logged"; "the first matching rule sets the audit level"; the log backend's flags; memory use) ·
+      <a href="https://kubernetes.io/docs/concepts/security/multi-tenancy/">kubernetes.io: Multi-tenancy</a> ("'hardness' or 'softness' is better understood as a broad spectrum"; namespaces; virtual control planes; sandboxing; node isolation) ·
+      <a href="https://kubernetes.io/docs/concepts/containers/runtime-class/">kubernetes.io: Runtime Class</a> (<code>handler</code>, <code>runtimeClassName</code>) ·
+      <a href="https://kubernetes.io/docs/reference/node/kubelet-checkpoint-api/">kubernetes.io: Kubelet Checkpoint API</a> ("Beta since Kubernetes v1.30; enabled by default"; the endpoint; <code>/var/lib/kubelet/checkpoints</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/security/pod-security-admission/">kubernetes.io: Pod Security Admission</a> (audit mode adds an audit annotation) ·
+      <a href="https://kind.sigs.k8s.io/docs/user/auditing/">kind: Auditing</a> (the mount and kubeadm patch method) ·
+      <a href="https://gvisor.dev/docs/">gVisor</a> · <a href="https://katacontainers.io/">Kata Containers</a> ·
+      <a href="https://github.com/aquasecurity/kube-bench">kube-bench</a> · <a href="https://falco.org/">Falco</a> ·
+      <a href="https://nvd.nist.gov/vuln/detail/CVE-2019-5736">NVD: CVE-2019-5736</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="05-09-supply-chain.html"><small>◀ Back</small>05-09 · Securing the software supply chain</a>
+    <a class="next" href="../06-wasm/06-01-wasm-primer.html"><small>Next ▶</small>06-01 · Wasm primer: the third wave</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="05-01-picture.js"></script>
+<script src="05-02-picture.js"></script>
+<script src="05-03-picture.js"></script>
+<script src="05-04-picture.js"></script>
+<script src="05-05-picture.js"></script>
+<script src="05-06-picture.js"></script>
+<script src="05-07-picture.js"></script>
+<script src="05-08-picture.js"></script>
+<script src="05-09-picture.js"></script>
+<script src="05-10-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: identity → request → audit record → shipped; no policy; too much; a shared kernel; a sandbox ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (who, level, iso) => ({ who, level, iso });
+    const bad = (value) => ({ value, tone: "fail" });
+    const DETAIL = [
+      `$ kubectl get pods -A -o wide | grep worker
+team-a   shop-7c5ddbdf54-x8f9z      1/1  Running  10.244.1.12  k8s-lab-worker
+team-b   reports-5f6d8c9b7d-r8v2k   1/1  Running  10.244.1.13  k8s-lab-worker
+${S("sys", "two Namespaces: separate names, RBAC, quotas, policies")}
+${S("sys", "one node: the same kernel, the same memory, the same disk")}
+${S("sys", "this is soft multi-tenancy: fine while the tenants trust each other")}`,
+      `${S("sys", "sky logs in at the company's identity provider (password + one-time code)")}
+${S("sys", "the ID token kubectl sends:")}
+{ "sub": "sky@example.com", "groups": ["${S("ok", "platform-team")}"], "exp": … }
+${S("sys", "RBAC in the cluster:")}
+kind: ClusterRoleBinding
+subjects: [{ kind: Group, name: ${S("ok", "platform-team")} }]
+roleRef:  { kind: ClusterRole, name: edit }
+${S("sys", "sky leaves the company → removed from the directory → no token → no access")}`,
+      `$ kubectl -n team-a get secret db-pass -o yaml        ${S("sys", "# sky")}
+$ kubectl -n team-a exec shop-… -- sh
+${S("sys", "the next morning: \"who read the database password, and who was in that Pod?\"")}
+$ podman exec k8s-lab-control-plane ls /var/log/kubernetes/
+${S("bad", "ls: cannot access '/var/log/kubernetes/': No such file or directory")}
+${S("sys", "kube-apiserver was started without --audit-policy-file: no events are logged")}`,
+      `${S("sys", "kube-apiserver")}
+  --audit-policy-file=/etc/kubernetes/policies/audit-policy.yaml
+  --audit-log-path=/var/log/kubernetes/kube-apiserver-audit.log
+${S("sys", "the same request now leaves one line:")}
+{"level":"${S("ok", "Metadata")}","stage":"ResponseComplete","verb":"${S("ok", "get")}",
+ "user":{"username":"${S("ok", "sky@example.com")}","groups":["platform-team","system:authenticated"]},
+ "objectRef":{"resource":"secrets","namespace":"team-a","name":"${S("ok", "db-pass")}"},
+ "responseStatus":{"code":200},"requestReceivedTimestamp":"${S("ok", "2026-12-01T22:14:07.311Z")}"}`,
+      `${S("sys", "an agent on the node tails the file (or the API server posts to a webhook)")}
+${S("sys", "in the log platform, an alert rule:")}
+  objectRef.subresource == "exec"  AND  NOT user.username startsWith "system:"
+${S("ok", "ALERT  exec session by a human: sky@example.com → team-a/shop-7c5ddbdf54-x8f9z  22:15:31")}
+${S("sys", "the book's three: privileged Pod by a human · exec by a human · access attempts from the internet")}`,
+      `${S("sys", "an audit policy with one rule:")}
+rules:
+  - level: ${S("bad", "RequestResponse")}
+${S("sys", "the same Secret read now writes the response body into the log:")}
+{"level":"RequestResponse","verb":"get","objectRef":{"resource":"secrets","name":"db-pass"},
+ "responseObject":{"kind":"Secret","data":{"password":"${S("bad", "UzNjcjN0LXBnLTIwMjY=")}"}}}
+${S("sys", "$ echo UzNjcjN0LXBnLTIwMjY= | base64 -d")}
+${S("bad", "S3cr3t-pg-2026")}     ${S("sys", "# for everyone who can search the logs")}`,
+      `rules:
+  - level: ${S("spec", "Metadata")}                         ${S("sys", "# ABOVE any broader rule: first match wins")}
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps", "serviceaccounts/token"]
+  - level: Request                          ${S("sys", "# bodies only where the body is the evidence")}
+    verbs: ["create", "update", "patch"]
+    resources: [{ group: "", resources: ["pods"] }]
+  - level: Metadata                         ${S("sys", "# catch-all, last")}`,
+      `${S("sys", "inside team-b's Pod: code from a customer, and a kernel bug")}
+$ ./exploit
+${S("bad", "# id")}
+${S("bad", "uid=0(root)")}                                  ${S("sys", "# on the NODE, not in the container")}
+${S("bad", "# cat /proc/$(pgrep -f shop)/environ")}        ${S("sys", "# team-a's process: same kernel")}
+${S("bad", "DB_PASSWORD=S3cr3t-pg-2026")}
+${S("sys", "RBAC, quotas and the Namespace boundary were never asked: they live in the API")}`,
+      `kind: RuntimeClass
+metadata: { name: gvisor }
+handler: ${S("spec", "runsc")}
+---
+spec:
+  ${S("spec", "runtimeClassName: gvisor")}                 ${S("sys", "# team-b's untrusted Pods")}
+${S("sys", "the container's syscalls go to the sandbox's own kernel; the exploit hits that")}
+${S("sys", "or: dedicated nodes for team-b")}
+$ kubectl taint node k8s-lab-worker2 tenant=team-b:NoSchedule`,
+      `${S("sys", "what to pick, by what a breakout would cost:")}
+  teams of one company, trusted code        Namespaces + RBAC + quotas + NetworkPolicy + PSA
+  code you did not write                    + a sandboxed RuntimeClass, or dedicated nodes
+  ${S("ok", "different customers, regulated data        separate clusters, separate hardware")}
+${S("sys", "the book: \"workloads requiring strong separation need their own clusters\"")}`,
+    ];
+    K8sLab.scene($("audit-scene"), {
+      id: "audit", label: "A log store, an identity provider and the user sky outside the cluster; a control plane node with the audit log and the API server; a worker node with team A's Pod, the host kernel, a sandbox and team B's Pod",
+      size: { w: 624, h: 560 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "w1"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["alog", "api"], narrow: { label: "Control plane" } },
+        { id: "w1", label: "Worker node", members: ["ta", "kernel", "sbx", "tb"] },
+      ],
+      nodes: [
+        { id: "user", x: 560, y: 36, kind: "plumbing", icon: "user", label: "sky", sub: "a person", labelAt: "right" },
+        { id: "idp", x: 385, y: 36, kind: "plumbing", icon: "shield", label: "Identity provider", sub: "who + groups", labelAt: "left" },
+        { id: "store", x: 60, y: 36, kind: "plumbing", icon: "db", shape: "cylinder", label: "Log store", sub: "alerts", labelAt: "right" },
+        { id: "alog", x: 250, y: 212, kind: "plumbing", icon: "doc", label: "Audit log", sub: "a file on the node" },
+        { id: "api", x: 410, y: 212, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "ta", x: 80, y: 440, kind: "workload", icon: "pod", label: "Pod · team-a", sub: "Namespace team-a" },
+        { id: "kernel", x: 235, y: 440, kind: "plumbing", icon: "node", label: "Host kernel", sub: "one for the node" },
+        { id: "sbx", x: 385, y: 440, kind: "plumbing", icon: "shield", label: "Sandbox", sub: "gVisor / Kata" },
+        { id: "tb", x: 530, y: 440, kind: "workload", icon: "pod", label: "Pod · team-b", sub: "Namespace team-b" },
+      ],
+      wires: [
+        { id: "user-idp", from: "user", to: "idp", both: true, labelAt: 0.5, labelOffset: [0, 16] },
+        { id: "user-api", from: "user", to: "api", labelAt: 0.3, labelOffset: [46, 0] },
+        { id: "api-alog", from: "api", to: "alog", labelOffset: [0, -12] },
+        { id: "alog-store", from: "alog", to: "store", via: [[140, 212], [140, 120]], labelAt: 0.5, labelOffset: [-28, 0] },
+        { id: "api-ta", from: "api", to: "ta", labelAt: 0.6, labelOffset: [-30, 0] },
+        { id: "ta-kernel", from: "ta", to: "kernel", labelOffset: [0, -12] },
+        { id: "tb-kernel", from: "tb", to: "kernel", labelOffset: [0, -12] },
+        { id: "tb-sbx", from: "tb", to: "sbx", labelOffset: [0, -12] },
+        { id: "sbx-kernel", from: "sbx", to: "kernel", labelOffset: [0, -12] },
+        { id: "kernel-ta", from: "kernel", to: "ta", labelOffset: [0, 14] },
+      ],
+      packets: {
+        req: { kind: "plumbing", label: "a request with an identity" },
+        rec: { kind: "actual", label: "an audit record" },
+        atk: { kind: "fail", label: "an attack, or a leak" },
+        sys: { kind: "workload", label: "a container's system calls" },
+      },
+      metrics: [
+        { id: "who", label: "Who" },
+        { id: "level", label: "Audit level" },
+        { id: "iso", label: "Isolation" },
+      ],
+      detailTitle: "What it looks like", detailClass: "wire",
+      state: { nodes: { sbx: { hidden: true }, store: { hidden: true }, alog: { hidden: true } }, wires: { "kernel-ta": { hidden: true }, "tb-sbx": { hidden: true }, "sbx-kernel": { hidden: true } } },
+      steps: [
+        { name: "Map", title: "Two teams, one cluster, one kernel",
+          body: ["Team A and team B each have a Namespace: their own names, permissions, quotas.", "Their Pods run on the same worker node. Both containers are processes on that node's one kernel.", "The book calls this <b>soft multi-tenancy</b>: fine for workloads that trust each other."],
+          metrics: nums("?", "none", "soft"), detail: DETAIL[0],
+          state: { focus: ["ta", "kernel", "tb"], flows: [{ wire: "ta-kernel", packet: "sys", count: 1, period: 2.6 }, { wire: "tb-kernel", packet: "sys", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Identity", title: "Who is asking: the identity provider decides",
+          body: ["sky logs in at the company's identity provider, with a second factor. Kubernetes has no user database of its own.", "The token names sky and sky's <b>groups</b>. A RoleBinding in the cluster names the group, not the person.", "When sky leaves the company and is removed from the directory, the access is gone with no change in the cluster."],
+          changes: [["+", "sky = <code>sky@example.com</code>, group <code>platform-team</code>"]],
+          metrics: nums("sky", "none", "soft"), detail: DETAIL[1],
+          state: { focus: ["user", "idp", "api"], nodes: { idp: { badge: "MFA + groups", badgeTone: "actual" }, api: { badge: "RBAC by group", badgeTone: "plumbing" } },
+            wires: { "user-idp": { label: "login", narrow: { label: "" } }, "user-api": { label: "token", narrow: { label: "" } } },
+            flows: [{ wire: "user-idp", packet: "req", once: true, period: 1.2 }, { wire: "user-api", packet: "req", once: true, delay: 1.3, period: 1.2 }], cycle: 6 } },
+        { name: "No record", tag: "problem", title: "Break it: a Secret was read, and nobody can say by whom",
+          body: ["Someone reads team A's database password and opens a shell in its Pod. Both are allowed by RBAC.", "The next day the question is: who? The API server has no audit log. It writes none until you configure it.", "The book: \"you shouldn't go live in production without\" auditing and monitoring."],
+          changes: [["!", "no record of who read <code>db-pass</code>"]],
+          metrics: nums(bad("unknown"), bad("none"), "soft"), detail: DETAIL[2],
+          state: { focus: ["user", "api", "ta"], nodes: { api: { tone: "fail", badge: "no audit policy", badgeTone: "fail" }, ta: { badge: "exec + Secret read", badgeTone: "fail" } },
+            wires: { "user-api": { label: "get secret, exec", narrow: { label: "" } }, "api-ta": { tone: "fail" } },
+            flows: [{ path: ["user-api", "api-ta"], packet: "req", count: 2, period: 2.8 }] } },
+        { name: "Policy", tag: "fix", title: "Fix: an audit policy and a log path",
+          body: ["Two flags on the API server: <code>--audit-policy-file</code> (the rules) and <code>--audit-log-path</code> (where to write).", "Every request is now compared with the rules, top to bottom. The first rule that matches sets how much is written.", "One JSON line answers who, what, on which object, from where, when, and with which result."],
+          changes: [["+", "audit policy + log file"], ["~", "the Secret read: recorded at <code>Metadata</code>"]],
+          metrics: nums("sky", "Metadata", "soft"), detail: DETAIL[3],
+          state: { focus: ["user", "api", "alog"], nodes: { alog: { hidden: false, badge: "who · what · when", badgeTone: "actual" }, api: { badge: "audit on", badgeTone: "actual" } },
+            wires: { "api-alog": { label: "one line", narrow: { label: "" } }, "user-api": { label: "get secret", narrow: { label: "" } } },
+            flows: [{ wire: "user-api", packet: "req", once: true, period: 1.2 }, { wire: "api-alog", packet: "rec", once: true, delay: 1.3, period: 1 }], cycle: 6 } },
+        { name: "Ship", title: "Get it off the node, and alert",
+          body: ["A log on the control plane node can be edited by whoever takes that node. So the events are shipped to a central, secure store at once.", "There, rules watch for the events worth waking someone: the book's examples are privileged Pods and exec sessions by human users, and access attempts from the internet.", "The same store holds node logs and app logs, so events can be correlated into a timeline."],
+          changes: [["+", "events in a store the cluster's admins cannot edit"], ["+", "alert: exec by a human"]],
+          metrics: nums("sky", "Metadata", "soft"), detail: DETAIL[4],
+          state: { focus: ["alog", "store", "api"], nodes: { alog: { hidden: false }, store: { hidden: false, badge: "alert: exec by sky", badgeTone: "actual" } },
+            wires: { "alog-store": { label: "ship", narrow: { label: "" } } },
+            flows: [{ wire: "alog-store", packet: "rec", count: 2, period: 2.6 }] } },
+        { name: "Too much", tag: "problem", title: "Break it: the audit log records the Secret itself",
+          body: ["To be thorough, someone sets every rule to <code>RequestResponse</code>: request and response bodies for everything.", "The response to <code>get secret</code> <b>is</b> the Secret. Its value is now in the log file, and in the log store, for everyone who may search logs.", "The control that was meant to catch a leak has become the biggest one."],
+          changes: [["!", "Secret values in the audit log"]],
+          metrics: nums("sky", bad("everything"), "soft"), detail: DETAIL[5],
+          state: { focus: ["api", "alog", "store"], nodes: { alog: { hidden: false, tone: "fail", badge: "password inside", badgeTone: "fail" }, store: { hidden: false, tone: "fail", badge: "searchable", badgeTone: "fail" } },
+            wires: { "api-alog": { tone: "fail", label: "response body", narrow: { label: "" } }, "alog-store": { tone: "fail" } },
+            flows: [{ path: ["api-alog", "alog-store"], packet: "atk", count: 2, period: 2.8 }] } },
+        { name: "Levels", tag: "fix", title: "Fix: the right level per kind of request",
+          body: ["Secrets, ConfigMaps and token requests: <code>Metadata</code> only. That rule stands <b>above</b> any broader one, because the first match wins.", "Bodies (<code>Request</code>) only where the body is the evidence: Pod creations, to see <code>privileged: true</code>; RBAC changes, to see what was granted.", "Noise (health checks, heartbeats): <code>None</code>. Everything else: a <code>Metadata</code> catch-all at the end."],
+          changes: [["~", "Secrets: <code>Metadata</code>; Pod and RBAC changes: <code>Request</code>; noise: <code>None</code>"]],
+          metrics: nums("sky", "per rule", "soft"), detail: DETAIL[6],
+          state: { focus: ["api", "alog", "store"], nodes: { alog: { hidden: false, badge: "no values", badgeTone: "actual" }, store: { hidden: false }, api: { badge: "first match wins", badgeTone: "plumbing" } },
+            wires: { "api-alog": { label: "who + what", narrow: { label: "" } } },
+            flows: [{ path: ["api-alog", "alog-store"], packet: "rec", count: 1, period: 2.8 }] } },
+        { name: "Escape", tag: "problem", title: "Break it: a hostile tenant and a shared kernel",
+          body: ["Team B's Pod runs code from outside the company. That code exploits a kernel bug and becomes root on the node.", "From there it reads team A's process memory and files. Nothing in the API was asked: Namespaces, RBAC and quotas do not exist at this level.", "The book: \"Namespaces do not prevent compromised workloads in one Namespace from impacting workloads in other Namespaces.\""],
+          changes: [["!", "team B reads team A's data through the node"]],
+          metrics: nums("sky", "per rule", bad("broken")), detail: DETAIL[7],
+          state: { focus: ["tb", "kernel", "ta"], nodes: { alog: { hidden: false }, store: { hidden: false }, tb: { tone: "fail", badge: "hostile code", badgeTone: "fail" }, kernel: { tone: "fail", badge: "exploited", badgeTone: "fail" }, ta: { badge: "data read", badgeTone: "fail" } },
+            groups: { w1: { tone: "fail", label: "Worker node · one kernel", narrow: { label: "Worker · one kernel" } } },
+            wires: { "tb-kernel": { tone: "fail" }, "kernel-ta": { hidden: false, tone: "fail" }, "ta-kernel": { hidden: true } },
+            flows: [{ path: ["tb-kernel", "kernel-ta"], packet: "atk", count: 2, period: 2.8 }] } },
+        { name: "Sandbox", tag: "fix", title: "Fix: a stronger wall for the workload you do not trust",
+          body: ["A <b>RuntimeClass</b> starts team B's Pods with a sandboxed runtime: gVisor (a kernel in user space) or Kata Containers (a small virtual machine per Pod).", "The container's system calls now reach the sandbox's kernel, not the node's. The same exploit ends there.", "Or ring-fence nodes for team B with labels and taints, so that a breakout meets only its own Pods."],
+          changes: [["+", "<code>runtimeClassName: gvisor</code> for team B"], ["~", "the exploit: contained in the sandbox"]],
+          metrics: nums("sky", "per rule", "sandboxed"), detail: DETAIL[8],
+          state: { focus: ["tb", "sbx", "kernel", "ta"], nodes: { alog: { hidden: false }, store: { hidden: false }, sbx: { hidden: false, badge: "own kernel", badgeTone: "actual" }, tb: { badge: "RuntimeClass", badgeTone: "actual" }, ta: { badge: "untouched", badgeTone: "actual" } },
+            wires: { "tb-kernel": { hidden: true }, "tb-sbx": { hidden: false, label: "syscalls", narrow: { label: "" } }, "sbx-kernel": { hidden: false, label: "few, filtered", narrow: { label: "" } } },
+            flows: [{ wire: "tb-sbx", packet: "sys", count: 2, period: 2.4 }, { wire: "ta-kernel", packet: "sys", count: 1, period: 2.6 }] } },
+        { name: "Hard", tag: "idea", title: "And when the tenants are truly hostile: separate clusters",
+          body: ["Sandboxes and dedicated nodes raise the wall. They still share a control plane, etcd and a network.", "The book's rule for workloads that need a strong boundary (production against non-production, different customers, sensitive projects): \"their own clusters\".", "Choose the layer by what a breakout would cost you, not by what is easiest to run."],
+          metrics: nums("sky", "per rule", "by need"), detail: DETAIL[9],
+          state: { nodes: { alog: { hidden: false }, store: { hidden: false }, sbx: { hidden: false } }, wires: { "tb-kernel": { hidden: true }, "tb-sbx": { hidden: false }, "sbx-kernel": { hidden: false } },
+            groups: { cluster: { lit: true } } } },
+      ],
+    });
+  }
+
+  /* ── Module cheat sheet: every lesson's picture of module 05 (nothing copied by hand), then this lesson's own picture ── */
+  K8sLab.onePicture.sheet($("cheat-sheet-figure"), { title: "Module 05 · API and security on one page",
+    pictures: ["05-01", "05-02", "05-03", "05-04", "05-05", "05-06", "05-07", "05-08", "05-09", "05-10"], cols: 2, flow: false });
+  K8sLab.onePicture($("one-picture-figure"), "05-10");
+
+  /* ── 5. the audit level picker: a "👁 See it" explainer (figure kind "html") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const LEVELS = ["None", "Metadata", "Request", "RequestResponse"];
+    const REQUESTS = {
+      create: { cmd: "kubectl -n audit-lab create secret generic db-pass --from-literal=password=S3cr3t-pg-2026", verb: "create", uri: "/api/v1/namespaces/audit-lab/secrets", code: 201,
+        req: `{"kind":"Secret","metadata":{"name":"db-pass"},"data":{"password":"<span class="leak">UzNjcjN0LXBnLTIwMjY=</span>"}}`,
+        res: `{"kind":"Secret","metadata":{"name":"db-pass","uid":"…"},"data":{"password":"<span class="leak">UzNjcjN0LXBnLTIwMjY=</span>"}}`, leakReq: true, leakRes: true },
+      get: { cmd: "kubectl -n audit-lab get secret db-pass -o yaml", verb: "get", uri: "/api/v1/namespaces/audit-lab/secrets/db-pass", code: 200,
+        req: null, res: `{"kind":"Secret","metadata":{"name":"db-pass"},"data":{"password":"<span class="leak">UzNjcjN0LXBnLTIwMjY=</span>"}}`, leakReq: false, leakRes: true },
+      pod: { cmd: "kubectl -n audit-lab run priv --image=nginx --privileged", verb: "create", uri: "/api/v1/namespaces/audit-lab/pods", code: 201,
+        req: `{"kind":"Pod","metadata":{"name":"priv"},"spec":{"containers":[{"name":"priv","image":"nginx","securityContext":{"<span class="add">privileged</span>":<span class="add">true</span>}}]}}`,
+        res: `{"kind":"Pod","metadata":{"name":"priv","uid":"…"},"spec":{…},"status":{"phase":"Pending"}}`, leakReq: false, leakRes: false },
+    };
+    const model = (S) => {
+      const R = REQUESTS[S.request] || REQUESTS.get, k = LEVELS.indexOf(S.level);
+      const hasReq = k >= 2 && !!R.req, hasRes = k >= 3;
+      return { R, k, hasReq, hasRes, leak: (hasReq && R.leakReq) || (hasRes && R.leakRes), evidence: S.request === "pod" ? (hasReq ? "yes" : "no") : "–" };
+    };
+    K8sLab.explain($("level-rule"), {
+      says: `The four levels are nested: each one writes everything the one before it writes, plus one more thing. The art is to pick the lowest level that still holds the evidence you will need.`,
+      readAloud: [{ say: "None", key: "none" }, "writes nothing;", { say: "Metadata", key: "meta" }, "writes who, what, when and the result;", { say: "Request", key: "req" }, "adds the request body;", { say: "RequestResponse", key: "rr" }, "adds the response body"],
+      symbolsTitle: "Levels",
+      symbols: [
+        { symbol: P("plumbing", "None"), name: "no event", key: "none", means: "Requests that match are not logged at all.", example: "health checks, heartbeats" },
+        { symbol: P("actual", "Metadata"), name: "the envelope", key: "meta", means: "User, groups, source IP, verb, object, timestamps, response code. No bodies.", example: "Secrets; the catch-all" },
+        { symbol: P("spec", "Request"), name: "+ what was sent", key: "req", means: "Adds <code>requestObject</code>: the JSON the client sent. Not for non-resource URLs.", example: "Pod and RBAC changes" },
+        { symbol: P("spec", "RequestResponse"), name: "+ what came back", key: "rr", means: "Adds <code>responseObject</code>: the full answer. Large, and it contains whatever was read.", example: "rarely; never for Secrets" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a <code>get</code> has no request body, so <code>Request</code> adds nothing to it; the object read appears only at <code>RequestResponse</code>.`,
+      parts: [
+        { key: "none", fig: "meta req res", means: "Nothing below is written.", depends: "the rule that matched" },
+        { key: "meta", fig: "meta", means: "The first block of the event.", depends: "the rule that matched" },
+        { key: "req", fig: "req", means: "The <code>requestObject</code> block.", depends: "the rule, and whether the request has a body" },
+        { key: "rr", fig: "res", means: "The <code>responseObject</code> block.", depends: "the rule that matched" },
+      ],
+      figureTitle: "One request, at the level you pick",
+      figure: { kind: "html", label: "An audit event for one request, with the blocks that a level adds: the metadata, the request body, the response body; a secret value turns red when a level records it",
+        data: () => ({ level: "Metadata", request: "get" }), stages: ["cmd", "meta", "req", "res"],
+        render: (S, shown, h) => {
+          const M = model(S), R = M.R;
+          if (M.k === 0) return h.cmd(R.cmd) + h.title(`level: None`) + `<div class="ev" data-fig="meta"><span class="dim">(no event is written for this request)</span></div>` + (shown >= 4 ? h.out({ fig: "out", at: 4, tone: "plain", html: "Nothing in the log.", note: "Right for noise. Wrong for anything you may have to explain later." }) : "");
+          const meta = `{"level":"<b>${S.level}</b>","stage":"ResponseComplete","verb":"${R.verb}",\n "user":{"username":"kubernetes-admin","groups":["kubeadm:cluster-admins","system:authenticated"]},\n "sourceIPs":["10.89.0.1"],"requestURI":"${R.uri}",\n "responseStatus":{"code":${R.code}},"requestReceivedTimestamp":"2026-12-02T11:40:12.118204Z"`;
+          const reqBlock = M.hasReq ? `,\n <span class="add" data-fig="req">"requestObject":</span>${R.req}` : (M.k >= 2 && !R.req ? `\n <span class="dim" data-fig="req">(a get sends no body: Request adds nothing here)</span>` : "");
+          const resBlock = M.hasRes ? `,\n <span class="add" data-fig="res">"responseObject":</span>${R.res}` : "";
+          const event = `<div class="ev">${shown >= 2 ? `<span data-fig="meta">${meta}</span>` : ""}${shown >= 3 ? reqBlock : ""}${shown >= 4 ? resBlock : ""}${shown >= 2 ? "}" : ""}</div>`;
+          const out = shown >= 4 ? h.out({ fig: "out", at: 4, tone: M.leak ? "bad" : undefined,
+            html: M.leak ? `The Secret's value is in the audit log: <code>echo UzNjcjN0LXBnLTIwMjY= | base64 -d</code> → <b>S3cr3t-pg-2026</b>` : (S.request === "pod" ? (M.hasReq ? `<code>"privileged":true</code> is in the event: the alert rule can see it.` : `The event says a Pod was created, not that it is privileged: the body is missing.`) : `Who read which Secret, when, and that it worked. No value.`),
+            note: M.leak ? "Everyone who may read logs can now read this Secret." : `Level ${S.level}.` }) : "";
+          return h.cmd(R.cmd) + h.title(`level: ${S.level}`) + event + out;
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { level: S.level, "level.before": base.level, leak: M.leak ? "yes" : "no", "leak.before": B.leak ? "yes" : "no", evidence: M.evidence, bodies: (M.hasReq ? 1 : 0) + (M.hasRes ? 1 : 0) }; },
+        results: (S, base) => { const M = model(S); return [{ label: "bodies in the event", kind: "spec", value: (M.hasReq ? 1 : 0) + (M.hasRes ? 1 : 0) }, { label: "secret value logged", kind: M.leak ? "fail" : "actual", value: M.leak ? "yes" : "no" }]; } },
+      steps: [
+        { stage: "cmd", title: "The request", html: `One request arrives at the API server.` },
+        { stage: "meta", title: "Metadata", html: `At <b>{level}</b>: who, what, when, result.` },
+        { stage: "req", title: "Request body", html: `The <code>requestObject</code>, if the level includes it.` },
+        { stage: "res", title: "Response body", html: `Bodies in the event: <b>{bodies}</b>. Secret value logged: <b>{leak}</b>.` },
+      ],
+      whatIf: [
+        { label: "None", set: { level: "None" }, step: 3, html: `No event at all (before: {level.before}).` },
+        { label: "Request", set: { level: "Request" }, step: 3, html: `Bodies: <b>{bodies}</b>. A <code>get</code> has no request body, so the event looks like Metadata. Secret logged: <b>{leak}</b>.` },
+        { label: "RequestResponse", set: { level: "RequestResponse" }, step: 3, html: `The response body is the Secret. Value logged: <b>{leak}</b> (before: {leak.before}). Break-it B.` },
+        { label: "create the Secret, at Request", set: { request: "create", level: "Request" }, step: 3, html: `Creating sends the value: at <b>Request</b> it is already in the log: <b>{leak}</b>.` },
+        { label: "a privileged Pod, at Metadata", set: { request: "pod", level: "Metadata" }, step: 3, html: `Evidence of <code>privileged</code> in the event: <b>{evidence}</b>. The book's first alert cannot fire.` },
+        { label: "a privileged Pod, at Request", set: { request: "pod", level: "Request" }, step: 3, html: `Evidence of <code>privileged</code>: <b>{evidence}</b>. This is rule 7 of the course's policy.` },
+      ],
+      whatIfReset: "Back to: get secret at Metadata",
+      whatIfHint: "Pick a level or another request. Orange = what the level adds; red = a secret value that got recorded.",
+      why: [
+        `<b>Why levels and not just on/off?</b> The same log must hold evidence and must not hold secrets. Only a per-request choice can do both.`,
+        `<b>Why is Metadata the usual default?</b> It answers who, what, when and whether it worked for every request, at a small cost and with no content.`,
+      ],
+      again: [
+        { href: "#audit-6", label: "Scene, step 6", note: "RequestResponse for everything." },
+        { href: "#read-log", label: "Hands-on", note: "the same events, from your own cluster." },
+        { href: "05-06-stride-spoofing-tampering.html#repudiation", label: "05-06 · the book's event", note: "field by field." },
+      ],
+    });
+  }
+
+  /* ── 5b. which rule matches? the course's audit policy as a first-match chain (figure kind "chain") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const RULES = [
+      { key: "r1", label: "health URLs", level: "None", hit: (d) => /^\/(healthz|livez|readyz|version)/.test(d.url) },
+      { key: "r2", label: "kube-proxy watches", level: "None", hit: (d) => d.user === "system:kube-proxy" && d.verb === "watch" && ["endpoints", "services", "endpointslices"].includes(d.res) },
+      { key: "r3", label: "leases", level: "None", hit: (d) => d.res === "leases" },
+      { key: "r4", label: "events", level: "None", hit: (d) => d.res === "events" },
+      { key: "r5", label: "secrets, configmaps, tokens", level: "Metadata", hit: (d) => ["secrets", "configmaps", "serviceaccounts/token", "tokenreviews"].includes(d.res) },
+      { key: "r6", label: "exec, attach, port-forward", level: "Metadata", hit: (d) => ["pods/exec", "pods/attach", "pods/portforward"].includes(d.res) },
+      { key: "r7", label: "Pod create, update, patch", level: "Request", hit: (d) => d.res === "pods" && ["create", "update", "patch"].includes(d.verb) },
+      { key: "r8", label: "RBAC changes", level: "Request", hit: (d) => d.group === "rbac" && ["create", "update", "patch", "delete"].includes(d.verb) },
+      { key: "r9", label: "catch-all", level: "Metadata", hit: () => true },
+    ];
+    const describe = (d) => (d.url ? `GET ${d.url}` : `${d.verb} ${d.res}`) + ` (${d.user})`;
+    K8sLab.explain($("policy-rule"), {
+      says: `An audit policy is an ordered list. For every request the API server walks down it and stops at the <b>first</b> rule that matches. That rule's level is used; the rules below are never looked at.`,
+      readAloud: ["for each request, go through", { say: "the rules", key: "rules" }, "from top to bottom;", { say: "the first rule that matches", key: "first" }, "sets", { say: "the level;", key: "lvl" }, "if none matches, the request is not logged"],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("spec", "rules"), name: "the policy's list", key: "rules", means: "Each rule: a level, and optional filters (users, verbs, resources, namespaces, URLs). A filter you leave out matches everything.", example: "the nine rules of the course's policy" },
+        { symbol: P("actual", "first match"), name: "the winner", key: "first", means: "The first rule whose filters all fit the request.", example: "get secrets → rule 5" },
+        { symbol: P("plumbing", "level"), name: "how much is written", key: "lvl", means: "None, Metadata, Request or RequestResponse.", example: "Metadata" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> order is everything. Specific rules and <code>None</code> rules go first; the rule without filters goes last.`,
+      parts: [
+        { key: "rules", fig: RULES.map((r) => r.key).join(" "), means: "The nine rows.", depends: "the policy file" },
+        { key: "first", fig: "result", means: "The green row.", depends: "the request" },
+        { key: "lvl", fig: "result", means: "The result box.", depends: "the winning rule" },
+      ],
+      figureTitle: "Which rule matches?",
+      figure: { kind: "chain", label: "The nine rules of the course's audit policy asked in order for one request; the first matching rule sets the audit level",
+        data: () => ({ user: "kubernetes-admin", verb: "get", res: "secrets", group: "", url: "", top: "" }),
+        command: (d) => describe(d),
+        rows: RULES.map((r) => ({ key: r.key, label: r.label, kind: r.level === "None" ? "plumbing" : "spec",
+          value: (d) => (d.top ? (r.key === "r1" ? "Metadata" : "") : (r.hit(d) ? r.level : "")),
+          show: (d) => (d.top && r.key === "r1" ? "catch-all moved here → level: Metadata" : `level: ${r.level}`) })),
+        result: { key: "lvl", label: "Recorded at", kind: "actual", none: "not logged", value: (d, row, said) => (said === "None" ? "None: not logged" : said),
+          why: (d, row) => `rule ${row.key.slice(1)} matched first` },
+        note: "Rule numbers are those of the policy listing in section 6." },
+      steps: [
+        { stage: "r4", title: "Noise rules", html: `Rules 1 to 4 drop noise. This request: <b>{lvl}</b>?` },
+        { stage: "r6", title: "Sensitive", html: `Rules 5 and 6: content-free records for Secrets and exec.` },
+        { stage: "r8", title: "With bodies", html: `Rules 7 and 8: bodies for Pod and RBAC changes.` },
+        { stage: "r9", title: "Catch-all", html: `Recorded at <b>{lvl}</b> ({lvl.why}).` },
+      ],
+      whatIf: [
+        { label: "kubectl exec", set: { verb: "create", res: "pods/exec" }, step: 3, html: `<b>{lvl}</b>: {lvl.why}. Who opened a shell in which Pod.` },
+        { label: "kubectl run --privileged", set: { verb: "create", res: "pods" }, step: 3, html: `<b>{lvl}</b>: {lvl.why}. The body shows <code>privileged: true</code>.` },
+        { label: "a readiness probe: GET /readyz", set: { url: "/readyz", verb: "get", res: "", user: "system:anonymous" }, step: 3, html: `<b>{lvl}</b>: {lvl.why}. Thousands of these per hour, none in the log.` },
+        { label: "the scheduler renews its lease", set: { verb: "update", res: "leases", user: "system:kube-scheduler" }, step: 3, html: `<b>{lvl}</b>: {lvl.why}.` },
+        { label: "delete a ClusterRoleBinding", set: { verb: "delete", res: "clusterrolebindings", group: "rbac" }, step: 3, html: `<b>{lvl}</b>: {lvl.why}.` },
+        { label: "kubectl get nodes", set: { verb: "list", res: "nodes" }, step: 3, html: `No specific rule fits: <b>{lvl}</b>, {lvl.why}.` },
+        { label: "break it: the catch-all at the top", set: { top: "1" }, step: 3, html: `The rule without filters matches everything first: <b>{lvl}</b> for every request, health checks included, and no rule below is ever reached. Break-it C.` },
+      ],
+      whatIfReset: "Back to: get secrets",
+      why: [
+        `<b>Why first match and not "most specific"?</b> It is simple and predictable: you can read the outcome off the file from top to bottom.`,
+        `<b>Why must None rules come first?</b> A health check also matches the catch-all. Only its position above it keeps the noise out.`,
+      ],
+      again: [
+        { href: "#policy-file", label: "The policy file", note: "the nine rules in YAML." },
+        { href: "#audit-7", label: "Scene, step 7", note: "the right level per kind of request." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

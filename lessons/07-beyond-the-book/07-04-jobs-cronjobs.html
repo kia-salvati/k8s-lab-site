@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-04 · Jobs and CronJobs</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The Job and CronJob you write: orange. Their controllers: purple. Pods: blue. Succeeded: green. Red only where a run fails or runs pile up. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .formula.rule .cronf { font-family: var(--mono); font-weight: 700; padding: 0 .25em; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 04 · ~50 min</span>
+  <h1>Jobs and CronJobs</h1>
+  <p class="lede">A Deployment keeps Pods running forever. Some work is supposed to <b>end</b>: a database migration, a report, a batch of images to resize. A <b>Job</b> runs Pods until a set number of them have finished successfully, retrying the ones that fail.
+    A <b>CronJob</b> creates such a Job on a schedule.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the Job and CronJob you write</span>
+    <span class="chip c-controller">controllers: Job controller, CronJob controller</span>
+    <span class="chip c-workload">your workload: Pods that run to completion</span>
+    <span class="chip c-actual">actual state: succeeded</span>
+    <span class="chip c-fail">failure: failed Pods, a failed Job, runs piling up</span>
+  </div>
+  <p class="muted small">Beyond the book. The book mentions Jobs as one of the controllers that deploy Pods (pages 36 and 61) and says batch work wants the restart policy <code>OnFailure</code> (page 43, taught in <a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">02-04</a>); here in full.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="job-flow">1. See it: a Job counts to three, then a CronJob repeats it</h2>
+  <div class="card">
+    <div id="job-scene"></div>
+    <p class="muted small">The Job and CronJob controllers are loops inside <code>kube-controller-manager</code> (lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>). The Pods run on the worker nodes like any others.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Run to completion</h4><p>For a Job, a container that exits with code 0 is the goal, not a crash. The Pod's phase becomes <code>Succeeded</code> and it is never restarted.</p></div>
+    <div class="card"><h4>Count successes</h4><p>The Job is done when <code>completions</code> Pods have succeeded. It runs up to <code>parallelism</code> of them at the same time.</p></div>
+    <div class="card"><h4>Retry failures, up to a point</h4><p>A failed Pod is replaced, with a growing wait in between. After <code>backoffLimit</code> retries the Job gives up and is marked <code>Failed</code>.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Run a one-off task as a bare Pod and nobody retries it when the node dies. Run it in a Deployment and it is restarted forever after it finishes. Run it from cron on "that one server" and it stops the day that server does.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>The same reconcile idea, with a different goal: not "N Pods running" but "N Pods <b>finished</b>". The controller keeps trying until that is true or its retry budget is spent, on whatever node has room.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Schema migrations before a rollout. Backups and reports (CronJob). Data pipelines and machine-learning training, often thousands of Pods (Indexed Jobs). CI build steps. Helm hooks (<a href="07-08-helm.html">07-08</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="job">3. A Job, field by field</h2>
+  <p class="code-label">job.yml: the documentation's example, computing π to 2000 places</p>
+  <pre class="code"><span class="k">apiVersion</span>: batch/v1
+<span class="k">kind</span>: Job
+<span class="k">metadata</span>:
+  <span class="k">name</span>: pi
+<span class="k">spec</span>:
+  <span class="k">completions</span>: 1
+  <span class="k">parallelism</span>: 1
+  <span class="k">backoffLimit</span>: 4
+  <span class="k">activeDeadlineSeconds</span>: 600
+  <span class="k">ttlSecondsAfterFinished</span>: 3600
+  <span class="k">template</span>:
+    <span class="k">spec</span>:
+      <span class="k">restartPolicy</span>: Never
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: pi
+        <span class="k">image</span>: perl:5.34.0
+        <span class="k">command</span>: ["perl", "-Mbignum=bpi", "-wle", "print bpi(2000)"]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>apiVersion: batch/v1</td><td>Jobs and CronJobs live in the API group <code>batch</code></td><td>required</td><td></td></tr>
+      <tr><td>spec.completions</td><td>how many Pods must succeed</td><td>1</td><td>Left out together with <code>parallelism &gt; 1</code>: a "work queue" Job, done when any Pod succeeds and the rest have ended.</td></tr>
+      <tr><td>spec.parallelism</td><td>how many Pods may run at once</td><td>1</td><td>0 pauses the Job. It can be changed while the Job runs.</td></tr>
+      <tr><td>spec.backoffLimit</td><td>retries before the Job is marked Failed</td><td>6</td><td>The documentation's example lowers it to 4.</td></tr>
+      <tr><td>spec.activeDeadlineSeconds</td><td>a time limit for the whole Job, all retries included</td><td>none</td><td>Over it: running Pods are stopped, the Job fails with reason <code>DeadlineExceeded</code>. It wins over <code>backoffLimit</code>. The guard against a Job that hangs.</td></tr>
+      <tr><td>spec.ttlSecondsAfterFinished</td><td>delete the Job, and its Pods, this long after it finished</td><td>none: kept forever</td><td>0 = delete at once. Without it finished Jobs pile up until someone deletes them.</td></tr>
+      <tr><td>spec.template</td><td>the Pod to run: the same Pod template as in a Deployment</td><td>required</td><td><b>Immutable.</b> To change the image, delete the Job and create a new one. No <code>selector</code> needed: the controller adds its own labels.</td></tr>
+      <tr><td>template.spec.restartPolicy</td><td><code>Never</code> or <code>OnFailure</code></td><td>must be set</td><td>The Pod default <code>Always</code> is refused for a Job: "Unsupported value: "Always"". Section 5 compares the two.</td></tr>
+      <tr><td>spec.suspend</td><td><code>true</code> = no Pods; running ones are stopped</td><td>false</td><td>Create a Job suspended and start it later; queueing systems such as Kueue work this way.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>A Job</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A controller object for work that ends.</dd>
+        <dt>Why built</dt><dd>To retry finite work across node failures without restarting it after success.</dd>
+        <dt>Where</dt><dd>Migrations, batch processing, one-off admin tasks.</dd>
+        <dt>How</dt><dd>Creates Pods labeled <code>batch.kubernetes.io/job-name=&lt;name&gt;</code>, watches their phases, counts <code>succeeded</code> and <code>failed</code> in its status.</dd>
+        <dt>Not for</dt><dd>Anything that should keep running (Deployment), or run on every node (DaemonSet, <a href="07-05-daemonsets.html">07-05</a>).</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>What stays behind</h4>
+      <p>When a Job completes, its Pods are <b>not</b> deleted: they stay with status <code>Completed</code> so you can read their logs. They use no CPU or memory, only a little space in etcd. Deleting the Job deletes them. <code>ttlSecondsAfterFinished</code> does it for you.</p>
+      <p class="muted small">The book says of a short-lived Pod "As soon as it completes, it gets deleted"; lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html">02-04</a> corrected that: finished Pod objects stay until someone, or a TTL, removes them.</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="parallel">4. Completions, parallelism and indexes</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Pattern</th><th><code>completions</code></th><th><code>parallelism</code></th><th>Behavior</th><th>Use</th></tr>
+      <tr><td>One-shot</td><td>1 (default)</td><td>1 (default)</td><td>one Pod; done when it succeeds</td><td>a migration</td></tr>
+      <tr><td>Fixed count</td><td>N</td><td>P ≤ N</td><td>up to P Pods at a time until N have succeeded</td><td>N independent pieces of work</td></tr>
+      <tr><td>Work queue</td><td>unset</td><td>P</td><td>P workers pull from a queue you provide; when one exits 0 no new ones start, and the Job is done when all have ended</td><td>a queue of unknown length</td></tr>
+      <tr><td>Indexed</td><td>N, with <code>completionMode: Indexed</code></td><td>P</td><td>each Pod gets a fixed index 0 … N−1; the Job needs one success <b>per index</b></td><td>"process shard 7 of 100"</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="k">spec</span>:
+  <span class="k">completionMode</span>: Indexed
+  <span class="k">completions</span>: 5
+  <span class="k">parallelism</span>: 2
+  <span class="k">template</span>:
+    <span class="k">spec</span>:
+      <span class="k">restartPolicy</span>: Never
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: worker
+        <span class="k">image</span>: busybox
+        <span class="k">command</span>: ["sh", "-c", "echo processing part $JOB_COMPLETION_INDEX of 5"]</pre>
+  <p class="muted small">An Indexed Job (stable since 1.24) gives each Pod its index three ways: the environment variable <code>JOB_COMPLETION_INDEX</code>, the annotation <code>batch.kubernetes.io/job-completion-index</code>, and the hostname <code>&lt;job-name&gt;-&lt;index&gt;</code>. Pod names look like <code>shards-3-x7k2p</code>. A plain Job's Pods are interchangeable and cannot tell which piece is theirs.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="failures">5. When Pods fail</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th><code>restartPolicy: Never</code></th><th><code>restartPolicy: OnFailure</code></th></tr>
+      <tr><td>A container exits non-zero</td><td>the Pod is <code>Failed</code> and stays; the Job controller creates a <b>new Pod</b>, maybe on another node</td><td>the kubelet restarts the container <b>in the same Pod</b>, on the same node (the back-off of lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html#backoff">02-04</a>)</td></tr>
+      <tr><td>What counts against <code>backoffLimit</code></td><td>Pods in phase Failed</td><td>those, plus container restarts in Pods still Pending or Running</td></tr>
+      <tr><td>After the limit</td><td>the failed Pods remain: <code>kubectl logs</code> works on each</td><td>the running Pod is terminated: its logs are much harder to get</td></tr>
+      <tr><td>Choose it when</td><td>you want to debug failures; work must not half-run twice in one Pod</td><td>failures are transient and local scratch data in the Pod is worth keeping</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The back-off</h4><p>Replacement Pods are created "with an exponential back-off delay (10s, 20s, 40s …) capped at ten minutes". With the default <code>backoffLimit: 6</code> the Job fails at the seventh failure, after waits of 10 + 20 + 40 + 80 + 160 + 320 s: ten and a half minutes of trying.</p></div>
+    <div class="card"><h4>A failed Job stays failed</h4><p>Condition <code>Failed</code>, reason <code>BackoffLimitExceeded</code>. Nothing retries it later. Alert on it (<a href="07-10-observability.html">07-10</a>), or let a CronJob try again at the next scheduled time.</p></div>
+    <div class="card"><h4>Not every failure is a bug</h4><p>A Pod killed by a node drain, a preemption or an eviction also ends as Failed and, by default, also eats a retry. <code>podFailurePolicy</code> tells them apart.</p></div>
+  </div>
+  <p class="code-label">podFailurePolicy: stop at once on a real bug, do not count disruptions</p>
+  <pre class="code"><span class="k">spec</span>:
+  <span class="k">backoffLimit</span>: 6
+  <span class="k">podFailurePolicy</span>:
+    <span class="k">rules</span>:
+    - <span class="k">action</span>: FailJob                <span class="cm"># exit code 42 = "bad input, retrying is pointless"</span>
+      <span class="k">onExitCodes</span>:
+        <span class="k">containerName</span>: main
+        <span class="k">operator</span>: In
+        <span class="k">values</span>: [42]
+    - <span class="k">action</span>: Ignore                 <span class="cm"># the node was drained, the Pod preempted or evicted</span>
+      <span class="k">onPodConditions</span>:
+      - <span class="k">type</span>: DisruptionTarget
+  <span class="k">template</span>:
+    <span class="k">spec</span>:
+      <span class="k">restartPolicy</span>: Never          <span class="cm"># required for podFailurePolicy</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>podFailurePolicy.rules[]</td><td>checked in order for each failed Pod; the first matching rule decides</td><td>Stable since Kubernetes 1.31. Needs <code>restartPolicy: Never</code>.</td></tr>
+      <tr><td>action</td><td><code>FailJob</code>: fail the whole Job now · <code>Ignore</code>: replace the Pod, do not count it · <code>Count</code>: the normal behavior · <code>FailIndex</code>: give up on this index only</td><td>No rule matches = <code>Count</code>.</td></tr>
+      <tr><td>onExitCodes</td><td>match on a container's exit code: <code>operator: In</code> or <code>NotIn</code>, <code>values</code></td><td>Make your program use distinct exit codes for "retry me" and "do not".</td></tr>
+      <tr><td>onPodConditions</td><td>match on a Pod condition; <code>DisruptionTarget</code> is set when Kubernetes itself removed the Pod</td><td></td></tr>
+      <tr><td>backoffLimitPerIndex · maxFailedIndexes</td><td>Indexed Jobs: a retry budget for each index, and how many indexes may fail before the whole Job does</td><td>Stable since 1.33. One bad shard no longer burns the budget of all the others; failed ones are listed in <code>status.failedIndexes</code>.</td></tr>
+      <tr><td>successPolicy</td><td>Indexed Jobs: declare the Job successful early, for example when index 0 (the leader) succeeds, or any 3 of 10</td><td>Stable since 1.33. The remaining Pods are stopped.</td></tr>
+      <tr><td>podReplacementPolicy: Failed</td><td>create the replacement only when the old Pod has fully ended, not while it is still terminating</td><td>For work that must never run twice at once, and for scarce GPUs.</td></tr>
+    </table>
+  </div>
+  <p class="muted small"><b>Sidecars in Jobs.</b> A log shipper written as an ordinary second container never exits, so the Job never completes. A native sidecar (an init container with <code>restartPolicy: Always</code>, lesson <a href="../02-workloads/02-02-multi-container-pods.html#native">02-02</a>) does not block completion: when the main containers are done, the kubelet stops it.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="cronjob">6. CronJobs</h2>
+  <p class="code-label">cronjob.yml: a backup every night at 02:30, Berlin time</p>
+  <pre class="code"><span class="k">apiVersion</span>: batch/v1
+<span class="k">kind</span>: CronJob
+<span class="k">metadata</span>:
+  <span class="k">name</span>: backup
+<span class="k">spec</span>:
+  <span class="k">schedule</span>: "30 2 * * *"
+  <span class="k">timeZone</span>: "Europe/Berlin"
+  <span class="k">concurrencyPolicy</span>: Forbid
+  <span class="k">startingDeadlineSeconds</span>: 300
+  <span class="k">successfulJobsHistoryLimit</span>: 3
+  <span class="k">failedJobsHistoryLimit</span>: 1
+  <span class="k">suspend</span>: false
+  <span class="k">jobTemplate</span>:
+    <span class="k">spec</span>:
+      <span class="k">backoffLimit</span>: 2
+      <span class="k">activeDeadlineSeconds</span>: 3600
+      <span class="k">template</span>:
+        <span class="k">spec</span>:
+          <span class="k">restartPolicy</span>: OnFailure
+          <span class="k">containers</span>:
+          - <span class="k">name</span>: backup
+            <span class="k">image</span>: registry.example.com/ops/pg-backup:2.1</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>spec.schedule</td><td>when to create a Job, in cron syntax: five fields</td><td>required</td><td>Explained below. In quotes: a bare <code>*</code> is special in YAML.</td></tr>
+      <tr><td>spec.timeZone</td><td>the time zone the schedule is read in, as an IANA name</td><td>the time zone of kube-controller-manager, usually UTC</td><td>Stable since 1.27. Follows daylight saving time. <code>TZ=</code> or <code>CRON_TZ=</code> inside <code>schedule</code> is refused.</td></tr>
+      <tr><td>spec.concurrencyPolicy</td><td>what to do when the last run is still active at the next scheduled time: <code>Allow</code> both · <code>Forbid</code>: skip the new one · <code>Replace</code>: stop the old one, start the new</td><td>Allow</td><td>With <code>Allow</code>, slow runs pile up. Only looks at Jobs of this CronJob.</td></tr>
+      <tr><td>spec.startingDeadlineSeconds</td><td>how late a run may still start if its time was missed (the controller was down, or <code>Forbid</code> held it back)</td><td>none: no deadline</td><td>Past the deadline the run is skipped. Under 10 seconds may never fire: the controller only looks every 10 s.</td></tr>
+      <tr><td>successfulJobsHistoryLimit · failedJobsHistoryLimit</td><td>how many finished Jobs, with their Pods and logs, to keep</td><td>3 · 1</td><td>0 = keep none. This is the CronJob's own cleanup; no TTL needed.</td></tr>
+      <tr><td>spec.suspend</td><td><code>true</code> = create no new Jobs</td><td>false</td><td>Running Jobs go on. Runs missed while suspended are not caught up beyond the starting deadline.</td></tr>
+      <tr><td>spec.jobTemplate</td><td>the Job to create: everything from section 3, without <code>apiVersion</code> and <code>kind</code></td><td>required</td><td>Three levels deep: CronJob → Job → Pod. Changing it affects only future Jobs.</td></tr>
+      <tr><td>metadata.name</td><td>Jobs are named <code>&lt;name&gt;-&lt;scheduled time in minutes since 1970&gt;</code></td><td></td><td>At most 52 characters, because 11 are appended.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="schedule">The schedule: five fields</h3>
+  <div class="formula wrap rule" id="cron-rule">
+    <span class="eq"><span class="s-spec cronf" data-sym="min">*/5</span><span class="s-spec cronf" data-sym="hour">*</span><span class="s-spec cronf" data-sym="dom">*</span><span class="s-spec cronf" data-sym="mon">*</span><span class="s-spec cronf" data-sym="dow">*</span> &nbsp;=&nbsp; <span data-sym="min">minute</span> · <span data-sym="hour">hour</span> · <span data-sym="dom">day of month</span> · <span data-sym="mon">month</span> · <span data-sym="dow">day of week</span> &nbsp;→&nbsp; a Job at every minute where all five match</span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>You write</th><th>Means</th><th>Example</th></tr>
+      <tr><td><code>*</code></td><td>every value</td><td><code>* * * * *</code> = every minute</td></tr>
+      <tr><td><code>5</code></td><td>exactly this value</td><td><code>0 3 * * *</code> = at 03:00 every day</td></tr>
+      <tr><td><code>1-5</code></td><td>a range</td><td>day of week <code>1-5</code> = Monday to Friday</td></tr>
+      <tr><td><code>1,15</code></td><td>a list</td><td>day of month <code>1,15</code></td></tr>
+      <tr><td><code>*/15</code> · <code>0-23/2</code></td><td>every 15th, counted from the start of the range · every second value of the range</td><td><code>*/15 * * * *</code> = minutes 0, 15, 30, 45</td></tr>
+      <tr><td><code>@hourly</code> <code>@daily</code> <code>@weekly</code> <code>@monthly</code> <code>@yearly</code></td><td>shorthand</td><td><code>@daily</code> = <code>0 0 * * *</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small">Ranges: minute 0–59, hour 0–23, day of month 1–31, month 1–12, day of week 0–6 with 0 = Sunday (names like <code>mon</code> work). No seconds field, no year field. <code>*/5</code> does not mean "5 minutes after the last run": it means the clock minutes 0, 5, 10 …</p>
+
+  <div class="grid">
+    <div class="card"><h4>"About once"</h4><p>The documentation: a CronJob creates a Job "approximately once per execution time of its schedule". In rare cases two Jobs, or none. Write the work so that running twice does no harm (idempotent).</p></div>
+    <div class="card"><h4>Missed runs</h4><p>If the controller was away and more than 100 scheduled times were missed, it logs <code>TooManyMissedTimes</code> and starts only the most recent one. With <code>startingDeadlineSeconds</code> set, only misses inside that window count.</p></div>
+    <div class="card"><h4>Run it now</h4><p><code>kubectl create job test-1 --from=cronjob/backup</code> creates a Job from the CronJob's template immediately. The way to test a nightly job at noon.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I get the output of a Job?</h4><p><code>kubectl logs job/pi</code> picks one of its Pods. For all: <code>kubectl logs -l batch.kubernetes.io/job-name=pi --prefix</code>. Results that matter belong in a database, a bucket or a volume, not in logs.</p></div>
+    <div class="card"><h4>Why can I not edit my Job?</h4><p>The Pod template of a Job is immutable: changing the work halfway makes "3 completions" meaningless. <code>kubectl delete job pi</code>, then apply the new version. In pipelines, give each run its own name or use <code>generateName</code>.</p></div>
+    <div class="card"><h4>How do I wait for a Job in a script?</h4><p><code>kubectl wait --for=condition=complete job/pi --timeout=600s</code>. It keeps waiting if the Job fails, so also watch <code>condition=failed</code>, or set the timeout to the Job's deadline.</p></div>
+    <div class="card"><h4>Where do requests and probes fit?</h4><p>Job Pods are Pods: give them requests and limits (<a href="07-02-resources-qos.html">07-02</a>). Readiness rarely matters (no Service). Use <code>activeDeadlineSeconds</code>, not a liveness probe, against hangs.</p></div>
+    <div class="card"><h4>Is a CronJob a good scheduler for everything?</h4><p>For independent periodic tasks, yes. For chains of steps with dependencies and retries of single steps, use a workflow engine (Argo Workflows, Tekton) that builds on Pods and Jobs.</p></div>
+    <div class="card"><h4>What happens to a Job when a node dies?</h4><p>Its Pod there is lost, later marked Failed; the controller creates a replacement elsewhere. The work starts again from the beginning unless your program checkpoints.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What Jobs and CronJobs are NOT</strong>
+    Not for services: there is no "keep N running". Not exactly-once: a Pod can run twice, a CronJob can fire twice or skip. Not a workflow engine. Not sub-minute: the finest schedule is one minute. And a CronJob is not tied to a node's clock or crontab: the schedule lives in the control plane.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: three completions, two at a time</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f job.yml       <span class="cm"># name: resize · completions: 3 · parallelism: 2 · busybox: sleep 10, exit 0</span>
+<span class="out">job.batch/resize created</span>
+<span class="pr">$ </span>kubectl get job resize -w
+<span class="out">NAME     STATUS     COMPLETIONS   DURATION   AGE
+resize   Running    0/3           3s         3s
+resize   Running    1/3           14s        14s
+resize   Running    2/3           15s        15s
+resize   Complete   3/3           26s        26s</span>
+<span class="pr">$ </span>kubectl get pods -l batch.kubernetes.io/job-name=resize
+<span class="out">NAME           READY   STATUS      RESTARTS   AGE
+resize-4tq2m   0/1     Completed   0          40s
+resize-9xk7c   0/1     Completed   0          40s
+resize-hm2vd   0/1     Completed   0          28s</span>
+<span class="pr">$ </span>kubectl describe job resize | sed -n '/Pods Statuses/p;/Events/,$p'
+<span class="out">Pods Statuses:  0 Active (0 Ready) / 3 Succeeded / 0 Failed
+Events:
+  Normal  SuccessfulCreate  45s  job-controller  Created pod: resize-4tq2m
+  Normal  SuccessfulCreate  45s  job-controller  Created pod: resize-9xk7c
+  Normal  SuccessfulCreate  33s  job-controller  Created pod: resize-hm2vd
+  Normal  Completed         20s  job-controller  Job completed</span>
+<span class="pr">$ </span>kubectl apply -f cronjob.yml   <span class="cm"># name: tick · schedule "*/1 * * * *" · concurrencyPolicy: Forbid</span>
+<span class="pr">$ </span>kubectl get cronjob tick
+<span class="out">NAME   SCHEDULE      TIMEZONE   SUSPEND   ACTIVE   LAST SCHEDULE   AGE
+tick   */1 * * * *   &lt;none&gt;     False     0        22s             3m</span>
+<span class="pr">$ </span>kubectl get jobs
+<span class="out">NAME            STATUS     COMPLETIONS   DURATION   AGE
+resize          Complete   3/3           26s        6m
+tick-29936765   Complete   1/1           4s         2m22s
+tick-29936766   Complete   1/1           4s         82s
+tick-29936767   Complete   1/1           3s         22s</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>COMPLETIONS <code>1/3</code></td><td>succeeded Pods / <code>completions</code></td><td>The STATUS column is newer kubectl; older versions show only COMPLETIONS.</td></tr>
+      <tr><td>STATUS <code>Completed</code>, READY <code>0/1</code></td><td>the container exited 0 and the Pod is kept</td><td>Phase <code>Succeeded</code>. Not running, not billed for CPU.</td></tr>
+      <tr><td>-l batch.kubernetes.io/job-name=resize</td><td>the label the Job controller puts on its Pods</td><td>The older label <code>job-name</code> is still set too.</td></tr>
+      <tr><td>Pods Statuses</td><td>Active / Succeeded / Failed: the Job's counters</td><td>Also in <code>status</code> of <code>kubectl get job -o yaml</code>.</td></tr>
+      <tr><td>tick-29936765</td><td>the CronJob's name + the scheduled time as minutes since 1970</td><td>29,936,765 minutes = 2026-12-02 10:05 UTC. Only the last 3 successful Jobs are kept.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. <code>job.yml</code> and <code>cronjob.yml</code> are the lab's files.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A Job that can only fail</strong>
+    Change the container's command to <code>["sh", "-c", "echo boom; exit 1"]</code>, set <code>backoffLimit: 2</code>, delete the old Job and apply.
+    <pre class="code"><span class="pr">$ </span>kubectl get pods -l batch.kubernetes.io/job-name=resize
+<span class="out">NAME           READY   STATUS   RESTARTS   AGE
+resize-7c2dk   0/1     Error    0          75s
+resize-kq9wp   0/1     Error    0          75s
+resize-zt4hn   0/1     Error    0          62s</span>
+<span class="pr">$ </span>kubectl get job resize
+<span class="out">NAME     STATUS   COMPLETIONS   DURATION   AGE
+resize   Failed   0/3           80s        80s</span>
+<span class="pr">$ </span>kubectl describe job resize | grep -E 'BackoffLimit|Warning'
+<span class="out">  Warning  BackoffLimitExceeded  10s  job-controller  Job has reached the specified backoff limit</span>
+<span class="pr">$ </span>kubectl logs resize-7c2dk
+<span class="out">boom</span></pre>
+    Three failed Pods (2 retries allowed, the third failure ends it), each kept because of <code>restartPolicy: Never</code>. <b>Fix:</b> read a failed Pod's log, correct the command, <code>kubectl delete job resize</code>, apply. Editing the Job in place is refused: the template is immutable.
+  </div>
+  <div class="tryit">
+    <strong>B. <code>restartPolicy: Always</code></strong>
+    <pre class="code"><span class="out">The Job "resize" is invalid: spec.template.spec.restartPolicy: Unsupported value: "Always": supported values: "OnFailure", "Never"</span></pre>
+    Also what you get when the line is missing, because <code>Always</code> is the Pod default. <b>Fix:</b> say <code>Never</code> or <code>OnFailure</code>.
+  </div>
+  <div class="tryit">
+    <strong>C. Runs that overlap</strong>
+    In <code>cronjob.yml</code> make the container <code>sleep 150</code> and set <code>concurrencyPolicy: Allow</code>. After three minutes:
+    <pre class="code"><span class="pr">$ </span>kubectl get cronjob tick
+<span class="out">NAME   SCHEDULE      TIMEZONE   SUSPEND   ACTIVE   LAST SCHEDULE   AGE
+tick   */1 * * * *   &lt;none&gt;     False     3        12s             9m</span></pre>
+    Three runs at once, and it never gets better. With a real backup that is three dumps hammering one database. <b>Fix:</b> <code>concurrencyPolicy: Forbid</code>: ACTIVE stays at 1 and the runs in between are skipped. (<code>Replace</code> would kill each run after 60 s, so none would ever finish.)
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete cronjob tick; kubectl delete job resize</pre>
+    Deleting a CronJob deletes its Jobs; deleting a Job deletes its Pods.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: CronJob → Job → Pods, and what each one counts. Each number is a step of <a href="#job-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A <b>Job</b> (<code>batch/v1</code>) runs Pods until <code>completions</code> of them have succeeded, <code>parallelism</code> at a time. Exit code 0 is success.</li>
+      <li><code>restartPolicy</code> must be <code>Never</code> (a new Pod per try, failed Pods kept) or <code>OnFailure</code> (restart in place).</li>
+      <li>Failures are retried with a growing delay up to <code>backoffLimit</code> (default 6), then the Job is <code>Failed</code> for good. <code>activeDeadlineSeconds</code> limits the total time.</li>
+      <li><code>podFailurePolicy</code> separates real bugs (<code>FailJob</code>) from disruptions (<code>Ignore</code>). Indexed Jobs give each Pod an index and can budget retries per index.</li>
+      <li>Finished Jobs and their Pods stay until deleted; <code>ttlSecondsAfterFinished</code> cleans up. The Pod template is immutable.</li>
+      <li>A <b>CronJob</b> creates a Job per scheduled time: five fields, minute hour day-of-month month day-of-week, read in <code>timeZone</code>.</li>
+      <li><code>concurrencyPolicy</code>: <code>Allow</code> (default), <code>Forbid</code>, <code>Replace</code>. History: 3 successful, 1 failed. Runs happen "about once": make them idempotent.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-04_jobs_cronjobs/</code></strong>
+    You fill in <code>job.yml</code> (3 completions, 2 at a time) and <code>cronjob.yml</code> (every minute, no overlap), watch the counters, and start a CronJob's Job by hand with <code>kubectl create job --from</code>.
+    Break-its: a Job that can only fail (<code>BackoffLimitExceeded</code>), <code>restartPolicy: Always</code>, and overlapping runs. <code>check.py</code> reads the Job's status and conditions, its Pods, and the CronJob.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book names Jobs once as a controller ("You'll usually deploy Pods via higher-level workload controllers such as Deployments, Jobs, and DaemonSets", pages 36 and 61), lists <code>jobs</code> and <code>cronjobs</code> among the API resources (chapter 15), and says of restart policies that batch work wants <code>OnFailure</code> (page 43). It teaches no Job or CronJob.
+    Everything in this lesson is added on top of the book.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 36, 43, 61 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/job/">kubernetes.io: Jobs</a> (the three kinds of Job; Indexed completion mode, "stable" in 1.24, <code>JOB_COMPLETION_INDEX</code>; only <code>Never</code> or <code>OnFailure</code>; <code>backoffLimit</code> "set by default to 6"; "exponential back-off delay (10s, 20s, 40s ...) capped at ten minutes"; how retries are counted; "your Pod running the job will be terminated once the job backoff limit has been reached"; <code>activeDeadlineSeconds</code> and <code>DeadlineExceeded</code>; pod failure policy actions; backoff limit per index; success policy; TTL; suspend; pod replacement policy; the labels) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/">kubernetes.io: CronJob</a> (the schedule syntax and macros; "<code>0 3 * * 1</code> means this task is scheduled to run weekly on a Monday at 3 AM"; <code>timeZone</code> stable in 1.27, <code>CRON_TZ</code> / <code>TZ</code> rejected; the three concurrency policies; <code>startingDeadlineSeconds</code>, the 10-second caution, <code>TooManyMissedTimes</code> and the 100 missed schedules; history limits 3 and 1; "approximately once per execution time"; the 52-character name limit) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/ttlafterfinished/">kubernetes.io: Automatic Cleanup for Finished Jobs</a> ·
+      <a href="https://kubernetes.io/docs/tasks/job/pod-failure-policy/">kubernetes.io: Handling retriable and non-retriable pod failures with Pod failure policy</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/">kubernetes.io: Sidecar Containers</a> (sidecars and Jobs).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-03-autoscaling.html"><small>◀ Back</small>07-03 · Autoscaling: HPA, metrics-server, VPA, Cluster Autoscaler</a>
+    <a class="next" href="07-05-daemonsets.html"><small>Next ▶</small>07-05 · DaemonSets: one Pod per node</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-04-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a Job creates Pods and counts successes; then a CronJob creates Jobs (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (done, act, fail, jobs) => ({ done, act, fail, jobs });
+    const bad = (value) => ({ value, tone: "fail" });
+    const cron = { cj: { hidden: false } };
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f job.yml")}
+kind: Job
+metadata: { name: resize }
+spec:
+  completions: ${S("spec", "3")}        ${S("sys", "# three Pods must succeed")}
+  parallelism: ${S("spec", "2")}        ${S("sys", "# at most two at a time")}
+  template: { spec: { restartPolicy: Never, containers: [ … ] } }`,
+      `${S("sys", "$ kubectl get job resize; kubectl get pods -l batch.kubernetes.io/job-name=resize")}
+resize   Running   ${S("spec", "0/3")}   3s
+resize-4tq2m   1/1   Running   0   3s
+resize-9xk7c   1/1   Running   0   3s
+${S("sys", "wanted 3, allowed 2 at once: 2 Pods created")}`,
+      `resize-4tq2m   0/1   ${S("ok", "Completed")}   0   14s     ${S("sys", "# exit code 0: phase Succeeded")}
+resize-9xk7c   1/1   Running     0   14s
+resize-hm2vd   1/1   Running     0   2s      ${S("sys", "# the third, started when a slot was free")}
+status: { active: 2, ${S("ok", "succeeded: 1")}, failed: 0 }`,
+      `resize   ${S("ok", "Complete")}   ${S("ok", "3/3")}   26s
+status:
+  succeeded: 3
+  conditions: [ { type: SuccessCriteriaMet, status: "True" }, { type: ${S("ok", "Complete")}, status: "True" } ]
+${S("sys", "the three Pods stay, STATUS Completed, for their logs")}`,
+      `resize-7c2dk   0/1   ${S("bad", "Error")}   0   75s        ${S("sys", "# exit code 1")}
+resize-kq9wp   0/1   ${S("bad", "Error")}   0   75s
+${S("sys", "new Pods after 10 s, 20 s, 40 s, 80 s … each one fails")}
+resize   ${S("bad", "Failed")}   0/3
+Warning  ${S("bad", "BackoffLimitExceeded")}  job-controller  Job has reached the specified backoff limit`,
+      `${S("sys", "$ kubectl logs resize-7c2dk             # restartPolicy: Never kept the failed Pods")}
+${S("bad", "convert: unable to open image 'in/0001.jpg': No such file or directory")}
+${S("sys", "fix the path, then:")}
+${S("sys", "$ kubectl delete job resize && kubectl apply -f job.yml      # the template is immutable")}
+resize   ${S("ok", "Complete")}   3/3`,
+      `spec:
+  ${S("spec", "ttlSecondsAfterFinished: 300")}
+${S("sys", "5 minutes after the Job finished:")}
+${S("sys", "$ kubectl get job resize")}
+Error from server (NotFound): jobs.batch "resize" not found
+${S("sys", "the TTL controller deleted the Job; its Pods went with it")}`,
+      `kind: CronJob
+spec: { schedule: ${S("spec", `"*/5 * * * *"`)}, jobTemplate: { spec: { … the Job … } } }
+${S("sys", "$ kubectl get jobs")}
+backup-29936760   Complete   1/1   40s   12m     ${S("sys", "# 10:00")}
+backup-29936765   Complete   1/1   38s   7m      ${S("sys", "# 10:05")}
+backup-29936770   Complete   1/1   41s   2m      ${S("sys", "# 10:10")}`,
+      `${S("sys", "the database grew: one backup now takes 12 minutes")}
+${S("sys", "$ kubectl get cronjob backup")}
+NAME     SCHEDULE      TIMEZONE   SUSPEND   ACTIVE   LAST SCHEDULE
+backup   */5 * * * *   &lt;none&gt;     False     ${S("bad", "3")}        30s
+${S("sys", "concurrencyPolicy: Allow (the default): 10:00, 10:05 and 10:10 all still running")}`,
+      `spec:
+  ${S("spec", "concurrencyPolicy: Forbid")}
+  ${S("spec", "startingDeadlineSeconds: 120")}
+backup   */5 * * * *   &lt;none&gt;     False     ${S("ok", "1")}        4m
+${S("sys", "10:05 and 10:10 were skipped; 10:15 starts when 10:00 is done")}
+${S("sys", "and the schedule itself should fit the work: every 15 minutes")}`,
+    ];
+    const succeeded = (n) => ({ n, kind: "actual" }), running = (n) => ({ n, kind: "workload" }), failed = (n) => ({ n, kind: "fail" });
+    K8sLab.scene($("job-scene"), {
+      id: "job", label: "A user applies a Job and a CronJob; in the cluster the Job and CronJob controllers on the control plane, the CronJob and Job objects, and the Job's Pods on the worker nodes",
+      size: { w: 630, h: 360 }, narrow: { layout: "column", gap: 104, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "cj", "job", "w1"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["ctl"] },
+        { id: "w1", label: "Worker nodes", members: ["pods"] },
+      ],
+      nodes: [
+        { id: "user", x: 70, y: 44, kind: "plumbing", icon: "kubectl", label: "kubectl apply", sub: "you, or a pipeline", labelAt: "right" },
+        { id: "ctl", x: 70, y: 250, kind: "controller", icon: "loop", label: "Job controllers", sub: "Job + CronJob" },
+        { id: "cj", x: 235, y: 250, kind: "spec", icon: "clock", label: "CronJob", sub: "backup: */5 * * * *" },
+        { id: "job", x: 400, y: 250, kind: "spec", icon: "doc", label: "Job", sub: "3 completions, 2 at once", queue: { kind: "spec", cols: 3, rows: 1 } },
+        { id: "pods", x: 555, y: 250, kind: "workload", icon: "pod", label: "Pods", sub: "run to completion", queue: { kind: "workload", cols: 4, rows: 2 } },
+      ],
+      wires: [
+        { id: "u-job", from: "user", to: "job", labelAt: 0.4, labelOffset: [30, -10] },
+        { id: "u-cj", from: "user", to: "cj", labelAt: 0.5, labelOffset: [36, 0] },
+        { id: "ctl-job", from: "ctl", to: "job", both: true, labelOffset: [0, -12] },
+        { id: "ctl-cj", from: "ctl", to: "cj", both: true, labelOffset: [0, -12] },
+        { id: "cj-job", from: "cj", to: "job", labelOffset: [0, -12] },
+        { id: "job-pods", from: "job", to: "pods", labelOffset: [0, -12] },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "the object you apply" },
+        act: { kind: "controller", label: "a controller creating or deleting" },
+        ok: { kind: "actual", label: "a Pod succeeded" },
+        no: { kind: "fail", label: "a Pod failed" },
+      },
+      legend: [{ kind: "workload", label: "running Pod" }, { kind: "actual", label: "succeeded Pod" }, { kind: "fail", label: "failed Pod" }, { kind: "spec", label: "active Job" }],
+      metrics: [
+        { id: "done", label: "Succeeded", kind: "actual" },
+        { id: "act", label: "Active Pods" },
+        { id: "fail", label: "Failed Pods" },
+        { id: "jobs", label: "Active Jobs" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { cj: { hidden: true } }, wires: { "ctl-job": { hidden: false } } },
+      steps: [
+        { name: "Create", title: "A Job: three completions, two at a time",
+          body: ["You apply a Job named <code>resize</code>: <code>completions: 3</code>, <code>parallelism: 2</code>.", "The Job is only a record of what you want: three Pods that end with exit code 0.", "The Job controller sees the new object."],
+          changes: [["+", "Job <code>resize</code>: 0/3"]],
+          metrics: nums("0 / 3", 0, 0, 1), detail: DETAIL[0],
+          state: { focus: ["user", "job", "ctl"], nodes: { job: { queue: 1, queueText: "1 active" } }, wires: { "u-job": { label: "Job", narrow: { label: "" } } },
+            flows: [{ wire: "u-job", packet: "spec", once: true, period: 1.5 }], cycle: 5 } },
+        { name: "Run", title: "The controller starts two Pods",
+          body: ["Three are wanted, two may run at once: the controller creates two Pods from the Job's template.", "It labels them <code>batch.kubernetes.io/job-name=resize</code>. The scheduler and the kubelets treat them like any Pod.", "The third waits for a free slot."],
+          changes: [["+", "2 Pods, Running"]],
+          metrics: nums("0 / 3", 2, 0, 1), detail: DETAIL[1],
+          state: { focus: ["ctl", "job", "pods"], nodes: { job: { queue: 1, queueText: "1 active" }, pods: { queue: [running(2)], queueText: "2 running" } }, wires: { "job-pods": { label: "2 Pods", narrow: { label: "" } } },
+            flows: [{ wire: "ctl-job", packet: "act", once: true, period: 1.2 }, { wire: "job-pods", packet: "act", once: true, delay: 1.2, period: 1.2, count: 2 }], cycle: 5 } },
+        { name: "Progress", title: "One finishes, the next starts",
+          body: ["The first Pod's container exits with code 0. The Pod's phase is <code>Succeeded</code>; it is not restarted.", "The controller counts 1 of 3 and fills the free slot with the third Pod.", "<code>kubectl get job</code> shows <code>COMPLETIONS 1/3</code>."],
+          changes: [["~", "succeeded 0 → 1"], ["+", "the third Pod"]],
+          metrics: nums("1 / 3", 2, 0, 1), detail: DETAIL[2],
+          state: { focus: ["ctl", "job", "pods"], nodes: { job: { queue: 1, queueText: "1 active" }, pods: { queue: [succeeded(1), running(2)], queueText: "1 done + 2 running" } }, wires: { "job-pods": { label: "exit 0", narrow: { label: "" } } },
+            flows: [{ wire: "-job-pods", packet: "ok", once: true, period: 1.3 }, { wire: "job-pods", packet: "act", once: true, delay: 1.4, period: 1.2 }], cycle: 5 } },
+        { name: "Complete", title: "Three of three: the Job is Complete",
+          body: ["The third success. The Job gets the condition <code>Complete</code> and creates nothing more.", "Its three Pods stay, with status <code>Completed</code>: they hold the logs. They use no CPU or memory.", "A Deployment would have restarted them. That is the whole difference."],
+          changes: [["~", "succeeded 1 → 3"], ["~", "Job <code>resize</code>: <code>Complete</code>"]],
+          metrics: nums("3 / 3", 0, 0, 0), detail: DETAIL[3],
+          state: { focus: ["job", "pods"], nodes: { job: { badge: "Complete", badgeTone: "actual" }, pods: { queue: [succeeded(3)], queueText: "3 Completed" } },
+            flows: [{ wire: "-job-pods", packet: "ok", count: 1, period: 3 }] } },
+        { name: "Fail", tag: "problem", title: "Break it: every Pod fails",
+          body: ["A wrong path in the command: each Pod exits with code 1 after a second.", "With <code>restartPolicy: Never</code> the controller creates a fresh Pod for each try, waiting 10 s, 20 s, 40 s … in between.", "After <code>backoffLimit</code> retries (default 6) it stops: condition <code>Failed</code>, reason <code>BackoffLimitExceeded</code>. Nothing will ever retry this Job."],
+          changes: [["!", "7 Pods in <code>Error</code>"], ["!", "Job <code>resize</code>: <code>Failed</code>"]],
+          metrics: nums("0 / 3", 0, bad(7), 0), detail: DETAIL[4],
+          state: { focus: ["ctl", "job", "pods"], groups: { w1: { tone: "fail", label: "Worker nodes · 7 failed Pods", narrow: { label: "7 failed Pods" } } },
+            nodes: { job: { tone: "fail", badge: "BackoffLimitExceeded", badgeTone: "fail" }, pods: { queue: [failed(7)], queueText: "7 failed" } },
+            wires: { "job-pods": { tone: "fail", label: "exit 1", narrow: { label: "" } } },
+            flows: [{ wire: "-job-pods", packet: "no", count: 2, period: 2.4 }] } },
+        { name: "Logs", tag: "fix", title: "Fix: read a failed Pod, then recreate the Job",
+          body: ["The failed Pods are still there: <code>kubectl logs</code> on any of them shows the error.", "A Job's Pod template is immutable, so you cannot edit it. Delete the Job (its Pods go too) and apply the corrected file.", "For failures that will never succeed, a <code>podFailurePolicy</code> rule with <code>FailJob</code> saves the ten minutes of retries."],
+          changes: [["-", "the failed Job and its 7 Pods"], ["+", "a corrected Job: 3/3"]],
+          metrics: nums("3 / 3", 0, 0, 0), detail: DETAIL[5],
+          state: { focus: ["user", "job", "pods"], nodes: { job: { badge: "Complete", badgeTone: "actual" }, pods: { queue: [succeeded(3)], queueText: "3 Completed" } }, wires: { "u-job": { label: "delete, apply", narrow: { label: "" } } },
+            flows: [{ wire: "u-job", packet: "spec", once: true, period: 1.5 }, { wire: "-job-pods", packet: "ok", count: 1, period: 3, delay: 1.5 }], cycle: 6 } },
+        { name: "TTL", tag: "technique", title: "Clean up by itself",
+          body: ["Finished Jobs and their Pods stay until someone deletes them. After a month of pipelines that is thousands of objects.", "<code>ttlSecondsAfterFinished: 300</code>: five minutes after the Job finishes, complete or failed, the TTL controller deletes it.", "Deleting a Job deletes its Pods (it owns them). Ship the logs somewhere first if you need them."],
+          changes: [["-", "Job <code>resize</code> and its Pods, 300 s after finishing"]],
+          metrics: nums("–", 0, 0, 0), detail: DETAIL[6],
+          state: { focus: ["ctl", "job", "pods"], nodes: { job: { badge: "deleted by TTL" }, pods: { queue: 0, queueText: "gone" } }, wires: { "ctl-job": { label: "delete", narrow: { label: "" } } },
+            flows: [{ path: ["ctl-job", "job-pods"], packet: "act", once: true, period: 2 }], cycle: 5 } },
+        { name: "Cron", title: "A CronJob creates a Job per scheduled time",
+          body: ["You apply a CronJob <code>backup</code> with <code>schedule: \"*/5 * * * *\"</code>: every five minutes.", "At 10:00, 10:05, 10:10 the CronJob controller creates a Job from the <code>jobTemplate</code>, named <code>backup-&lt;minutes since 1970&gt;</code>.", "Each Job then works exactly as in steps 1 to 4. The CronJob keeps the last 3 successful Jobs and deletes older ones."],
+          changes: [["+", "CronJob <code>backup</code>"], ["+", "one Job every 5 minutes"]],
+          metrics: nums("1 / 1", 0, 0, 0), detail: DETAIL[7],
+          state: { nodes: Object.assign({}, cron, { job: { sub: "backup-29936770", queue: 0, queueText: "3 kept, 0 active", badge: "Complete", badgeTone: "actual" }, pods: { queue: [succeeded(3)], queueText: "1 per Job" } }),
+            wires: { "ctl-job": { hidden: true }, "cj-job": { label: "every 5 min", narrow: { label: "" } }, "u-cj": { label: "CronJob", narrow: { label: "" } } },
+            flows: [{ wire: "u-cj", packet: "spec", once: true, period: 1.2 }, { path: ["cj-job", "job-pods"], packet: "act", count: 1, period: 3, delay: 1.2 }] } },
+        { name: "Overlap", tag: "problem", title: "Break it: runs that outlast their interval",
+          body: ["The data grew. A backup now takes 12 minutes; the schedule still says every 5.", "<code>concurrencyPolicy</code> defaults to <code>Allow</code>: at 10:05 and 10:10 new Jobs start while 10:00 is still running.", "Three backups hit the database at once, each slowing the others. It gets worse with every run."],
+          changes: [["!", "3 Jobs of the same CronJob active"]],
+          metrics: nums("0 / 1", bad(3), 0, bad(3)), detail: DETAIL[8],
+          state: { groups: { w1: { tone: "fail", label: "Worker nodes · 3 backups at once", narrow: { label: "3 backups at once" } } },
+            nodes: Object.assign({}, cron, { cj: { hidden: false, badge: "Allow", badgeTone: "fail" }, job: { tone: "fail", sub: "3 backup Jobs", queue: 3, queueText: "3 active" }, pods: { queue: [running(3)], queueText: "3 running" } }),
+            wires: { "ctl-job": { hidden: true }, "cj-job": { tone: "fail", label: "another one", narrow: { label: "" } } },
+            flows: [{ path: ["cj-job", "job-pods"], packet: "no", count: 3, period: 2.6 }] } },
+        { name: "Forbid", tag: "fix", title: "Fix: concurrencyPolicy Forbid",
+          body: ["<code>Forbid</code>: while a Job of this CronJob is active, the next scheduled time is skipped.", "<code>startingDeadlineSeconds</code> decides how late a held-back run may still start; after that it is dropped.", "<code>Replace</code> would stop the old run and start a new one: right for \"only the newest matters\", wrong for a backup that then never finishes. And fix the schedule to fit the work."],
+          changes: [["~", "<code>concurrencyPolicy</code>: <code>Allow</code> → <code>Forbid</code>"], ["~", "active Jobs 3 → 1"]],
+          metrics: nums("0 / 1", 1, 0, 1), detail: DETAIL[9],
+          state: { nodes: Object.assign({}, cron, { cj: { hidden: false, badge: "Forbid", badgeTone: "actual" }, job: { sub: "backup-29936760", queue: 1, queueText: "1 active" }, pods: { queue: [running(1)], queueText: "1 running" } }),
+            wires: { "ctl-job": { hidden: true }, "cj-job": { label: "skipped", narrow: { label: "" } } },
+            flows: [{ wire: "job-pods", packet: "act", count: 1, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-04");
+
+  /* ── 6. the cron schedule: a "👁 See it" explainer (figure kind "html") ──
+     Five fields → what each allows → the next runs after a fixed "now" (Wednesday 2026-12-02 10:07 UTC), computed by a small cron matcher (Vixie rules: day-of-month OR day-of-week when both are restricted). */
+  {
+    const NOW = Date.UTC(2026, 11, 2, 10, 7), MINUTE = 60000, DAY = 86400000;
+    const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MACROS = { "@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *" };
+    const FIELDS = [{ key: "min", name: "minute", lo: 0, hi: 59 }, { key: "hour", name: "hour", lo: 0, hi: 23 }, { key: "dom", name: "day of month", lo: 1, hi: 31 }, { key: "mon", name: "month", lo: 1, hi: 12 }, { key: "dow", name: "day of week", lo: 0, hi: 6 }];
+    const OFFSETS = { "": 0, "Etc/UTC": 0, "America/New_York": -5 };                 // hours from UTC in December
+    const expand = (schedule) => MACROS[schedule] || schedule;
+    const parseField = (text, lo, hi) => {
+      if (text === "*" || text === "?") return null;                                  // null = every value
+      const allowed = new Set();
+      for (const part of text.split(",")) {
+        const [range, stepText] = part.split("/"); const step = stepText ? Number(stepText) : 1;
+        let from, to;
+        if (range === "*") { from = lo; to = hi; } else if (range.includes("-")) { [from, to] = range.split("-").map(Number); } else { from = Number(range); to = stepText ? hi : from; }
+        for (let v = from; v <= to; v += step) allowed.add(v);
+      }
+      return allowed;
+    };
+    const pad = (n) => String(n).padStart(2, "0");
+    const cache = {};
+    const plan = (schedule, zone) => {
+      const id = `${schedule}|${zone}`; if (cache[id]) return cache[id];
+      const texts = expand(schedule).split(/\s+/), offset = (OFFSETS[zone] || 0) * 3600000;
+      const sets = FIELDS.map((f, k) => parseField(texts[k], f.lo, f.hi));
+      const has = (set, v) => !set || set.has(v);
+      const dayOk = (d) => (sets[2] && sets[4] ? sets[2].has(d.getUTCDate()) || sets[4].has(d.getUTCDay()) : has(sets[2], d.getUTCDate()) && has(sets[4], d.getUTCDay()));
+      const runs = []; let inDay = 0;
+      for (let t = NOW + MINUTE; t < NOW + 4 * 366 * DAY && runs.length < 3;) {
+        const local = new Date(t + offset);
+        if (!has(sets[3], local.getUTCMonth() + 1) || !dayOk(local)) { t += (1440 - local.getUTCHours() * 60 - local.getUTCMinutes()) * MINUTE; continue; }   // jump to the next local midnight
+        if (has(sets[1], local.getUTCHours()) && has(sets[0], local.getUTCMinutes())) runs.push(t);
+        t += MINUTE;
+      }
+      for (let t = NOW + MINUTE; t <= NOW + DAY; t += MINUTE) { const local = new Date(t + offset); if (has(sets[3], local.getUTCMonth() + 1) && dayOk(local) && has(sets[1], local.getUTCHours()) && has(sets[0], local.getUTCMinutes())) inDay++; }
+      const show = (t) => { const d = new Date(t + offset); const text = `${DOW[d.getUTCDay()]} ${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; const u = new Date(t);
+        return offset ? `${text} local = ${pad(u.getUTCHours())}:${pad(u.getUTCMinutes())} UTC` : `${text} UTC`; };
+      return (cache[id] = { texts, sets, runs: runs.map(show), inDay });
+    };
+    const meaning = (field, text, set) => {
+      if (!set) return `every ${field.name}`;
+      const values = [...set].sort((a, b) => a - b);
+      const names = field.key === "dow" ? values.map((v) => DOW[v]) : field.key === "mon" ? values.map((v) => MON[v - 1]) : values.map(String);
+      return names.length > 6 ? `${names.slice(0, 4).join(", ")} … ${names[names.length - 1]} (${names.length} values)` : names.join(", ");
+    };
+    K8sLab.explain($("cron-rule"), {
+      says: `A schedule is five fields: <b>minute, hour, day of month, month, day of week</b>. Each field says which values are allowed. A Job is created at every clock minute where all five agree.`,
+      readAloud: [{ say: "at these minutes,", key: "min" }, { say: "in these hours,", key: "hour" }, { say: "on these days of the month,", key: "dom" }, { say: "in these months,", key: "mon" }, { say: "on these days of the week", key: "dow" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: "1st", name: "minute", key: "min", means: "0 to 59.", example: "*/5 = 0, 5, 10 … 55" },
+        { symbol: "2nd", name: "hour", key: "hour", means: "0 to 23.", example: "9-17" },
+        { symbol: "3rd", name: "day of month", key: "dom", means: "1 to 31.", example: "1,15" },
+        { symbol: "4th", name: "month", key: "mon", means: "1 to 12.", example: "*" },
+        { symbol: "5th", name: "day of week", key: "dow", means: "0 to 6, 0 = Sunday.", example: "1-5 = Mon … Fri" },
+        { symbol: "*", name: "star", say: "every", means: "Every value of the field.", example: "* * * * *" },
+        { symbol: "*/n", name: "step", say: "every n-th", means: "Every n-th value, counted from the start of the range, not from the last run.", example: "*/15" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> read it right to left as a sentence: "on these weekdays, in these months, on these days, in these hours, at these minutes". One trap: if day of month <b>and</b> day of week are both restricted, a day matches when <b>either</b> one does.`,
+      parts: FIELDS.map((f) => ({ key: f.key, fig: f.key, means: `Which values of "${f.name}" are allowed.`, depends: "your schedule" })),
+      figureTitle: "Read it, then see the next runs",
+      figure: { kind: "html", label: "The five fields of a cron schedule, the values each one allows, and the next three times a Job would be created after Wednesday 2 December 2026, 10:07 UTC",
+        data: () => ({ sched: "*/5 * * * *", zone: "" }),
+        stages: ["fields", "meaning", "runs"],
+        render: (S, shown, h) => {
+          const P = plan(S.sched, S.zone);
+          return h.cmd(`schedule: "${S.sched}"${S.zone ? `   timeZone: "${S.zone}"` : ""}${MACROS[S.sched] ? `      # = "${MACROS[S.sched]}"` : ""}`)
+            + h.cards(FIELDS.map((f, k) => h.card({ fig: f.key, at: 1, title: f.name, kind: "spec", state: shown < 1 ? "off" : "in",
+                lines: [`<b>${h.esc(P.texts[k])}</b>`].concat(shown >= 2 ? [h.esc(meaning(f, P.texts[k], P.sets[k]))] : []) })))
+            + (shown >= 3 ? h.title("now: Wed 2 Dec 2026, 10:07 UTC") + h.out({ fig: "runs", at: 3, tone: P.runs.length ? undefined : "bad",
+                html: P.runs.length ? `next: <b>${h.esc(P.runs[0])}</b>` : "<b>never</b> (no matching minute in the next 4 years)",
+                note: P.runs.length ? `then ${P.runs.slice(1).map(h.esc).join(" · ")} · ${P.inDay} run(s) in the next 24 hours` : "the API server accepts it anyway: it is valid cron" }) : "");
+        },
+        values: (S) => { const P = plan(S.sched, S.zone); return { next: P.runs[0] || "never", day: P.inDay, sched: S.sched }; },
+        results: (S, base) => { const P = plan(S.sched, S.zone), B = base ? plan(base.sched, base.zone) : null;
+          return [{ label: "next run", kind: P.runs.length ? "actual" : "fail", value: P.runs[0] || "never", before: B ? B.runs[0] || "never" : undefined },
+                  { label: "runs in 24 h", kind: "spec", value: P.inDay, before: B ? B.inDay : undefined }]; } },
+      steps: [
+        { stage: "fields", title: "Five fields", html: `<code>{sched}</code> split at the spaces.` },
+        { stage: "meaning", title: "What each allows", html: `Each field becomes a list of allowed values.` },
+        { stage: "runs", title: "The next runs", html: `It is Wednesday 10:07. Next Job: <b>{next}</b>. In the next 24 hours: <b>{day}</b>.` },
+      ],
+      whatIf: [
+        { label: `"0 3 * * 1"`, set: { sched: "0 3 * * 1" }, step: 2, html: `The documentation's example: "weekly on a Monday at 3 AM". Next: <b>{next}</b>; runs in 24 hours: {day}.` },
+        { label: `"*/15 9-17 * * 1-5"`, set: { sched: "*/15 9-17 * * 1-5" }, step: 2, html: `Every 15 minutes, 09:00 to 17:45, Monday to Friday. Next: <b>{next}</b>. {day} runs in 24 hours.` },
+        { label: `"@daily"`, set: { sched: "@daily" }, step: 2, html: `A macro for <code>0 0 * * *</code>: midnight. Next: <b>{next}</b>.` },
+        { label: `"30 2 * * *"`, set: { sched: "30 2 * * *" }, step: 2, html: `One exact minute per day: <b>{next}</b>. 02:30 in which time zone? Without <code>timeZone</code>: the controller's, usually UTC.` },
+        { label: `the same, timeZone New York`, set: { sched: "30 2 * * *", zone: "America/New_York" }, step: 2, html: `Now 02:30 is New York time: <b>{next}</b>. The clock time in UTC moved by five hours (four in summer).` },
+        { label: `"0 0 13 * 5"`, set: { sched: "0 0 13 * 5" }, step: 2, html: `Looks like "Friday the 13th". It is "the 13th <b>or</b> any Friday": next <b>{next}</b>. Both day fields restricted = either matches.` },
+        { label: `"0 0 31 2 *"`, set: { sched: "0 0 31 2 *" }, step: 2, html: `The 31st of February. Valid syntax, accepted without a warning: <b>{next}</b>.` },
+      ],
+      whatIfReset: `Back to "*/5 * * * *"`,
+      whatIfHint: "Pick a schedule and read the cards, then the next runs.",
+      why: [
+        `<b>Why this cryptic format?</b> It is the Unix <code>cron</code> format from the 1970s, kept so that every administrator can read it. Kubernetes uses the common "Vixie cron" flavor.`,
+        `<b>Why no "every 90 seconds"?</b> The fields name clock values, not intervals. The smallest unit is a minute, and <code>*/n</code> restarts at the top of every hour.`,
+      ],
+      again: [
+        { href: "#job-8", label: "Scene, step 8", note: "a Job per scheduled time." },
+        { href: "#cronjob", label: "The CronJob fields", note: "timeZone, concurrencyPolicy and the rest." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

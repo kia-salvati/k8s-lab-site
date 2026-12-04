@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-12 · GitOps with Argo CD or Flux</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The app's objects: blue. Git, the desired state: orange. Synced and Healthy: green.
+       The GitOps controller (a reconcile loop): purple. API server, people with kubectl: gray. Red only for drift, a bad release, a leaked secret. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 12 · ~60 min</span>
+  <h1>GitOps with Argo CD or Flux</h1>
+  <p class="lede">Kubernetes keeps what runs equal to what the API server stores. <b>GitOps</b> adds one more level of the same loop: a controller <i>inside</i> the cluster keeps what the API server stores equal to what a <b>Git repository</b> says.
+    You stop running <code>kubectl apply</code>. You merge a pull request, and the cluster follows. Someone changes the cluster by hand, and the cluster goes back.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the app's objects</span>
+    <span class="chip c-spec">desired state: the Git repository</span>
+    <span class="chip c-actual">actual state: Synced, Healthy</span>
+    <span class="chip c-controller">the GitOps controller: a reconcile loop</span>
+    <span class="chip c-plumbing">plumbing: the API server, people with kubectl</span>
+    <span class="chip c-fail">failure: drift, a bad release, a secret in Git</span>
+  </div>
+  <p class="muted small">Beyond the book. The book mentions GitOps once, "it fits nicely with modern tools and GitOps-style workflows" (<a href="../02-workloads/02-01-pod-theory.html#mortal">02-01</a>), and tells you several times to keep manifests in version control (<a href="../01-big-picture/01-03-declarative-model.html#why">01-03</a>, <a href="../02-workloads/02-06-deployment-theory.html#questions">02-06</a>); here in full: what watches the repository and applies it.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="gitops-flow">1. See it: a commit becomes a running cluster</h2>
+  <div class="card">
+    <div id="gitops-scene"></div>
+    <p class="muted small">The Git server is outside the cluster. The controller runs inside and <b>pulls</b>: nothing outside needs credentials for the cluster. The same picture fits Argo CD and Flux; the words in the steps are Argo CD's, with Flux's next to them.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>1 · Declarative</h4><p>The whole desired state is written down as data (YAML, a Kustomize overlay, a Helm chart with values), not as a list of commands to run.</p></div>
+    <div class="card"><h4>2 · Versioned and immutable</h4><p>It lives in Git: every change is a commit with an author, a review and a history. A rollback is another commit.</p></div>
+    <div class="card"><h4>3 · Pulled automatically</h4><p>Software agents in the cluster fetch the desired state themselves. Nobody pushes into the cluster.</p></div>
+    <div class="card"><h4>4 · Continuously reconciled</h4><p>The agents keep comparing actual with desired and correct the difference, all the time, not only when something is deployed.</p></div>
+  </div>
+  <p class="muted small">These are the four OpenGitOps principles. Number 4 is the reconcile loop of <a href="../01-big-picture/01-03-declarative-model.html#loop">01-03</a>, one level up: there, desired state = the object in etcd; here, desired state = the commit in Git.</p>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Push: a CI job runs <code>kubectl apply</code> or <code>helm upgrade</code></th><th>Pull: GitOps</th></tr>
+      <tr><td>who has cluster credentials</td><td>the CI system, outside the cluster: a powerful secret in a place that runs other people's code</td><td>only the controller, inside the cluster</td></tr>
+      <tr><td>when is the cluster corrected</td><td>when a pipeline runs</td><td>continuously</td></tr>
+      <tr><td>a manual <code>kubectl edit</code></td><td>stays until the next deploy overwrites it, or forever</td><td>is shown as drift, and reverted if you ask for that</td></tr>
+      <tr><td>"what runs in prod?"</td><td>look at the cluster and hope</td><td>read the repository: main branch = prod</td></tr>
+      <tr><td>rollback</td><td>find and re-run an old pipeline</td><td><code>git revert</code></td></tr>
+      <tr><td>rebuild a lost cluster</td><td>replay pipelines in the right order</td><td>install the controller, point it at the repository</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Why it was built</h4><p>Declarative objects made the cluster reproducible from YAML. The YAML itself was still applied by hand or by scripts, and nobody checked whether the cluster still matched it. GitOps closes that last gap with the tool Kubernetes already believes in: a controller.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Platform teams that run many clusters. Regulated environments (every change reviewed and recorded). Any team tired of "who changed that?". Both big tools are graduated CNCF projects.</p></div>
+    <div class="card"><h4>What stays the same</h4><p>CI still builds and tests the image and pushes it to a registry (<a href="../05-api-and-security/05-09-supply-chain.html">05-09</a>). Its last step changes: instead of deploying, it commits the new image tag to the repository.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="tools">3. The two tools</h2>
+  <div class="grid">
+    <div class="card comp c-controller">
+      <h4>Argo CD <code>v3.6</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A GitOps controller with a web UI and a CLI. Its unit is the <b>Application</b>: "this path of this repository belongs in that Namespace of that cluster".</dd>
+        <dt>Why built</dt><dd>To let many teams see and manage their deployments in one place: a tree of every object, its diff and its health.</dd>
+        <dt>Where</dt><dd>Namespace <code>argocd</code>: application controller, repo server (renders manifests), API server with UI, Redis, ApplicationSet controller.</dd>
+        <dt>How</dt><dd>It polls Git (about every 2 to 3 minutes, or at once through a webhook), renders plain YAML, Kustomize or Helm, compares with the live objects, and syncs on request or automatically.</dd>
+        <dt>Not for</dt><dd>Building images or running tests: it is CD only.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller">
+      <h4>Flux <code>v2.10</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A set of small controllers, each with its own CRD: sources (<code>GitRepository</code>, <code>OCIRepository</code>, <code>HelmRepository</code>, <code>Bucket</code>) and appliers (<code>Kustomization</code>, <code>HelmRelease</code>).</dd>
+        <dt>Why built</dt><dd>GitOps as plain Kubernetes building blocks: everything is a custom resource you manage with <code>kubectl</code> and Git itself.</dd>
+        <dt>Where</dt><dd>Namespace <code>flux-system</code>: source, kustomize, helm and notification controllers.</dd>
+        <dt>How</dt><dd>A source object fetches the repository on an interval and stores an artifact. A <code>Kustomization</code> applies a path of it, by default every five minutes, and corrects drift each time.</dd>
+        <dt>Not for</dt><dd>A built-in dashboard: it has none (third-party UIs exist). You read status with <code>flux get</code> and <code>kubectl</code>.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Argo CD</th><th>Flux</th></tr>
+      <tr><td>"deploy this path"</td><td><code>Application</code></td><td><code>GitRepository</code> + <code>Kustomization</code> (or <code>HelmRelease</code>)</td></tr>
+      <tr><td>install</td><td><code>kubectl apply</code> of its install manifest, or its Helm chart</td><td><code>flux bootstrap</code>: installs Flux <b>and</b> commits its own manifests to your repository, so Flux manages itself</td></tr>
+      <tr><td>drift</td><td>shown as <code>OutOfSync</code>; reverted only with <code>selfHeal: true</code></td><td>reverted at every reconcile: manual changes "will be promptly reverted"</td></tr>
+      <tr><td>delete what left Git</td><td><code>prune: true</code></td><td><code>prune: true</code></td></tr>
+      <tr><td>Helm charts</td><td>rendered with <code>helm template</code>, applied by Argo CD: no Helm release Secrets (<a href="07-08-helm.html">07-08</a>)</td><td>the helm controller runs real Helm installs and upgrades: release history exists</td></tr>
+      <tr><td>many apps / clusters</td><td>app of apps, <code>ApplicationSet</code></td><td>Kustomizations that create Kustomizations; one repository path per cluster</td></tr>
+      <tr><td>UI</td><td>built in</td><td>none built in</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Both do the job. Pick one per platform, not one per team. Version numbers are the current releases at the time of writing (December 2026).</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="application">4. One app, field by field</h2>
+  <p class="code-label">Argo CD: application.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: argoproj.io/v1alpha1
+<span class="k">kind</span>: Application
+<span class="k">metadata</span>:
+  <span class="k">name</span>: shop-prod
+  <span class="k">namespace</span>: argocd               <span class="cm"># Applications live where Argo CD runs</span>
+  <span class="k">finalizers</span>:
+  - resources-finalizer.argocd.argoproj.io   <span class="cm"># deleting the Application also deletes what it deployed</span>
+<span class="k">spec</span>:
+  <span class="k">project</span>: default
+  <span class="k">source</span>:
+    <span class="k">repoURL</span>: https://git.example.com/acme/deploy.git
+    <span class="k">targetRevision</span>: main            <span class="cm"># a branch, a tag or a commit</span>
+    <span class="k">path</span>: apps/shop/overlays/prod   <span class="cm"># a folder: plain YAML, a kustomization, or a chart</span>
+  <span class="k">destination</span>:
+    <span class="k">server</span>: https://kubernetes.default.svc   <span class="cm"># this cluster</span>
+    <span class="k">namespace</span>: shop
+  <span class="k">syncPolicy</span>:
+    <span class="k">automated</span>:
+      <span class="k">prune</span>: true                   <span class="cm"># delete objects that were removed from Git</span>
+      <span class="k">selfHeal</span>: true                <span class="cm"># revert changes made in the cluster</span>
+    <span class="k">syncOptions</span>:
+    - CreateNamespace=true</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>metadata.namespace</td><td>where the Application object itself lives</td><td>must be Argo CD's Namespace</td><td>Not where the app is deployed: that is <code>destination.namespace</code>.</td></tr>
+      <tr><td>finalizers</td><td>cascade on delete</td><td>none: deleting the Application leaves its objects running</td><td></td></tr>
+      <tr><td>spec.project</td><td>an <code>AppProject</code>: which repositories, clusters, Namespaces and kinds this app may use</td><td><code>default</code> (allows everything)</td><td>Projects are Argo CD's tenant fence. Give each team one.</td></tr>
+      <tr><td>source.repoURL · targetRevision · path</td><td>where the desired state is</td><td>required</td><td>A Kustomize folder is detected by its <code>kustomization.yaml</code>, a chart by <code>Chart.yaml</code>. For a chart from a registry use <code>chart:</code> instead of <code>path:</code>. Private repositories need a credential Secret labeled <code>argocd.argoproj.io/secret-type: repository</code>.</td></tr>
+      <tr><td>destination.server · namespace</td><td>which cluster and Namespace to deploy into</td><td>required</td><td><code>https://kubernetes.default.svc</code> = the cluster Argo CD runs in. Other clusters are registered once.</td></tr>
+      <tr><td>syncPolicy.automated</td><td>sync without a human when the app is OutOfSync</td><td>absent = manual: you press Sync or run <code>argocd app sync</code></td><td>A failed sync is not retried for the same commit. While it is on, you cannot "roll back" in the UI: Git decides.</td></tr>
+      <tr><td>automated.prune</td><td>delete live objects that are no longer in Git</td><td>false</td><td>Without it, removed objects stay and the app shows OutOfSync.</td></tr>
+      <tr><td>automated.selfHeal</td><td>sync again when the <b>live</b> state changes, not only when Git changes</td><td>false</td><td>Waits 5 seconds by default before it reverts.</td></tr>
+      <tr><td>syncOptions</td><td>switches: <code>CreateNamespace=true</code>, <code>ServerSideApply=true</code>, …</td><td>none</td><td></td></tr>
+    </table>
+  </div>
+  <p class="code-label">Flux: the same intent as two objects</p>
+  <pre class="code"><span class="k">apiVersion</span>: source.toolkit.fluxcd.io/v1
+<span class="k">kind</span>: GitRepository
+<span class="k">metadata</span>: { name: deploy, namespace: flux-system }
+<span class="k">spec</span>:
+  <span class="k">url</span>: https://git.example.com/acme/deploy.git
+  <span class="k">ref</span>: { branch: main }
+  <span class="k">interval</span>: 1m                       <span class="cm"># how often to look for new commits</span>
+---
+<span class="k">apiVersion</span>: kustomize.toolkit.fluxcd.io/v1
+<span class="k">kind</span>: Kustomization                   <span class="cm"># Flux's object, not the kustomization.yaml file of lesson 07-09</span>
+<span class="k">metadata</span>: { name: shop-prod, namespace: flux-system }
+<span class="k">spec</span>:
+  <span class="k">sourceRef</span>: { kind: GitRepository, name: deploy }
+  <span class="k">path</span>: ./apps/shop/overlays/prod
+  <span class="k">targetNamespace</span>: shop
+  <span class="k">interval</span>: 5m                       <span class="cm"># re-apply and correct drift this often</span>
+  <span class="k">prune</span>: true
+  <span class="k">wait</span>: true                         <span class="cm"># Ready only when the applied objects are healthy</span></pre>
+  <div class="formula wrap rule" id="sync-rule">
+    <span class="eq"><span class="s-spec" data-sym="git">Git</span> ≠ <span class="s-workload" data-sym="live">live</span> → <span class="s-fail" data-sym="status">OutOfSync</span> &nbsp;·&nbsp; what happens next depends on <span class="s-controller" data-sym="auto">automated</span>, <span class="s-controller" data-sym="heal">selfHeal</span> and <span class="s-controller" data-sym="prune">prune</span></span>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Sync status</h4><p><code>Synced</code>: the live objects equal what Git renders to. <code>OutOfSync</code>: they differ. It compares the fields that Git sets; fields that controllers add (status, defaults) are ignored.</p></div>
+    <div class="card"><h4>Health status</h4><p>A separate question: do the objects <b>work</b>? <code>Healthy</code>, <code>Progressing</code>, <code>Degraded</code> (a Deployment whose Pods crash), <code>Missing</code>. An app can be Synced and Degraded: Git was applied exactly, and Git is wrong.</p></div>
+    <div class="card"><h4>The loop's blind spot</h4><p>It makes the cluster match Git. It cannot know whether Git is right. Reviews, CI checks on the repository (<code>kubectl kustomize</code>, policy checks) and health-based alerts cover that side.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="scale">5. Many apps, many environments</h2>
+  <div class="grid">
+    <div class="card"><h4>The repository layout</h4><p>The Kustomize layout of <a href="07-09-kustomize.html#layout">07-09</a>: <code>apps/shop/base</code> and <code>apps/shop/overlays/{dev,prod}</code>. One Application (or Flux Kustomization) per overlay. Environments are <b>folders</b> on one branch, not long-lived branches: branches drift, and a merge is a poor promotion tool.</p></div>
+    <div class="card"><h4>App of apps</h4><p>An Application whose path contains more Application manifests. Apply that one object by hand and Argo CD creates all the others: the cluster's whole content from one seed. This is how a new cluster is bootstrapped.</p></div>
+    <div class="card"><h4>ApplicationSet</h4><p>A template plus a <b>generator</b>: "one Application per folder under <code>apps/*/overlays/prod</code>", "one per registered cluster", "one per entry in this list". Add a folder, get an app.</p></div>
+  </div>
+  <h3 id="promotion">Promotion: how a version gets from dev to prod</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>#</th><th>What happens</th><th>Who</th></tr>
+      <tr><td>1</td><td>CI builds image <code>shop:1.5</code>, tests it, pushes it to the registry.</td><td>CI</td></tr>
+      <tr><td>2</td><td>A commit sets the tag in <code>overlays/dev</code> (<code>images: newTag: "1.5"</code>).</td><td>CI, or an image-update automation</td></tr>
+      <tr><td>3</td><td>The controller syncs dev. Health checks and tests run against dev.</td><td>controller</td></tr>
+      <tr><td>4</td><td>A pull request makes the same one-line change in <code>overlays/prod</code>. A human reviews the diff and merges.</td><td>you</td></tr>
+      <tr><td>5</td><td>The controller syncs prod. A problem: <code>git revert</code> of that merge.</td><td>controller</td></tr>
+    </table>
+  </div>
+  <p class="muted small">App code and deployment configuration usually live in <b>two</b> repositories: otherwise every CI commit of a new tag would trigger CI again, and people who may change code could change prod.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="secrets">6. Secrets in a GitOps world</h2>
+  <p>If Git is the source of truth, Secrets must come from Git too. A Secret manifest is base64, not encryption (<a href="../04-state-and-config/04-04-secrets.html">04-04</a>): it must never be committed as it is. Three ways out:</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Tool</th><th>What is in Git</th><th>How it becomes a Secret</th><th>Good to know</th></tr>
+      <tr><td>Sealed Secrets</td><td>a <code>SealedSecret</code> object: the values encrypted with the cluster's <b>public</b> key (<code>kubeseal</code> CLI)</td><td>a controller in the cluster holds the private key, decrypts, and creates the normal Secret</td><td>Only that cluster can decrypt. Back up the controller's key: lose it and every SealedSecret is unreadable.</td></tr>
+      <tr><td>SOPS</td><td>the Secret's YAML with every <b>value</b> encrypted (keys stay readable, so diffs work); the key is an age key or a cloud KMS key</td><td>Flux decrypts natively (<code>decryption.provider: sops</code>); Argo CD needs a plugin</td><td>People with the key can decrypt and edit locally: <code>sops secret.yaml</code>.</td></tr>
+      <tr><td>External Secrets Operator</td><td>an <code>ExternalSecret</code>: a <b>reference</b> ("key <code>prod/db</code> in the vault"), no secret data at all</td><td>the operator reads the value from Vault or a cloud secret manager and creates the Secret; it refreshes on an interval</td><td>Rotation happens in the vault, with no commit. Needs that external store.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">A secret that was committed in clear text is leaked, even if the next commit removes it: Git keeps history. Rotate it (change the real password), then clean the history if you must.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I make an emergency change?</h4><p>Through Git, with a fast-track review: it takes a minute longer and leaves a record. If you must use <code>kubectl</code>, switch the app's automation off first (or <code>flux suspend</code>), or your fix is reverted within seconds.</p></div>
+    <div class="card"><h4>Why is my app OutOfSync forever?</h4><p>Something else keeps writing a field Git also sets: an HPA changing <code>replicas</code> (leave <code>replicas</code> out of Git, <a href="07-03-autoscaling.html">07-03</a>), a webhook adding a sidecar, a controller filling a default. Tell the tool to ignore that field (<code>ignoreDifferences</code>).</p></div>
+    <div class="card"><h4>Where does Helm fit?</h4><p>A chart plus a values file in Git is a fine "desired state". Argo CD renders it; Flux's <code>HelmRelease</code> installs it. Either way you no longer type <code>helm upgrade</code> (<a href="07-08-helm.html">07-08</a>).</p></div>
+    <div class="card"><h4>Does GitOps deploy faster?</h4><p>No. A commit takes seconds to minutes to arrive (polling, or a webhook). It deploys more <b>safely</b>: reviewed, recorded, repeatable, self-correcting.</p></div>
+    <div class="card"><h4>Who deploys the controller itself?</h4><p>You, once. After that it can manage its own manifests from Git like any other app (Flux's bootstrap does exactly this).</p></div>
+    <div class="card"><h4>What about databases and data?</h4><p>GitOps restores objects, not data. A PersistentVolume's content and etcd need backups (<a href="07-13-node-maintenance.html">07-13</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What GitOps is NOT</strong>
+    Not CI: it does not build or test. Not a rollout strategy: canary and blue-green releases need more (Argo Rollouts, Flagger). Not a guarantee that Git is correct: it applies mistakes faithfully. Not a secrets manager. And not required: one person with one small cluster and <code>kubectl apply -k</code> from a clean repository already has most of the benefit.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: Argo CD on a local cluster</h2>
+  <p>Documented here; you run it in the lab. It downloads Argo CD's images (several hundred MiB) and needs a Git repository that the cluster can reach: a small public repository of your own is the easiest.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl create namespace argocd
+<span class="pr">$ </span>kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/install.yaml
+<span class="pr">$ </span>kubectl -n argocd rollout status deployment/argocd-server
+<span class="pr">$ </span>kubectl apply -f application.yaml
+<span class="pr">$ </span>kubectl -n argocd get applications
+<span class="out">NAME   SYNC STATUS   HEALTH STATUS
+shop   Synced        Healthy</span>
+<span class="pr">$ </span>kubectl -n argocd get application shop -o jsonpath='{.status.sync.revision}{"\n"}'
+<span class="out">c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2</span>
+<span class="pr">$ </span>kubectl -n argocd port-forward svc/argocd-server 8080:443 &amp;      <span class="cm"># the UI: https://localhost:8080, user admin</span>
+<span class="pr">$ </span>kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>apply --server-side -f …/v3.6.4/manifests/install.yaml</td><td>installs Argo CD from a pinned release</td><td>Its CRDs are too large for client-side apply's annotation. Pin the version; never install from <code>stable</code> or <code>master</code> in a script.</td></tr>
+      <tr><td>get applications</td><td>the two columns that matter</td><td>The short name is <code>app</code>. Details: <code>kubectl -n argocd describe application shop</code>, or the UI.</td></tr>
+      <tr><td>status.sync.revision</td><td>the Git commit that is deployed</td><td>The answer to "what runs here?" is a commit hash.</td></tr>
+      <tr><td>argocd-initial-admin-secret</td><td>the generated first password</td><td>Change it and delete this Secret on a real installation.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. The <code>argocd</code> CLI (<code>argocd app list</code>, <code>argocd app diff shop</code>, <code>argocd app sync shop</code>) is a separate download and optional: everything here works with <code>kubectl</code>.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Drift, with self-heal off</strong>
+    Set <code>selfHeal: false</code> in <code>application.yaml</code>, apply it, then change the cluster by hand:
+    <pre class="code"><span class="pr">$ </span>kubectl -n gitops-lab scale deployment shop --replicas=5
+<span class="pr">$ </span>kubectl -n argocd get applications
+<span class="out">NAME   SYNC STATUS   HEALTH STATUS
+shop   OutOfSync     Healthy</span></pre>
+    Argo CD sees the difference and does nothing about it: automated sync reacts to new commits; reverting live changes is what <code>selfHeal</code> is for.
+    <b>Fix:</b> <code>selfHeal: true</code>, apply. Within seconds the Deployment is back at the replica count from Git and the app is <code>Synced</code>. Scale it by hand again and watch it snap back.
+  </div>
+  <div class="tryit">
+    <strong>B. A bad commit</strong>
+    In your repository set the image tag to one that does not exist, commit, push. After the next poll:
+    <pre class="code"><span class="out">NAME   SYNC STATUS   HEALTH STATUS
+shop   Synced        Degraded</span></pre>
+    Synced and broken: the cluster matches Git exactly. <b>Fix:</b> <code>git revert HEAD &amp;&amp; git push</code>. The rollback is a commit like any other, with your name on it.
+  </div>
+  <div class="tryit">
+    <strong>C. Delete a file from Git</strong>
+    Remove the Service's file from the repository's kustomization, commit, push. With <code>prune: true</code> the Service is deleted from the cluster. With <code>prune: false</code> it stays, and the app stays <code>OutOfSync</code> with the Service marked as needing pruning. Decide per app which you want: prune is powerful in both directions.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n argocd delete application shop          <span class="cm"># with the finalizer: also deletes what it deployed</span>
+<span class="pr">$ </span>kubectl delete namespace argocd gitops-lab
+<span class="pr">$ </span>kubectl get crd -o name | grep argoproj.io | xargs kubectl delete</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who writes to Git, who reads it, and who may touch the cluster. Each number is a step of <a href="#gitops-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>GitOps = the desired state is <b>declarative</b>, <b>versioned</b> in Git, <b>pulled</b> by an agent in the cluster and <b>continuously reconciled</b>. The reconcile loop of <a href="../01-big-picture/01-03-declarative-model.html">01-03</a>, with Git as the desired state.</li>
+      <li>You change the cluster by merging a commit. Rollback = <code>git revert</code>. "What runs in prod?" = read the repository.</li>
+      <li>Argo CD: <code>Application</code> (source repo + path, destination cluster + Namespace, <code>syncPolicy</code>), a UI, app of apps, <code>ApplicationSet</code>. Flux: <code>GitRepository</code> + <code>Kustomization</code> / <code>HelmRelease</code>, bootstrap, no UI.</li>
+      <li><code>OutOfSync</code> = live ≠ Git. <code>automated</code> syncs new commits; <code>selfHeal</code> reverts manual changes; <code>prune</code> deletes what left Git. Flux reverts drift at every interval.</li>
+      <li>Synced is not Healthy: Git can be wrong.</li>
+      <li>Environments = folders (Kustomize overlays). Promotion = a pull request that changes one line in the next overlay.</li>
+      <li>Never a plain Secret in Git: Sealed Secrets, SOPS, or External Secrets. A leaked secret is rotated, not just deleted.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-12_gitops/</code></strong>
+    Documented for later: you push the lab's small <code>repo/</code> folder (a Kustomize app) to a Git repository of your own, install Argo CD on the kind cluster from its pinned release manifest, fill in <code>application.yaml</code>, and watch a commit become a rollout.
+    Break-its: drift with self-heal off and on, a bad commit fixed with <code>git revert</code>, and pruning. <code>check.py</code> reads the cluster state Argo CD produces: the Application's sync and health status and its sync policy, and the Deployment it created. Needs about 1 GiB of free RAM and a download; the README also lists the Flux commands for the same exercise.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book mentions GitOps once: replacing Pods instead of changing them "fits nicely with modern tools and GitOps-style workflows" (ch 2, page 24). It also says the declarative model "integrates with version control" (ch 2, page 21) and that you should keep your Deployment manifest in a version control system (ch 6, page 77). It never shows a tool that reads the repository.
+    Substitution: the book applies its files by hand with <code>kubectl apply -f</code>; here a controller does it from Git.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 21, 24, 77 ·
+      <a href="https://opengitops.dev/">OpenGitOps: the four principles</a> (v1.0.0) ·
+      <a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/">Argo CD: Declarative Setup</a> (the Application manifest; <code>resources-finalizer.argocd.argoproj.io</code>; "You can create an app that creates other apps"; projects; repository Secrets) ·
+      <a href="https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/">Argo CD: Automated Sync Policy</a> (<code>prune</code>, <code>selfHeal</code>, <code>allowEmpty</code>; sync only when OutOfSync; no retry for the same commit and parameters; no rollback with automated sync; self-heal timeout "5 seconds by default"; <code>timeout.reconciliation</code> 120s plus up to 60s of jitter) ·
+      <a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/">Argo CD: ApplicationSet</a> ·
+      <a href="https://github.com/argoproj/argo-cd/releases">Argo CD releases</a> (v3.6.4) ·
+      <a href="https://fluxcd.io/flux/concepts/">Flux: Core Concepts</a> (sources; reconciliation; Kustomization "runs every five minutes by default"; manual changes "will be promptly reverted"; bootstrap) ·
+      <a href="https://github.com/fluxcd/flux2/releases">Flux releases</a> (v2.10.1) ·
+      <a href="https://github.com/bitnami-labs/sealed-secrets">Sealed Secrets</a> · <a href="https://github.com/getsops/sops">SOPS</a> · <a href="https://external-secrets.io/">External Secrets Operator</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-11-debugging-playbook.html"><small>◀ Back</small>07-11 · Debugging playbook</a>
+    <a class="next" href="07-13-node-maintenance.html"><small>Next ▶</small>07-13 · Node maintenance, disruptions and upgrades</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-12-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a commit travels from Git into the cluster; drift, a bad commit and a leaked secret (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (git, live, sync, health) => ({ git, live, sync, health });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const loop = (wire, packet, phase) => ({ wire, packet, count: 1, period: 2.8, phase: phase || 0 });
+    const once = (wire, packet, delay) => ({ wire, packet, once: true, delay: delay || 0, period: 1.2 });
+    const watch = [loop("g-c", "spec"), loop("c-a", "ask", 0.5)];
+    const DETAIL = [
+      `${S("sys", "$ git diff main~1 -- apps/shop/overlays/prod/kustomization.yaml")}
+ images:
+ - name: shop
+${S("bad", "-  newTag: \"1.4\"")}
+${S("ok", "+  newTag: \"1.5\"")}
+${S("sys", "merged by a pull request: author, reviewer, time and reason are in the history")}`,
+      `${S("sys", "argocd-repo-server: every ~2-3 min, or at once on a webhook from the Git server")}
+git ls-remote https://git.example.com/acme/deploy.git main   → ${S("spec", "c3d4e5f")}   ${S("sys", "(was a1b2c3d)")}
+git fetch; ${S("sys", "render the path:")} kustomize build apps/shop/overlays/prod
+${S("sys", "→ the desired objects for this commit, in memory. Nothing applied yet.")}
+${S("sys", "Flux: GitRepository \"deploy\" stores a new artifact for revision main@sha1:c3d4e5f")}`,
+      `${S("sys", "$ kubectl -n argocd get application shop-prod")}
+NAME        SYNC STATUS   HEALTH STATUS
+shop-prod   ${S("bad", "OutOfSync")}     Healthy
+${S("sys", "desired (Git c3d4e5f):")}  Deployment shop   image: shop:${S("spec", "1.5")}
+${S("sys", "live (cluster):")}         Deployment shop   image: shop:${S("wl", "1.4")}
+${S("sys", "# a normal state between \"merged\" and \"deployed\", not an error")}`,
+      `${S("sys", "syncPolicy.automated → the controller applies the rendered objects")}
+deployment.apps/shop ${S("ok", "configured")}        ${S("sys", "# then the Deployment controller does a rolling update")}
+${S("sys", "$ kubectl -n argocd get application shop-prod")}
+shop-prod   ${S("ok", "Synced")}   ${S("ok", "Healthy")}
+${S("sys", "status.sync.revision:")} c3d4e5f…      ${S("sys", "# \"what runs in prod?\" has an exact answer")}`,
+      `${S("sys", "someone, at 02:00, to stop an alert:")}
+${S("sys", "$ kubectl -n shop set image deployment/shop shop=shop:1.5-hotfix")}
+${S("sys", "$ kubectl -n argocd get application shop-prod")}
+shop-prod   ${S("bad", "OutOfSync")}   Healthy
+${S("sys", "live:")} image shop:${S("bad", "1.5-hotfix")}     ${S("sys", "Git:")} shop:${S("spec", "1.5")}
+${S("sys", "# no commit, no review, no record: the cluster and its description disagree")}`,
+      `${S("sys", "syncPolicy.automated.selfHeal: true   (acts 5 s after it sees the change)")}
+deployment.apps/shop ${S("ok", "configured")}        ${S("sys", "# back to shop:1.5")}
+shop-prod   ${S("ok", "Synced")}   ${S("ok", "Healthy")}
+${S("sys", "Flux: the next reconcile of Kustomization shop-prod reverts it (interval, default 5m)")}
+${S("sys", "# a hotfix that should stay goes into Git, like every other change")}`,
+      `${S("sys", "commit e5f6a7b: newTag \"1.6\"  (the image crashes at start)")}
+${S("sys", "$ kubectl -n argocd get application shop-prod")}
+shop-prod   ${S("ok", "Synced")}   ${S("bad", "Degraded")}
+${S("sys", "$ kubectl -n shop get pods")}
+shop-7f9c…   1/1   Running            ${S("sys", "× 2   (old ReplicaSet)")}
+shop-58bd…   ${S("bad", "0/1   CrashLoopBackOff")}`,
+      `${S("sys", "$ git revert e5f6a7b && git push")}
+[main f6a7b8c] Revert "shop 1.6"
+${S("sys", "→ pull → diff → sync")}
+shop-prod   ${S("ok", "Synced")}   ${S("ok", "Healthy")}        ${S("sys", "revision f6a7b8c, image shop:1.5")}
+${S("sys", "# the rollback is in the history, next to the change it undid")}`,
+      `${S("sys", "# apps/shop/overlays/prod/db-secret.yaml, committed")}
+apiVersion: v1
+kind: Secret
+data:
+  password: ${S("bad", "czNjcjN0")}          ${S("sys", "$ echo czNjcjN0 | base64 -d   →")} ${S("bad", "s3cr3t")}
+${S("sys", "everyone with read access to the repository, every clone, every CI log")}
+${S("sys", "deleting the file does not help: git log -p still shows it")}`,
+      `${S("sys", "$ kubeseal -f db-secret.yaml -w db-sealedsecret.yaml      # encrypts with the cluster's public key")}
+kind: ${S("ok", "SealedSecret")}
+spec: { encryptedData: { password: ${S("ok", "AgBy8hCi…")} } }      ${S("sys", "# safe to commit")}
+${S("sys", "in the cluster: the sealed-secrets controller decrypts → a normal Secret \"db\"")}
+${S("sys", "alternatives: SOPS-encrypted values · an ExternalSecret that points to a vault")}
+${S("sys", "and: change the leaked password")}`,
+      `apps/shop/overlays/dev/kustomization.yaml    newTag: ${S("spec", "\"1.7\"")}    ${S("sys", "← CI commits here after the build")}
+apps/shop/overlays/prod/kustomization.yaml   newTag: ${S("spec", "\"1.5\"")}    ${S("sys", "← a reviewed pull request changes this line")}
+${S("sys", "$ kubectl -n argocd get applications")}
+shop-dev    Synced   Healthy      ${S("sys", "# 1.7, being tested")}
+shop-prod   Synced   Healthy      ${S("sys", "# 1.5, until the PR is merged")}`,
+    ];
+    K8sLab.scene($("gitops-scene"), {
+      id: "gitops", label: "You and a Git repository outside the cluster; inside, the GitOps controller in its own Namespace, the API server, and the Namespaces shop-dev and shop with the app's objects",
+      size: { w: 640, h: 540 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["nsc", "api", "nsd", "nsp"] },
+        { id: "nsc", label: "Namespace argocd", members: ["ctl"], narrow: { label: "ns argocd" } },
+        { id: "nsd", label: "Namespace shop-dev", members: ["dev"], narrow: { label: "ns shop-dev" } },
+        { id: "nsp", label: "Namespace shop", members: ["app"], narrow: { label: "ns shop" } },
+      ],
+      nodes: [
+        { id: "you", x: 60, y: 36, kind: "plumbing", icon: "user", label: "You", sub: "commit, review, merge", labelAt: "right" },
+        { id: "git", x: 330, y: 36, kind: "spec", icon: "doc", label: "Git repository", sub: "the desired state", labelAt: "right" },
+        { id: "ctl", x: 330, y: 330, kind: "controller", icon: "loop", label: "GitOps controller", sub: "Argo CD or Flux" },
+        { id: "api", x: 130, y: 330, kind: "plumbing", icon: "apiserver", label: "API server", sub: "the live state" },
+        { id: "dev", x: 530, y: 220, kind: "workload", icon: "deployment", label: "shop (dev)", sub: "overlays/dev" },
+        { id: "app", x: 530, y: 440, kind: "workload", icon: "deployment", label: "shop (prod)", sub: "overlays/prod" },
+      ],
+      wires: [
+        { id: "y-g", from: "you", to: "git", labelOffset: [0, -12] },
+        { id: "g-c", from: "git", to: "ctl", labelAt: 0.35, labelOffset: [40, 0] },
+        { id: "c-a", from: "ctl", to: "api", both: true, labelOffset: [0, -12] },
+        { id: "c-d", from: "ctl", to: "dev", labelAt: 0.5, labelOffset: [-10, -14] },
+        { id: "c-p", from: "ctl", to: "app", labelAt: 0.5, labelOffset: [-10, 16] },
+        { id: "y-a", from: "you", to: "api", dashed: true, labelAt: 0.5, labelOffset: [-40, 0] },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "commits: the desired state" },
+        ask: { kind: "controller", label: "the controller compares and applies" },
+        ok: { kind: "actual", label: "synced, healthy" },
+        no: { kind: "fail", label: "drift, a bad release, a leaked secret" },
+      },
+      metrics: [
+        { id: "git", label: "Git says", kind: "spec" },
+        { id: "live", label: "Cluster runs", kind: "actual" },
+        { id: "sync", label: "Sync" },
+        { id: "health", label: "Health" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { dev: { hidden: true } } },
+      steps: [
+        { name: "Commit", title: "A change is a commit, not a command",
+          body: ["You want version 1.5 in prod. You do not run <code>kubectl</code>. You change one line in the repository and open a pull request.", "A colleague reviews the diff. Merge.", "The cluster does not know yet. Nobody pushed anything into it."],
+          changes: [["~", "Git: image tag 1.4 → 1.5"]],
+          metrics: nums("1.5", "1.4", "–", "Healthy"), detail: DETAIL[0],
+          state: { focus: ["you", "git"], nodes: { git: { badge: "commit c3d4e5f" }, app: { badge: "1.4" } }, wires: { "y-g": quiet("merge") }, flows: [once("y-g", "spec")], cycle: 4 } },
+        { name: "Pull", title: "The controller pulls: the cluster reaches out to Git",
+          body: ["A controller <b>inside</b> the cluster asks the Git server for news every few minutes, or is told at once by a webhook.", "It fetches the new commit and renders the path: plain YAML, a Kustomize overlay or a Helm chart.", "The connection goes outwards. No outside system holds credentials for the cluster."],
+          changes: [["+", "desired state for commit <code>c3d4e5f</code>, rendered"]],
+          metrics: nums("1.5", "1.4", "…", "Healthy"), detail: DETAIL[1],
+          state: { focus: ["git", "ctl"], nodes: { git: { badge: "commit c3d4e5f" }, ctl: { badge: "fetch + render" }, app: { badge: "1.4" } }, wires: { "g-c": quiet("pull") }, flows: [loop("g-c", "spec")] } },
+        { name: "Diff", title: "It compares desired with live: OutOfSync",
+          body: ["The controller reads the live objects from the API server and compares them with what Git renders to.", "They differ: Git says image 1.5, the cluster runs 1.4. The app is <code>OutOfSync</code>.", "With a manual sync policy it would wait here for a human to press Sync."],
+          changes: [["~", "sync status: OutOfSync"]],
+          metrics: nums("1.5", "1.4", "OutOfSync", "Healthy"), detail: DETAIL[2],
+          state: { focus: ["ctl", "api", "app", "git"], nodes: { ctl: { badge: "Git ≠ live" }, app: { badge: "1.4" } }, wires: { "c-a": quiet("read live") }, flows: [loop("g-c", "spec"), loop("-c-a", "ask", 0.5)] } },
+        { name: "Sync", title: "It applies the difference: Synced, Healthy",
+          body: ["With <code>syncPolicy.automated</code> the controller applies the rendered objects itself.", "The Deployment's image changes; its own controller does the rolling update (<a href=\"../02-workloads/02-08-rolling-updates.html\">02-08</a>).", "Sync status <code>Synced</code>: live equals Git. Health <code>Healthy</code>: the new Pods are Ready."],
+          changes: [["~", "cluster: 1.4 → 1.5"], ["~", "OutOfSync → Synced"]],
+          metrics: nums("1.5", "1.5", "Synced", "Healthy"), detail: DETAIL[3],
+          state: { nodes: { ctl: okB("Synced"), app: okB("1.5 · Healthy") }, wires: { "c-p": quiet("rolling update") }, flows: [...watch, once("c-a", "ask"), once("c-p", "ok", 1.2)], cycle: 6 } },
+        { name: "Drift", tag: "problem", title: "Break it: someone changes the cluster by hand",
+          body: ["At night an engineer patches the Deployment with <code>kubectl</code> to stop an alert.", "Now the cluster runs something that is in no repository: not reviewed, not recorded, gone at the next deploy, or never.", "The controller notices at once: <code>OutOfSync</code>. This is <b>drift</b>."],
+          changes: [["!", "live: <code>1.5-hotfix</code>, Git: <code>1.5</code>"]],
+          metrics: nums("1.5", bad("1.5-hotfix"), bad("OutOfSync"), "Healthy"), detail: DETAIL[4],
+          state: { focus: ["you", "api", "app", "ctl"], groups: { nsp: { tone: "fail", label: "Namespace shop · drift", narrow: { label: "ns shop" } } },
+            nodes: { ctl: { badge: "Git ≠ live" }, app: failB("1.5-hotfix") }, wires: { "y-a": { tone: "fail", ...quiet("kubectl set image") } }, flows: [{ wire: "y-a", packet: "no", count: 1, period: 2.8 }, loop("-c-a", "ask", 0.5)] } },
+        { name: "Self-heal", tag: "fix", title: "Fix: self-heal puts Git's version back",
+          body: ["With <code>selfHeal: true</code> Argo CD syncs again a few seconds after a live change. Flux does the same at its next reconcile.", "The hand-made change is gone. The cluster is what the repository says, again.", "A hotfix that should stay goes through Git. It takes a minute longer and everybody can see it."],
+          changes: [["~", "live: 1.5-hotfix → 1.5"], ["~", "OutOfSync → Synced"]],
+          metrics: nums("1.5", "1.5", "Synced", "Healthy"), detail: DETAIL[5],
+          state: { nodes: { ctl: okB("reverted drift"), app: okB("1.5 · Healthy") }, wires: { "c-p": quiet("re-apply") }, flows: [...watch, once("c-p", "ok", 0.6)], cycle: 5 } },
+        { name: "Bad commit", tag: "problem", title: "Break it: Git is wrong, and is applied faithfully",
+          body: ["Version 1.6 is merged. Its image crashes at start.", "The controller did its job: <code>Synced</code>. The cluster matches Git exactly. Health says <code>Degraded</code>.", "The Deployment's rolling update keeps the old Pods serving. GitOps guarantees \"equal to Git\", not \"correct\"."],
+          changes: [["!", "Synced, Degraded: new Pods in CrashLoopBackOff"]],
+          metrics: nums(bad("1.6"), "1.5 + 1.6", "Synced", bad("Degraded")), detail: DETAIL[6],
+          state: { focus: ["git", "ctl", "app"], nodes: { git: failB("commit e5f6a7b: 1.6"), ctl: { badge: "Synced" }, app: failB("Degraded") },
+            wires: { "g-c": { tone: "fail" }, "c-p": { tone: "fail" } }, flows: [{ wire: "g-c", packet: "no", count: 1, period: 2.8 }, { wire: "c-p", packet: "no", count: 1, period: 2.8, phase: 0.5 }] } },
+        { name: "Revert", tag: "fix", title: "Fix: git revert. The rollback is a commit",
+          body: ["<code>git revert</code> creates a new commit that undoes the bad one. Push.", "Pull, diff, sync: the cluster returns to 1.5.", "No special rollback tool, no searching for an old pipeline. And the history shows what was undone, when, and by whom."],
+          changes: [["+", "commit <code>f6a7b8c</code>: Revert \"shop 1.6\""], ["~", "Degraded → Healthy"]],
+          metrics: nums("1.5", "1.5", "Synced", "Healthy"), detail: DETAIL[7],
+          state: { nodes: { git: { badge: "revert f6a7b8c" }, ctl: okB("Synced"), app: okB("1.5 · Healthy") }, wires: { "y-g": quiet("git revert") },
+            flows: [once("y-g", "spec"), once("g-c", "spec", 1.2), once("c-p", "ok", 2.4)], cycle: 6 } },
+        { name: "Secret", tag: "problem", title: "Break it: a Secret committed to Git",
+          body: ["Everything comes from Git, so someone commits the database Secret too.", "A Secret's <code>data</code> is base64: an encoding anyone can reverse, not encryption.", "The password is now readable by everyone who can read the repository, in every clone, forever. Removing the file leaves it in the history."],
+          changes: [["!", "a clear-text password in the repository"]],
+          metrics: nums(bad("a password"), "1.5", "Synced", "Healthy"), detail: DETAIL[8],
+          state: { focus: ["you", "git"], nodes: { git: failB("Secret in clear text") }, wires: { "y-g": { tone: "fail", ...quiet("git push") } }, flows: [{ wire: "y-g", packet: "no", count: 1, period: 2.8 }] } },
+        { name: "Sealed", tag: "fix", title: "Fix: only ciphertext or a reference in Git",
+          body: ["<b>Sealed Secrets</b>: you encrypt with the cluster's public key; only the controller in the cluster can decrypt and create the real Secret.", "<b>SOPS</b>: the values in the file are encrypted with a key that the GitOps controller holds. <b>External Secrets</b>: Git holds only a pointer into a vault.", "And the leaked password is changed: it must be treated as known."],
+          changes: [["-", "the plain Secret"], ["+", "a SealedSecret (ciphertext)"]],
+          metrics: nums("ciphertext", "1.5", "Synced", "Healthy"), detail: DETAIL[9],
+          state: { nodes: { git: okB("SealedSecret"), ctl: { badge: "applies ciphertext" }, app: okB("Secret decrypted here") }, wires: { "g-c": quiet("pull") },
+            flows: [once("y-g", "spec"), once("g-c", "spec", 1.2), once("c-p", "ok", 2.4)], cycle: 6 } },
+        { name: "Promote", tag: "technique", title: "Promotion: dev first, prod by pull request",
+          body: ["Environments are folders: <code>overlays/dev</code> and <code>overlays/prod</code> (<a href=\"07-09-kustomize.html\">07-09</a>), each with its own Application.", "CI commits a new tag to the dev overlay; the controller deploys it there and you test.", "Prod gets it when a human merges a pull request that changes the same line in the prod overlay. Promotion is a reviewed diff."],
+          changes: [["+", "Application <code>shop-dev</code> at 1.7"]],
+          metrics: nums("1.7 / 1.5", "1.7 / 1.5", "Synced", "Healthy"), detail: DETAIL[10],
+          state: { nodes: { dev: { hidden: false, ...okB("1.7 · testing") }, app: okB("1.5 · Healthy"), git: { badge: "2 overlays" }, ctl: okB("2 apps Synced") },
+            flows: [...watch, loop("c-d", "ok", 0.3), loop("c-p", "ok", 0.8)] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-12");
+
+  /* ── 4. what the controller does with a difference: a "👁 See it" explainer (figure kind "html"; Argo CD's sync policy) ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const CHANGES = {
+      commit: { text: "a new commit in Git changes the image tag", git: "image: shop:1.5", live: "image: shop:1.4" },
+      edit: { text: "someone runs kubectl scale in the cluster", git: "replicas: 3", live: "replicas: 5" },
+      removed: { text: "service.yaml is deleted from Git", git: "(no Service)", live: "Service shop exists" },
+    };
+    const model = (S) => {
+      const c = CHANGES[S.change] || CHANGES.commit;
+      let action, status, tone = "ok";
+      if (!S.automated) { action = S.change === "removed" ? "nothing, until a human runs: argocd app sync shop --prune" : "nothing, until a human presses Sync"; status = "OutOfSync"; tone = "wait"; }
+      else if (S.change === "commit") { action = "synced automatically: the cluster gets Git's version"; status = "Synced"; }
+      else if (S.change === "edit") {
+        if (S.selfHeal) { action = "reverted after about 5 s: replicas back to 3"; status = "Synced"; }
+        else { action = "nothing: automated sync reacts to commits, not to live changes"; status = "OutOfSync"; tone = "bad"; }
+      } else if (S.prune) { action = "the Service is deleted from the cluster"; status = "Synced"; }
+      else { action = "the Service stays (marked \"requires pruning\")"; status = "OutOfSync"; tone = "bad"; }
+      return { c, action, status, tone, policy: `automated: ${S.automated ? "on" : "off"}${S.automated ? ` · selfHeal: ${S.selfHeal ? "true" : "false"} · prune: ${S.prune ? "true" : "false"}` : " (manual)"}` };
+    };
+    K8sLab.explain($("sync-rule"), {
+      says: `The controller always <b>sees</b> a difference between Git and the cluster. Three switches decide whether it <b>acts</b>: <code>automated</code> (sync new commits), <code>selfHeal</code> (also undo live changes) and <code>prune</code> (also delete what Git no longer has).`,
+      readAloud: [{ say: "Git", key: "git" }, "differs from", { say: "live:", key: "live" }, { say: "out of sync;", key: "status" }, "what happens next depends on", { say: "automated,", key: "auto" }, { say: "self-heal", key: "heal" }, "and", { say: "prune", key: "prune" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "Git"), name: "the desired state", key: "git", means: "What the repository path renders to at the target revision.", example: "replicas: 3" },
+        { symbol: P("workload", "live"), name: "the actual objects", key: "live", means: "What the API server returns right now.", example: "replicas: 5" },
+        { symbol: P("fail", "OutOfSync"), name: "the two differ", key: "status", means: "A status, not an action. Normal for a moment after every merge.", example: "Git ≠ live" },
+        { symbol: P("controller", "automated"), name: "syncPolicy.automated", key: "auto", means: "Sync without a human when a new commit makes the app OutOfSync. Absent = manual.", example: "automated: {}" },
+        { symbol: P("controller", "selfHeal"), name: "automated.selfHeal", key: "heal", means: "Also sync when the live state changed. Default false.", example: "selfHeal: true" },
+        { symbol: P("controller", "prune"), name: "automated.prune", key: "prune", means: "Also delete live objects that are gone from Git. Default false.", example: "prune: true" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> ask two things. Where did the change come from: Git or the cluster? And is the fix an update or a deletion? Each has its own switch.`,
+      parts: [
+        { key: "git", fig: "change", means: "One side of the comparison.", depends: "commits" },
+        { key: "live", fig: "change", means: "The other side.", depends: "everything that writes to the cluster" },
+        { key: "status", fig: "status", means: "Always computed.", depends: "the comparison" },
+        { key: "auto", fig: "policy action", means: "May it act on commits?", depends: "the Application" },
+        { key: "heal", fig: "policy action", means: "May it act on drift?", depends: "the Application" },
+        { key: "prune", fig: "policy action", means: "May it delete?", depends: "the Application" },
+      ],
+      figureTitle: "A difference appears",
+      figure: { kind: "html", label: "What changed, what Git and the cluster say, the sync policy and what the controller does",
+        data: () => ({ change: "commit", automated: 1, selfHeal: 1, prune: 1 }), stages: ["change", "status", "policy", "action"],
+        render: (S, shown, h) => {
+          const M = model(S);
+          return h.title(h.esc(M.c.text)) +
+            h.cards([h.card({ fig: "change", at: 1, title: "Git says", lines: [M.c.git], kind: "spec", state: "in" }), h.card({ fig: "change", at: 1, title: "The cluster has", lines: [M.c.live], kind: "workload", state: "in" })]) +
+            h.row({ fig: "status", at: 2, n: 1, label: "the controller sees", value: "OutOfSync", state: shown < 2 ? "off" : "" }) +
+            h.row({ fig: "policy", at: 3, n: 2, label: "the sync policy", value: h.esc(M.policy), kind: "controller", state: shown < 3 ? "off" : "" }) +
+            (shown >= 4 ? h.out({ fig: "action", at: 4, tone: M.tone === "bad" ? "bad" : M.tone === "wait" ? "plain" : "act", html: h.esc(M.action), note: `Sync status afterwards: ${M.status}.` }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { action: M.action, "action.before": B.action, status: M.status, "status.before": B.status, policy: M.policy }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "the controller", kind: M.tone === "bad" ? "fail" : "controller", value: M.action, before: B ? B.action : undefined }, { label: "then", kind: M.status === "Synced" ? "actual" : "fail", value: M.status, before: B ? B.status : undefined }]; } },
+      steps: [
+        { stage: "change", title: "The difference", html: `Git and the cluster no longer agree.` },
+        { stage: "status", title: "Seen", html: `The app is <code>OutOfSync</code>. This part needs no switch.` },
+        { stage: "policy", title: "Allowed to act?", html: `{policy}.` },
+        { stage: "action", title: "The action", html: `<b>{action}</b>. Afterwards: <code>{status}</code>.` },
+      ],
+      whatIf: [
+        { label: "manual policy, new commit", set: { automated: 0 }, step: 3, html: `No <code>automated</code> block: <b>{action}</b>. The app stays <code>{status}</code>. Useful for prod apps where a person must press the button.` },
+        { label: "kubectl scale, selfHeal on", set: { change: "edit" }, step: 3, html: `The change came from the cluster, not from Git: <b>{action}</b>. <code>{status}</code>.` },
+        { label: "kubectl scale, selfHeal off", set: { change: "edit", selfHeal: 0 }, step: 3, html: `<b>{action}</b>. The app shows <code>{status}</code> until the next commit or a manual sync. Drift is visible and tolerated.` },
+        { label: "file deleted, prune on", set: { change: "removed" }, step: 3, html: `Git no longer has the object: <b>{action}</b>. <code>{status}</code>.` },
+        { label: "file deleted, prune off", set: { change: "removed", prune: 0 }, step: 3, html: `<b>{action}</b>, and the app is <code>{status}</code>. Safe against accidental deletions; leftovers pile up.` },
+        { label: "file deleted, manual policy", set: { change: "removed", automated: 0 }, step: 3, html: `<b>{action}</b>. A plain sync would not delete it either.` },
+      ],
+      whatIfReset: "Back to a new commit with full automation",
+      whatIfHint: "Pick where the change came from and which switches are on. These are Argo CD's rules; Flux always reverts drift at its interval and deletes only with prune: true.",
+      why: [
+        `<b>Why is selfHeal a separate switch?</b> Teams adopt GitOps step by step. First they only want commits deployed; reverting people's manual changes is a decision about how the team works, not a technical default.`,
+        `<b>Why is prune off by default?</b> Deleting is the one action that cannot be undone by another sync. A wrong path in the Application would otherwise delete everything it no longer finds.`,
+        `<b>Why not retry a failed sync of the same commit?</b> Applying the same broken state again changes nothing. A new commit is the signal that something was fixed.`,
+      ],
+      again: [
+        { href: "#gitops-5", label: "Scene, steps 5 and 6", note: "drift and self-heal." },
+        { href: "../01-big-picture/01-03-declarative-model.html#loop", label: "01-03: the reconcile loop", note: "observe, diff, act: the same loop, one level down." },
+        { href: "07-08-helm.html#helm-9", label: "07-08: Helm and drift", note: "Helm sees drift only when you run it." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

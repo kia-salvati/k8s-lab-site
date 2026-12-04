@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08-05 · The course's own PWA as a workload + wrap-up</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Image and Pods: blue. What Git says (manifests): orange. Synced, Ready: green.
+       The GitOps controller: purple. Gateway and browser: pink. Build tools: gray. Red only in a problem step. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    table.cmp td:first-child { white-space: nowrap; font-weight: 600; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="08-01-capstone-design.html">08-01 Design</a>
+  <a href="08-02-capstone-kind.html">08-02 Build on kind</a>
+  <a href="08-03-capstone-ingress-tls-scale.html">08-03 TLS + scale</a>
+  <a href="08-04-capstone-cloud.html">08-04 Cloud</a>
+  <a href="08-05-capstone-pwa.html">08-05 PWA + wrap-up</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 08 · Lesson 05 · ~75 min · the last lesson</span>
+  <h1>The course's own PWA as a workload + wrap-up</h1>
+  <p class="lede">One last deployment, and this time the app is the thing you are reading. This course is a static site that installs as an app and works offline (a PWA). You put it into a tiny image that runs as non-root with a read-only file system, deploy it behind a Gateway, and hand the deploying to a GitOps controller that <b>pulls</b> from Git.
+    Then: the final teardown, what you can do now, where to go next, and the whole course on a map.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the image and its Pods</span>
+    <span class="chip c-spec">desired state: the manifests in Git</span>
+    <span class="chip c-actual">actual state: Synced, Ready, served</span>
+    <span class="chip c-controller">controller: Argo CD, the GitOps loop</span>
+    <span class="chip c-extnet">external traffic: the Gateway, your browser</span>
+    <span class="chip c-plumbing">plumbing: build tools</span>
+    <span class="chip c-fail">failure: a crash loop, drift from Git</span>
+  </div>
+  <p class="muted small">Beyond the book: the book ends with "What next" (chapter 18 is its terminology list) and no closing project. This lesson reuses what Module 00 taught about images (the book assumes it), the book's chapters 4 to 8 for the workload, and the GitOps idea the book touches when it says the declarative model lets you keep manifests in version control (<a href="../01-big-picture/01-03-declarative-model.html">01-03</a>, <a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>).</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="pwa-flow">1. See it: from a folder of files to an app that Git deploys</h2>
+  <div class="card">
+    <div id="pwa-scene"></div>
+    <p class="muted small">After step 3 you never run <code>kubectl apply</code> for this app again: a commit is the deployment. Watch the tiles "Git says" and "Cluster has".</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>A static site is the easiest workload</h4><p>No database, no secrets, no state. Which makes it the right place to do the hardening completely: non-root, read-only root, no capabilities, no token.</p></div>
+    <div class="card"><h4>Push vs pull</h4><p>Until now <b>you</b> pushed: <code>kubectl apply</code> from your machine. With GitOps a controller inside the cluster pulls from a repository and applies. Nobody needs cluster credentials on a laptop or in a CI job.</p></div>
+    <div class="card"><h4>Git is the desired state</h4><p>The reconcile loop of <a href="../01-big-picture/01-03-declarative-model.html">01-03</a>, one level up: Git says what should be, the controller makes it so, and a change made by hand is drift that gets corrected.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>"Who deployed this, when, and from which files?" With <code>kubectl apply</code> from laptops, nobody knows. With a pipeline that pushes, the pipeline holds admin credentials to every cluster.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>GitOps turns the question around: the cluster's state is whatever a Git branch says. History, review and rollback are Git's. The cluster's credentials never leave the cluster.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Argo CD and Flux (both CNCF graduated projects) run in most organizations that operate more than a couple of clusters. And "containerize a static front end behind nginx" is one of the most common first tasks there is.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="image">3. The image</h2>
+  <p>The site is a folder of static files: <code>index.html</code>, <code>lessons/</code>, <code>assets/</code>, plus the three files that make it a PWA: <code>manifest.webmanifest</code>, <code>sw.js</code> (the service worker that caches every page for offline use) and <code>404.html</code>. The course's build writes that folder, <code>site/</code> (<code>node tools/build-site.mjs</code>); the site's public repository <b>is</b> that folder.</p>
+  <p class="code-label">Containerfile</p>
+  <pre class="code"><span class="k">FROM</span> docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine
+<span class="k">COPY</span> nginx.conf /etc/nginx/conf.d/default.conf
+<span class="k">COPY</span> site/ /usr/share/nginx/html/
+<span class="k">USER</span> 101
+<span class="k">EXPOSE</span> 8080</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Line</th><th>What it does</th><th>What breaks / good to know</th></tr>
+      <tr><td>FROM …nginx-unprivileged:1.31.7-alpine</td><td>nginx, set up by its maintainers to run without root: it listens on <b>8080</b>, and writes its pid file and temp files under <code>/tmp</code></td><td>The plain <code>nginx</code> image starts as root and binds port 80. Tag read on Docker Hub on 2026-12-02 (about 26 MB compressed). Pin it; for more, pin the digest (<a href="../00-containers/00-02-images-registries.html#tag-digest">00-02</a>).</td></tr>
+      <tr><td>COPY nginx.conf …/default.conf</td><td>replaces the image's default site with yours (below)</td><td>The path matters: files in <code>conf.d/</code> are included inside the <code>http</code> block.</td></tr>
+      <tr><td>COPY site/ …/html/</td><td>the whole built site becomes one image layer</td><td>The image <b>is</b> the release: version 1.0 of the image is exactly one build of the site. Keep the build context small with an ignore file, or the site's <code>.git</code> folder lands in the image.</td></tr>
+      <tr><td>USER 101</td><td>the user the container runs as: <code>nginx</code>, by number</td><td>The base image already says so; saying it again makes it yours. A <b>number</b>, because Kubernetes' <code>runAsNonRoot</code> check cannot resolve a name (<a href="../05-api-and-security/05-08-pod-security.html#non-root">05-08</a>).</td></tr>
+      <tr><td>EXPOSE 8080</td><td>documentation: the port the process listens on</td><td>It publishes nothing. Ports below 1024 need a capability that this container will not have.</td></tr>
+    </table>
+  </div>
+  <p class="code-label">nginx.conf: what a PWA needs from its server</p>
+  <pre class="code">server {
+    listen 8080;
+    root /usr/share/nginx/html;
+    index index.html;
+    error_page 404 /404.html;
+
+    location = /healthz { access_log off; default_type text/plain; return 200 "ok\n"; }
+    location = /sw.js   { add_header Cache-Control "no-cache"; }
+    location ~* \.html$ { add_header Cache-Control "no-cache"; }
+    location = /manifest.webmanifest {
+        types { } default_type application/manifest+json;
+        add_header Cache-Control "no-cache";
+    }
+    location /assets/   { add_header Cache-Control "public, max-age=3600"; }
+    location /          { try_files $uri $uri/ =404; }
+}</pre>
+  <div class="grid">
+    <div class="card"><h4><code>/healthz</code></h4><p>An answer that touches no file: the probes' target. A probe on <code>/</code> would also work, and would fill the access log.</p></div>
+    <div class="card"><h4><code>no-cache</code> on <code>sw.js</code> and pages</h4><p>"Check with the server before using your copy." Without it a browser may keep an old service worker for a day, and an installed app never learns that version 1.1 exists.</p></div>
+    <div class="card"><h4>The manifest's type</h4><p>Browsers expect <code>application/manifest+json</code> for an installable app. A server that does not know the extension <code>.webmanifest</code> sends it as a download.</p></div>
+    <div class="card"><h4>No TLS here</h4><p>The Pod speaks plain HTTP; TLS ends at the Gateway (<a href="08-03-capstone-ingress-tls-scale.html#gateway">08-03</a>). But a service worker only registers on <b>HTTPS or on <code>localhost</code></b>: that is why the hands-on tests the install through a port-forward.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="workload">4. The workload: hardened all the way</h2>
+  <p class="code-label">deploy/site.yaml (the Deployment)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>: { name: site, labels: { app: site } }
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 2
+  <span class="k">selector</span>: { matchLabels: { app: site } }
+  <span class="k">strategy</span>: { rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } }
+  <span class="k">template</span>:
+    <span class="k">metadata</span>: { labels: { app: site } }
+    <span class="k">spec</span>:
+      <span class="k">automountServiceAccountToken</span>: false
+      <span class="k">securityContext</span>: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: nginx
+        <span class="k">image</span>: localhost/k8s-lab-site:1.0
+        <span class="k">imagePullPolicy</span>: IfNotPresent
+        <span class="k">ports</span>: [{ name: http, containerPort: 8080 }]
+        <span class="k">readinessProbe</span>: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+        <span class="k">livenessProbe</span>:  { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+        <span class="k">resources</span>: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 48Mi } }
+        <span class="k">securityContext</span>:
+          <span class="k">allowPrivilegeEscalation</span>: false
+          <span class="k">readOnlyRootFilesystem</span>: true
+          <span class="k">capabilities</span>: { drop: ["ALL"] }
+        <span class="k">volumeMounts</span>: [{ name: tmp, mountPath: /tmp }]
+      <span class="k">volumes</span>:
+      - <span class="k">name</span>: tmp
+        <span class="k">emptyDir</span>: { medium: Memory, sizeLimit: 16Mi }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>readOnlyRootFilesystem: true</td><td>the container's own file system is mounted read-only: nothing in the image can be changed or added at run time</td><td>false</td><td>An attacker who gets code execution cannot drop a tool or change a page. Not required by any Pod Security Standard; the single most useful extra (<a href="../05-api-and-security/05-08-pod-security.html#hardened">05-08</a>, <a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#readonly">05-06</a>).</td></tr>
+      <tr><td>volumes: emptyDir at /tmp</td><td>the one place the process may write: its pid file and temp files</td><td>none</td><td>Without it, with a read-only root: <code>nginx: [emerg] open() "/tmp/nginx.pid" failed (30: Read-only file system)</code> and a crash loop. Every read-only container needs its list of writable paths.</td></tr>
+      <tr><td>emptyDir.medium: Memory, sizeLimit</td><td>a RAM-backed scratch volume, capped at 16Mi</td><td>node disk, no cap</td><td>RAM-backed files count against the container's memory limit. Over the size limit: the Pod is evicted.</td></tr>
+      <tr><td>imagePullPolicy: IfNotPresent</td><td>use the image already on the node</td><td><code>IfNotPresent</code> for a tag other than <code>latest</code></td><td>Written out because this image is on no registry: it was loaded onto the kind nodes by hand. On a real cluster the image lives in a registry and the nodes pull it (<a href="../05-api-and-security/05-09-supply-chain.html#registries">05-09</a>).</td></tr>
+      <tr><td>liveness and readiness on /healthz</td><td>both ask the same cheap endpoint</td><td>no probes</td><td>Allowed here: this server depends on nothing else. (In <a href="08-02-capstone-kind.html">08-02</a> the API's two probes had to differ.)</td></tr>
+      <tr><td>resources</td><td>10m and 16Mi asked, 48Mi at most</td><td>none</td><td>A static site idles. Two replicas cost 20m of CPU.</td></tr>
+    </table>
+  </div>
+  <p>Around it, in the same file: a Namespace <code>k8s-lab-site</code> with <code>pod-security.kubernetes.io/enforce: restricted</code>, a Service <code>site</code> (80 → <code>http</code>), a Gateway <code>site</code> with one HTTP listener, and an HTTPRoute for the host <code>learn.links.test</code>. A <code>kustomization.yaml</code> next to it sets the image tag: <code>images: [{ name: localhost/k8s-lab-site, newTag: "1.0" }]</code>. A new build of the site is a new tag in that one line.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="gitops">5. GitOps: the cluster pulls</h2>
+  <div class="grid">
+    <div class="card comp c-controller">
+      <h4>Argo CD <code>Application</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A custom resource: "this folder of this Git repository belongs in this Namespace of this cluster".</dd>
+        <dt>Why built</dt><dd>So that deploying is a commit, and the cluster's credentials stay in the cluster.</dd>
+        <dt>Where</dt><dd>In the Namespace <code>argocd</code>, next to the controller that reads it.</dd>
+        <dt>How</dt><dd>The controller fetches the repository (about every 3 minutes, or on a webhook), renders the folder (plain YAML, Kustomize or Helm), compares with the live objects, and applies the difference.</dd>
+        <dt>Not for</dt><dd>Building images, running tests, storing secrets in Git, or deciding <i>what</i> should be deployed: that is still a commit somebody makes.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Argo CD or Flux</h4>
+      <ul>
+        <li><b>Argo CD:</b> one <code>Application</code> object per app, a web UI that draws every object and its health. This lesson.</li>
+        <li><b>Flux:</b> two objects, a <code>GitRepository</code> (where) and a <code>Kustomization</code> (what, how often); no UI of its own, everything is <code>kubectl</code>.</li>
+        <li>Same loop, same result. Pick the one your team already runs. Both in <a href="../07-beyond-the-book/07-12-gitops.html#tools">07-12</a>.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="code-label">argocd-app.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: argoproj.io/v1alpha1
+<span class="k">kind</span>: Application
+<span class="k">metadata</span>:
+  <span class="k">name</span>: k8s-lab-site
+  <span class="k">namespace</span>: argocd
+  <span class="k">finalizers</span>: [resources-finalizer.argocd.argoproj.io]
+<span class="k">spec</span>:
+  <span class="k">project</span>: default
+  <span class="k">source</span>:
+    <span class="k">repoURL</span>: https://github.com/&lt;you&gt;/k8s-lab-deploy.git
+    <span class="k">targetRevision</span>: main
+    <span class="k">path</span>: deploy
+  <span class="k">destination</span>:
+    <span class="k">server</span>: https://kubernetes.default.svc
+    <span class="k">namespace</span>: k8s-lab-site
+  <span class="k">syncPolicy</span>:
+    <span class="k">automated</span>: { prune: true, selfHeal: true }
+    <span class="k">syncOptions</span>: [CreateNamespace=true]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>source.repoURL / targetRevision / path</td><td>which repository, which branch (or tag, or commit), which folder</td><td>none · <code>HEAD</code> · the root</td><td>The folder has a <code>kustomization.yaml</code>, so Argo CD renders it with Kustomize. A private repository needs credentials stored in Argo CD.</td></tr>
+      <tr><td>destination.server</td><td>the cluster to deploy to: here the one Argo CD runs in</td><td>none</td><td>One Argo CD can deploy to many clusters; that is where it pays off.</td></tr>
+      <tr><td>syncPolicy.automated</td><td>apply differences without a human pressing "Sync"</td><td>off: Argo CD only <b>reports</b> OutOfSync</td><td>Start with it off in production if you want a person to look first.</td></tr>
+      <tr><td>automated.prune</td><td>delete live objects that are no longer in Git</td><td>false</td><td>Off: removing a file from Git leaves its object running forever.</td></tr>
+      <tr><td>automated.selfHeal</td><td>revert a change made directly in the cluster</td><td>false</td><td>Off: a <code>kubectl scale</code> stays, and the app shows OutOfSync until the next commit. On: it is undone within seconds.</td></tr>
+      <tr><td>finalizers: resources-finalizer…</td><td>deleting the Application first deletes everything it deployed</td><td>none: the objects stay</td><td>This is the teardown switch of section 9.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="reconcile">What the controller does with a difference</h3>
+  <div class="formula wrap rule" id="sync-rule">
+    <span class="eq">every few minutes, and on every change: <span class="s-spec" data-sym="git">what Git says</span> vs <span class="s-actual" data-sym="live">what the cluster has</span> → <span class="s-controller" data-sym="same">same: do nothing</span> · <span class="s-controller" data-sym="heal">drift in the cluster: selfHeal</span> · <span class="s-controller" data-sym="prune">gone from Git: prune</span> · <span class="s-controller" data-sym="apply">new in Git: apply</span></span>
+  </div>
+  <p class="muted small">Four cases, checked in this order. Two of them are switches you set: <code>selfHeal</code> and <code>prune</code>. With both off, Argo CD is a dashboard that tells you the cluster and Git disagree.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I ship version 1.1 of the site?</h4><p>Build the site, build and push (here: load) the image as <code>:1.1</code>, change <code>newTag</code> in Git, commit. Argo CD rolls the Deployment; the readiness probe and <code>maxUnavailable: 0</code> keep it gapless.</p></div>
+    <div class="card"><h4>How do I roll back?</h4><p><code>git revert</code>. The previous commit is the previous state. <code>kubectl rollout undo</code> would be drift, and with selfHeal it is reverted.</p></div>
+    <div class="card"><h4>Why is the installed app still old?</h4><p>The service worker serves its saved copy first. A new build has a new <code>sw.js</code>; the browser fetches it (hence <code>no-cache</code>), saves the new files and offers "Reload".</p></div>
+    <div class="card"><h4>Where do secrets go in GitOps?</h4><p>Not in Git as plain Secrets. Encrypted in Git (Sealed Secrets, SOPS) or fetched from a store by an operator (<a href="../07-beyond-the-book/07-12-gitops.html#secrets">07-12</a>). This app has none, which is why it is the first one to hand over.</p></div>
+    <div class="card"><h4>Who deploys Argo CD?</h4><p>You, once, with <code>kubectl apply</code>. After that an Application can manage Argo CD's own manifests ("app of apps"). Something always has to be first.</p></div>
+    <div class="card"><h4>Is a Pod the right way to host a static site?</h4><p>Often not: object storage with a CDN is cheaper and scales by itself. It is right when the site must live next to its API, behind the same Gateway and policies, or in a network with no public cloud.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What GitOps is NOT</strong>
+    Not CI: it does not build or test. Not a secret store. Not a guarantee that what is in Git works: a bad commit is deployed just as faithfully as a good one, so review and health checks still matter. And not a reason to stop understanding <code>kubectl</code>: when the sync fails, the playbook of <a href="../07-beyond-the-book/07-11-debugging-playbook.html">07-11</a> is still how you find out why.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: build, load, deploy, hand over</h2>
+  <pre class="code"><span class="cm"># 1. build the image (in the folder that holds Containerfile, nginx.conf and site/)</span>
+<span class="pr">$ </span>podman build -t localhost/k8s-lab-site:1.0 .
+<span class="pr">$ </span>podman image inspect localhost/k8s-lab-site:1.0 --format '{{.Config.User}} {{.Size}}'
+<span class="out">101 61284512</span>
+<span class="pr">$ </span>podman run --rm -d --name site-test --read-only --tmpfs /tmp -p 8080:8080 localhost/k8s-lab-site:1.0
+<span class="pr">$ </span>curl -sI localhost:8080/manifest.webmanifest | grep -i content-type
+<span class="out">Content-Type: application/manifest+json</span>
+<span class="pr">$ </span>podman stop site-test
+
+<span class="cm"># 2. put the image on the kind nodes (there is no registry to pull from)</span>
+<span class="pr">$ </span>podman save -o k8s-lab-site.tar localhost/k8s-lab-site:1.0
+<span class="pr">$ </span>kind load image-archive k8s-lab-site.tar --name k8s-lab &amp;&amp; rm k8s-lab-site.tar
+
+<span class="cm"># 3. deploy by hand once, to see that it works</span>
+<span class="pr">$ </span>kubectl config current-context                       <span class="cm"># your lab cluster</span>
+<span class="pr">$ </span>kubectl apply -k deploy/
+<span class="pr">$ </span>kubectl -n k8s-lab-site get pods,gateway,httproute
+<span class="pr">$ </span>kubectl -n k8s-lab-site exec deploy/site -- touch /usr/share/nginx/html/x
+<span class="out">touch: /usr/share/nginx/html/x: Read-only file system</span>
+<span class="pr">$ </span>kubectl -n k8s-lab-site port-forward svc/site 8080:80 &amp;     <span class="cm"># then open http://localhost:8080 and install the app</span></pre>
+  <p class="muted small"><b>Checks:</b> the image's user is 101; it runs with <code>--read-only</code> under podman before Kubernetes ever sees it; the manifest has the right type; two Pods are Ready; the file system refuses a write; the browser offers "Install" on <code>localhost</code> (a secure context) and the pages open with the port-forward stopped. Through the Gateway: <code>curl -s --resolve learn.links.test:80:&lt;gateway address&gt; http://learn.links.test/healthz</code>. Example output.</p>
+  <pre class="code"><span class="cm"># 4. hand it over: push deploy/ to a Git repository of yours, install Argo CD, apply the Application</span>
+<span class="pr">$ </span>kubectl create namespace argocd
+<span class="pr">$ </span>kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/install.yaml
+<span class="pr">$ </span>kubectl -n argocd rollout status deployment argocd-repo-server
+<span class="pr">$ </span>kubectl apply -f argocd-app.yaml
+<span class="pr">$ </span>kubectl -n argocd get application k8s-lab-site
+<span class="out">NAME           SYNC STATUS   HEALTH STATUS
+k8s-lab-site   Synced        Healthy</span>
+
+<span class="cm"># 5. deploy with a commit: in your repository set replicas: 3 in deploy/site.yaml, commit, push</span>
+<span class="pr">$ </span>kubectl -n k8s-lab-site get deployment site -w
+<span class="out">NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+site   2/2     2            2           12m
+site   3/3     3            3           14m</span></pre>
+  <p class="muted small"><b>Checks:</b> <code>Synced</code> and <code>Healthy</code>; the third Pod appears within about three minutes of the push, with no <code>kubectl apply</code> from you. Argo CD needs roughly 1 GiB of RAM for its seven Pods (estimate). Version from Argo CD's releases page as read on 2026-12-02 for <a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>. Example output.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Read-only root without a place to write (scene steps 6 and 7)</strong>
+    Remove the <code>volumeMounts</code> and <code>volumes</code> blocks from the Deployment in Git, commit, push.
+    <pre class="code"><span class="pr">$ </span>kubectl -n k8s-lab-site get pods
+<span class="out">NAME                    READY   STATUS             RESTARTS      AGE
+site-66c9d8b7f5-x8f9z   1/1     Running            0             20m
+site-66c9d8b7f5-m4tq7   1/1     Running            0             20m
+site-7d4b9c6f58-t2k9w   0/1     CrashLoopBackOff   3 (15s ago)   70s</span>
+<span class="pr">$ </span>kubectl -n k8s-lab-site logs site-7d4b9c6f58-t2k9w
+<span class="out">nginx: [emerg] open() "/tmp/nginx.pid" failed (30: Read-only file system)</span>
+<span class="pr">$ </span>kubectl -n argocd get application k8s-lab-site
+<span class="out">k8s-lab-site   Synced        Degraded</span></pre>
+    <code>Synced</code>: the cluster is exactly what Git says. <code>Degraded</code>: what Git says does not work. The old Pods still serve (<code>maxUnavailable: 0</code>).
+    <b>Fix:</b> <code>git revert</code> the commit and push. Not <code>kubectl edit</code>: that would be reverted. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. A change by hand (scene steps 8 and 9)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n k8s-lab-site scale deployment site --replicas=5
+<span class="pr">$ </span>kubectl -n k8s-lab-site get deployment site -w
+<span class="out">site   3/5     5            3           25m
+site   3/3     3            3           25m</span>          <span class="cm"># back to what Git says, within seconds</span>
+<span class="pr">$ </span>kubectl -n k8s-lab-site delete service site
+<span class="pr">$ </span>kubectl -n k8s-lab-site get service site                <span class="cm"># it is back</span></pre>
+    <code>selfHeal: true</code>. Set it to <code>false</code> in <code>argocd-app.yaml</code>, apply, scale again: now 5 stays, and the Application says <code>OutOfSync</code>. That is the state of the lab's <code>broken</code> fixture. <b>Fix:</b> selfHeal back on; and to really have 5, change Git. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A tag that is not on the nodes</strong>
+    Set <code>newTag: "1.1"</code> in Git without building and loading that image. The new Pod shows <code>ErrImagePull</code>, then <code>ImagePullBackOff</code>: the node has no such image and <code>localhost/…</code> is not a registry it can reach. <b>Fix:</b> build and <code>kind load</code> 1.1, or revert the commit. In real life this is "the pipeline committed the tag before the push finished".
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="teardown">8. The final teardown</h2>
+  <pre class="code"><span class="pr">$ </span>kill %1                                                          <span class="cm"># the port-forward</span>
+<span class="pr">$ </span>kubectl -n argocd delete application k8s-lab-site                <span class="cm"># its finalizer deletes the site: Namespace, Pods, Gateway</span>
+<span class="pr">$ </span>kubectl get namespace k8s-lab-site                               <span class="cm"># NotFound</span>
+<span class="pr">$ </span>kubectl delete namespace argocd
+<span class="pr">$ </span>kubectl delete namespace links-prod links-dev --ignore-not-found <span class="cm"># the Short links app, if it still runs</span>
+<span class="pr">$ </span>kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml --ignore-not-found
+<span class="pr">$ </span>kubectl get gateways,pvc --all-namespaces                        <span class="cm"># No resources found</span>
+<span class="pr">$ </span>podman image rm localhost/k8s-lab-site:1.0
+
+<span class="cm"># the cluster itself, when you are done with the course's labs</span>
+<span class="pr">$ </span>kind delete cluster --name k8s-lab
+<span class="pr">$ </span>kubectl config get-contexts                                      <span class="cm"># no kind-k8s-lab, and no cloud context (08-04)</span></pre>
+  <p class="muted small">Stop cloud-provider-kind (Ctrl+C in its terminal). If you did the cloud lab: its receipt must already show five zeros (<a href="08-04-capstone-cloud.html#teardown">08-04</a>). Keep the kind cluster if you want to go through the labs again; it costs RAM, not money.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="now">9. What you can do now</h2>
+  <div class="grid">
+    <div class="card"><h4>Explain it</h4><p>What a container is and is not, what the control plane does with a YAML file, why a Pod gets a new IP and a Service does not, what happens between <code>kubectl apply</code> and a running process.</p></div>
+    <div class="card"><h4>Build it</h4><p>Take an app you did not write and run it: Deployments and a StatefulSet, Services, config and secrets, probes, requests and limits, storage, a Gateway with TLS, autoscaling, network policies.</p></div>
+    <div class="card"><h4>Secure it</h4><p>Read RBAC rules, harden a Pod to <code>restricted</code>, reason about a threat with STRIDE, say which identity acts where, close the Pod network by default.</p></div>
+    <div class="card"><h4>Operate it</h4><p>Keep environments apart with overlays, deploy by commit, drain a node without an outage, roll out and back, read the status word that names the closed gate.</p></div>
+    <div class="card"><h4>Debug it</h4><p>Pending, ImagePullBackOff, CrashLoopBackOff, Running 0/1, a Service without endpoints, "bad address": each has a first command, and you know it.</p></div>
+    <div class="card"><h4>Stop paying for it</h4><p>Know what a cluster bills, estimate before you create, and tear down in an order that leaves nothing behind.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="next">10. Where to go next</h2>
+  <h3 id="exams">The two hands-on exams, mapped to this course</h3>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>CKAD domain (developers)</th><th>Where this course covered it</th><th>Practice more</th></tr>
+      <tr><td>Application design and build</td><td><a href="../00-containers/00-04-run-and-build.html">00-04</a> images · <a href="../02-workloads/02-02-multi-container-pods.html">02-02</a> multi-container Pods · <a href="../07-beyond-the-book/07-04-jobs-cronjobs.html">07-04</a> Jobs · <a href="../04-state-and-config/04-01-storage-theory.html">04-01</a> volumes</td><td>writing Pod specs from memory, fast</td></tr>
+      <tr><td>Application deployment</td><td><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> rollouts · <a href="../07-beyond-the-book/07-08-helm.html">07-08</a> Helm · <a href="../07-beyond-the-book/07-09-kustomize.html">07-09</a> Kustomize</td><td>blue/green and canary with plain Deployments and Services</td></tr>
+      <tr><td>Application observability and maintenance</td><td><a href="../07-beyond-the-book/07-01-probes-lifecycle.html">07-01</a> probes · <a href="../07-beyond-the-book/07-10-observability.html">07-10</a> logs and metrics · <a href="../07-beyond-the-book/07-11-debugging-playbook.html">07-11</a> debugging · <a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a> API deprecations</td><td><code>kubectl debug</code>, <code>kubectl top</code></td></tr>
+      <tr><td>Application environment, configuration and security</td><td><a href="../04-state-and-config/04-03-configmaps.html">04-03</a>, <a href="../04-state-and-config/04-04-secrets.html">04-04</a> · <a href="../05-api-and-security/05-02-rbac.html">05-02</a> ServiceAccounts · <a href="../05-api-and-security/05-08-pod-security.html">05-08</a> securityContext · <a href="../07-beyond-the-book/07-02-resources-qos.html">07-02</a> requests, quotas · <a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a> CRDs</td><td>using an operator's custom resources</td></tr>
+      <tr><td>Services and networking</td><td><a href="../03-networking/03-01-service-theory.html">03-01</a> to <a href="../03-networking/03-05-gateway-api.html">03-05</a> · <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a></td><td>NetworkPolicy from a sentence to YAML in two minutes</td></tr>
+    </table>
+  </div>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>CKA domain (administrators)</th><th>Where this course covered it</th><th>Not covered hands-on here: learn next</th></tr>
+      <tr><td>Cluster architecture, installation and configuration</td><td><a href="../01-big-picture/01-02-architecture.html">01-02</a> · <a href="../05-api-and-security/05-02-rbac.html">05-02</a> RBAC · <a href="../05-api-and-security/05-05-api-groups-crds.html">05-05</a> CRDs · <a href="../07-beyond-the-book/07-08-helm.html">07-08</a>, <a href="../07-beyond-the-book/07-09-kustomize.html">07-09</a> · <a href="../07-beyond-the-book/07-13-node-maintenance.html#upgrades">07-13</a> upgrades (read)</td><td><b>building a cluster with kubeadm</b> on real VMs, upgrading it, a highly available control plane, installing a CNI plugin and other extension interfaces</td></tr>
+      <tr><td>Workloads and scheduling</td><td>Module 02 · <a href="../07-beyond-the-book/07-06-scheduling.html">07-06</a> · <a href="../07-beyond-the-book/07-03-autoscaling.html">07-03</a> · <a href="../07-beyond-the-book/07-05-daemonsets.html">07-05</a></td><td>static Pods, the scheduler's configuration</td></tr>
+      <tr><td>Services and networking</td><td>Module 03 · <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a></td><td>CoreDNS configuration, kube-proxy modes on real nodes</td></tr>
+      <tr><td>Storage</td><td>Module 04</td><td>static provisioning with real disks, volume snapshots</td></tr>
+      <tr><td>Troubleshooting</td><td><a href="../03-networking/03-07-dns-troubleshooting.html">03-07</a> · <a href="../07-beyond-the-book/07-11-debugging-playbook.html">07-11</a> · every lesson's break-it</td><td><b>broken cluster components</b>: a kubelet that will not start, a bad static Pod manifest, expired certificates, etcd backup and restore (<a href="../07-beyond-the-book/07-13-node-maintenance.html#backup">07-13</a> describes it)</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Domain names as published by the Linux Foundation's curriculum for CKAD and CKA at the time of writing; the weights and details change with each Kubernetes version, so read the current curriculum before you plan. Both exams are hands-on in a terminal, with the kubernetes.io documentation allowed. Speed with <code>kubectl</code> is half of it.</p>
+  <h3 id="real-world">Real-world next steps</h3>
+  <div class="grid">
+    <div class="card"><h4>Run something you use</h4><p>Keep one small app running for a month: on kind, a spare machine or a small cloud cluster. Upgrade it, break it, restore it. Nothing teaches like owning it.</p></div>
+    <div class="card"><h4>Close the capstone's gaps</h4><p>Backups (a CronJob with <code>pg_dump</code>, then a restore you have tested), a database operator, a real domain with Let's Encrypt, alerts when the Certificate or the HPA is unhappy.</p></div>
+    <div class="card"><h4>Observability for real</h4><p>Prometheus and Grafana, a log pipeline, traces (<a href="../07-beyond-the-book/07-10-observability.html#prometheus">07-10</a>). You cannot operate what you cannot see.</p></div>
+    <div class="card"><h4>Policy and supply chain</h4><p>Admission policies that enforce the design review's checklist (<a href="../05-api-and-security/05-03-admission-control.html">05-03</a>), image signing and scanning in a pipeline (<a href="../05-api-and-security/05-09-supply-chain.html">05-09</a>).</p></div>
+    <div class="card"><h4>A cluster from scratch</h4><p>kubeadm on three VMs, then an upgrade and an etcd restore. It is the part kind and managed services hid from you, and what the CKA asks.</p></div>
+    <div class="card"><h4>Read the source of truth</h4><p>The concept pages and the API reference on kubernetes.io, and each release's notes. The book's own advice: get hands-on, and keep learning.</p></div>
+  </div>
+
+  <h3 id="course-map">The whole course on one map</h3>
+  <p>Each module ends with a cheat sheet: every lesson's "One picture" on one printable page. Nine links, the whole course.</p>
+  <div class="table-scroll">
+    <table class="fields cmp">
+      <tr><th>Module</th><th>What it gave you</th><th>Its cheat sheet</th></tr>
+      <tr><td>00 · Containers</td><td>images, namespaces and cgroups, building and running with podman, why an orchestrator</td><td><a href="../00-containers/00-05-why-orchestration.html#cheat-sheet">in 00-05</a></td></tr>
+      <tr><td>01 · Big picture</td><td>control plane and nodes, desired state and reconciliation, kind, managed clusters, kubectl</td><td><a href="../01-big-picture/01-06-kubectl-kubeconfig.html#cheat-sheet">in 01-06</a></td></tr>
+      <tr><td>02 · Workloads</td><td>Pods, multi-container Pods, Namespaces, Deployments, rolling updates</td><td><a href="../02-workloads/02-08-rolling-updates.html#cheat-sheet">in 02-08</a></td></tr>
+      <tr><td>03 · Networking</td><td>Services, Ingress, Gateway API, service discovery, DNS</td><td><a href="../03-networking/03-07-dns-troubleshooting.html#cheat-sheet">in 03-07</a></td></tr>
+      <tr><td>04 · State and config</td><td>volumes, claims and classes, ConfigMaps, Secrets, StatefulSets</td><td><a href="../04-state-and-config/04-06-statefulsets-hands-on.html#cheat-sheet">in 04-06</a></td></tr>
+      <tr><td>05 · API and security</td><td>authentication, RBAC, admission, the REST API, CRDs, STRIDE, Pod security, supply chain, auditing</td><td><a href="../05-api-and-security/05-10-isolation-iam-audit.html#cheat-sheet">in 05-10</a></td></tr>
+      <tr><td>06 · Wasm</td><td>WebAssembly on Kubernetes: shims, RuntimeClasses, a Spin app</td><td><a href="../06-wasm/06-03-wasm-hands-on.html#cheat-sheet">in 06-03</a></td></tr>
+      <tr><td>07 · Beyond the book</td><td>probes, resources, autoscaling, Jobs, DaemonSets, scheduling, NetworkPolicy, Helm, Kustomize, observability, debugging, GitOps, node maintenance</td><td><a href="../07-beyond-the-book/07-13-node-maintenance.html#cheat-sheet">in 07-13</a></td></tr>
+      <tr><td>08 · Capstone</td><td>design, build, edge, cloud, GitOps: one app end to end</td><td><a href="#cheat-sheet">below</a></td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── cheat sheet -->
+  <h2 id="cheat-sheet">Cheat sheet</h2>
+  <p>Module 08 on one page: the five pictures of the capstone. Every number opens the scene step it stands for, in its lesson.</p>
+  <div id="cheat-sheet-figure"></div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the image, the hardened workload, and Git as the place where deployments happen. Each number is a step of <a href="#pwa-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A static site in a container: an unprivileged nginx base, the files copied in, a numeric <code>USER</code>, port 8080. The image is the release.</li>
+      <li>A PWA needs from its server: <code>no-cache</code> on <code>sw.js</code> and the pages, the manifest's content type, and HTTPS (or <code>localhost</code>) in front.</li>
+      <li>Hardened all the way: non-root, no privilege escalation, no capabilities, no API token, <b>read-only root</b> with an <code>emptyDir</code> for the one path that must be writable.</li>
+      <li>GitOps: an <code>Application</code> points at a Git folder; the controller pulls, compares and applies. <code>selfHeal</code> reverts changes by hand, <code>prune</code> removes what Git no longer has.</li>
+      <li>Synced ≠ Healthy. Synced: the cluster is what Git says. Healthy: what Git says works.</li>
+      <li>Deploy = commit. Roll back = <code>git revert</code>. Tear down = delete the Application (with its finalizer).</li>
+      <li>The course ends where it began: desired state, observed state, and a loop that closes the gap. You now own every level of it.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/08-05_capstone_pwa/</code></strong>
+    You finish the <code>Containerfile</code> (the two copies and the user), build the image from the built site, load it onto the kind nodes, fill the gaps in <code>deploy/site.yaml</code> (read-only root, the writable path, the Service port) and in <code>argocd-app.yaml</code> (your repository, selfHeal), deploy once by hand, then hand the app to Argo CD and deploy by commit.
+    <code>check.py</code> reads the image with <code>podman image inspect</code> and the cluster with <code>kubectl</code>: 15 checks on the image's user, the hardening, the route and the Application's sync and health. After the final teardown it prints only ⏳ again: the state the course started from.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book; here</strong>
+    The book closes with thanks, "get hands-on", and pointers to more of the author's material (chapter 17's end and "What next"), and has no closing project. This lesson is the course's own ending: it joins Module 00 (the container background the book assumes), the book's chapters on Pods, Deployments, Services and Ingress (4, 6, 7, 8; here as Gateway API), the security chapters' advice on non-root and read-only containers (chapter 16), and GitOps, which the book only points toward with its declarative model.
+    The book: no deployment tool beyond <code>kubectl apply</code>; here: Argo CD pulling from Git. The book's cluster: Docker Desktop or GKE; here: kind.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, chapters 4, 6, 7, 8 and 16 (through the lessons linked above), and its closing pages ·
+      <a href="https://hub.docker.com/r/nginxinc/nginx-unprivileged">Docker Hub: nginxinc/nginx-unprivileged</a> (tag <code>1.31.7-alpine</code> read 2026-12-02; listens on 8080, runs as UID 101, pid file and temp paths under <code>/tmp</code>) ·
+      <a href="https://nginx.org/en/docs/http/ngx_http_headers_module.html">nginx: ngx_http_headers_module</a> · <a href="https://nginx.org/en/docs/http/ngx_http_core_module.html#types">nginx: types, default_type</a> ·
+      <a href="https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API">MDN: Service Worker API</a> (secure contexts: HTTPS or localhost) · <a href="https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest">MDN: Web app manifests</a> ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/security-context/">kubernetes.io: Configure a Security Context</a> · <a href="https://kubernetes.io/docs/concepts/storage/volumes/#emptydir">kubernetes.io: emptyDir</a> ·
+      <a href="https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/">Argo CD: declarative setup</a> · <a href="https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/">Argo CD: automated sync policy</a> (prune, selfHeal) · <a href="https://github.com/argoproj/argo-cd/releases">Argo CD releases</a> (v3.6.4) ·
+      <a href="https://fluxcd.io/flux/concepts/">Flux: core concepts</a> ·
+      <a href="https://kind.sigs.k8s.io/docs/user/quick-start/#loading-an-image-into-your-cluster">kind: loading an image into your cluster</a> ·
+      <a href="https://training.linuxfoundation.org/certification/certified-kubernetes-application-developer-ckad/">Linux Foundation: CKAD</a> · <a href="https://training.linuxfoundation.org/certification/certified-kubernetes-administrator-cka/">Linux Foundation: CKA</a>.
+      Not run yet: the image was not built and nothing was deployed for this course; all outputs are example output.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="08-04-capstone-cloud.html"><small>◀ Back</small>08-04 · Ship it to a managed cloud cluster</a>
+    <a class="next" href="../../index.html"><small>Course end ▶</small>Back to the course map</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="08-01-picture.js"></script>
+<script src="08-02-picture.js"></script>
+<script src="08-03-picture.js"></script>
+<script src="08-04-picture.js"></script>
+<script src="08-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: build → load → declare in Git → the controller pulls → visit; read-only crash; drift; teardown (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (ready, sync, git, live) => ({ ready, sync, git, live });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const hide = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: true }]));
+    const pull = { wire: "git-argo", packet: "yaml", count: 1, period: 3 };
+    const visit = [{ wire: "b-gw", packet: "req", count: 1, period: 2.4 }, { wire: "gw-site", packet: "req", count: 1, period: 2.4, phase: 0.5 }];
+    const pods = (n) => ({ queue: n, queueText: `${n} Pods` });
+    const DETAIL = [
+      `${S("sys", "$ podman build -t localhost/k8s-lab-site:1.0 .")}
+FROM docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine
+COPY site/ /usr/share/nginx/html/
+${S("spec", "USER 101")}
+${S("sys", "$ podman image inspect … --format '{{.Config.User}}'")}    ${S("ok", "101")}`,
+      `${S("sys", "$ podman save -o k8s-lab-site.tar localhost/k8s-lab-site:1.0")}
+${S("sys", "$ kind load image-archive k8s-lab-site.tar --name k8s-lab")}
+${S("sys", "the image is now in containerd on every node")}
+${S("sys", "a real cluster: push to a registry, the nodes pull")}`,
+      `${S("sys", "your repository:")}  deploy/kustomization.yaml  deploy/site.yaml
+${S("spec", "kind: Application")}   ${S("sys", "# in Namespace argocd")}
+  source: { repoURL: …/k8s-lab-deploy.git, path: deploy }
+  destination: { namespace: k8s-lab-site }
+  syncPolicy: { automated: { ${S("spec", "prune: true, selfHeal: true")} } }`,
+      `${S("sys", "$ kubectl -n argocd get application k8s-lab-site")}
+k8s-lab-site   ${S("ok", "Synced")}   ${S("ok", "Healthy")}
+${S("sys", "$ kubectl -n k8s-lab-site get pods")}
+site-66c9d8b7f5-x8f9z   ${S("ok", "1/1  Running")}
+site-66c9d8b7f5-m4tq7   ${S("ok", "1/1  Running")}`,
+      `${S("sys", "$ kubectl -n k8s-lab-site port-forward svc/site 8080:80")}
+${S("sys", "browser: http://localhost:8080")}   ${S("ok", "Install app")}
+GET /sw.js                  200  Cache-Control: no-cache
+GET /manifest.webmanifest   200  application/manifest+json
+${S("sys", "port-forward stopped:")} ${S("ok", "the pages still open (offline copy)")}`,
+      `${S("sys", "commit: the emptyDir at /tmp removed")}
+site-7d4b9c6f58-t2k9w   ${S("bad", "0/1  CrashLoopBackOff")}
+${S("bad", 'nginx: [emerg] open() "/tmp/nginx.pid" failed (30: Read-only file system)')}
+k8s-lab-site   ${S("ok", "Synced")}   ${S("bad", "Degraded")}
+${S("sys", "the two old Pods still serve: maxUnavailable: 0")}`,
+      `${S("sys", "$ git revert HEAD && git push")}
+volumeMounts: [{ name: tmp, mountPath: ${S("spec", "/tmp")} }]
+volumes: [{ name: tmp, emptyDir: { medium: Memory } }]
+k8s-lab-site   ${S("ok", "Synced")}   ${S("ok", "Healthy")}
+${S("sys", "$ kubectl exec deploy/site -- touch /usr/share/nginx/html/x")}   ${S("ok", "Read-only file system")}`,
+      `${S("sys", "$ kubectl -n k8s-lab-site scale deployment site --replicas=5")}
+${S("sys", "with selfHeal: false")}
+site   5/5     ${S("bad", "# Git says 2")}
+k8s-lab-site   ${S("bad", "OutOfSync")}   Healthy
+${S("sys", "nobody remembers why it is 5; the next commit silently makes it 2 again")}`,
+      `${S("spec", "selfHeal: true")}
+${S("sys", "$ kubectl -n k8s-lab-site scale deployment site --replicas=5")}
+site   2/5   →   site   ${S("ok", "2/2")}        ${S("sys", "# reverted within seconds")}
+${S("sys", "to really have 3: replicas: 3 in Git, commit, push")}
+site   ${S("ok", "3/3")}      k8s-lab-site   ${S("ok", "Synced")}   ${S("ok", "Healthy")}`,
+      `${S("sys", "$ kubectl -n argocd delete application k8s-lab-site")}
+${S("sys", "finalizer resources-finalizer.argocd.argoproj.io: delete what it deployed")}
+${S("sys", "$ kubectl get namespace k8s-lab-site")}     ${S("ok", "NotFound")}
+${S("sys", "$ kind delete cluster --name k8s-lab")}
+${S("ok", "nothing left. The files are in Git; one apply brings it all back.")}`,
+    ];
+    K8sLab.scene($("pwa-scene"), {
+      id: "pwa", label: "A Git repository, you with podman, and a browser outside the cluster. Inside: Argo CD, the image on the nodes, and Namespace k8s-lab-site with the Gateway and the site's Pods",
+      size: { w: 640, h: 520 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "kind cluster", members: ["argo", "ns", "img"] },
+        { id: "ns", label: "Namespace k8s-lab-site", members: ["gw", "site"], narrow: { label: "ns k8s-lab-site" } },
+      ],
+      nodes: [
+        { id: "git", x: 80, y: 46, kind: "spec", icon: "doc", label: "Git repo", sub: "deploy/", labelAt: "right" },
+        { id: "you", x: 300, y: 46, kind: "plumbing", icon: "tool", label: "You", sub: "podman, git", labelAt: "right" },
+        { id: "browser", x: 500, y: 46, kind: "extnet", icon: "client", label: "Browser", labelAt: "right" },
+        { id: "argo", x: 90, y: 360, kind: "controller", icon: "loop", label: "Argo CD", sub: "Application" },
+        { id: "gw", x: 300, y: 290, kind: "extnet", icon: "lb", label: "Gateway + route" },
+        { id: "site", x: 300, y: 440, kind: "workload", icon: "pod", label: "site", sub: "nginx, non-root", queue: { kind: "workload", cols: 5, rows: 1 } },
+        { id: "img", x: 500, y: 440, kind: "workload", icon: "image", label: "Image", sub: "k8s-lab-site:1.0" },
+      ],
+      wires: [
+        { id: "git-argo", from: "git", to: "argo", labelAt: 0.5, labelOffset: [34, 0] },
+        { id: "you-git", from: "you", to: "git", labelOffset: [0, -14] },
+        { id: "you-img", from: "you", to: "img", labelAt: 0.4, labelOffset: [44, 0] },
+        { id: "argo-site", from: "argo", to: "site", labelOffset: [0, -12] },
+        { id: "img-site", from: "img", to: "site", dashed: true },
+        { id: "b-gw", from: "browser", to: "gw", labelAt: 0.3, labelOffset: [0, -12] },
+        { id: "gw-site", from: "gw", to: "site" },
+      ],
+      packets: {
+        yaml: { kind: "spec", label: "manifests: what Git says" },
+        act: { kind: "controller", label: "the controller applies" },
+        req: { kind: "extnet", label: "a request" },
+        no: { kind: "fail", label: "a crash, or drift" },
+      },
+      legend: [{ kind: "workload", label: "site Pods" }],
+      metrics: [
+        { id: "ready", label: "Pods Ready", kind: "actual" },
+        { id: "sync", label: "Sync" },
+        { id: "git", label: "Git says", kind: "spec" },
+        { id: "live", label: "Cluster has", kind: "actual" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { site: pods(2) } },
+      steps: [
+        { name: "Build", title: "A folder of static files becomes an image",
+          body: ["The built site is HTML, scripts, styles, a manifest and a service worker. No server code.", "Three lines put it on top of <code>nginx-unprivileged</code>: a web server that listens on 8080 and runs as user 101, never as root.", "The image is the release: tag 1.0 is exactly this build of the site."],
+          metrics: nums("–", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["you"], nodes: { ...hide("argo", "gw", "site", "img"), you: { badge: "podman build" } } } },
+        { name: "Load", title: "The image goes onto the nodes",
+          body: ["A Pod can only start from an image its node has, or can pull.", "On kind there is no registry between you and the nodes: <code>kind load image-archive</code> copies the image into every node's containerd.", "On a real cluster you push to a registry and the nodes pull. Everything after this step is the same."],
+          changes: [["+", "image <code>k8s-lab-site:1.0</code> on every node"]],
+          metrics: nums("–", "–", "–", "–"), detail: DETAIL[1],
+          state: { focus: ["you", "img"], nodes: { ...hide("argo", "gw", "site"), img: okB("on every node") }, wires: { "you-img": quiet("kind load") }, flows: [{ wire: "you-img", packet: "act", count: 1, period: 2.4 }] } },
+        { name: "Declare", title: "The manifests go into Git; an Application points at them",
+          body: ["The <code>deploy/</code> folder (Deployment, Service, Gateway, route, a kustomization) is pushed to a repository.", "One object tells Argo CD: that folder belongs in Namespace <code>k8s-lab-site</code>, keep it that way.", "This is the last <code>kubectl apply</code> you run for this app."],
+          changes: [["+", "<code>deploy/</code> in Git"], ["+", "Application <code>k8s-lab-site</code>"]],
+          metrics: nums("0/2", "OutOfSync", 2, 0), detail: DETAIL[2],
+          state: { focus: ["you", "git", "argo"], nodes: { ...hide("gw", "site"), argo: { badge: "watches the repo" }, img: okB("on every node") }, wires: { "you-git": { ...quiet("git push"), labelOffset: [26, 0] } }, flows: [{ wire: "you-git", packet: "yaml", count: 1, period: 2.4 }] } },
+        { name: "Pull", title: "The controller pulls, compares, applies",
+          body: ["Argo CD fetches the repository, renders the folder, and compares it with the cluster: nothing is there yet.", "It creates the Namespace, the Deployment, the Service, the Gateway and the route. Two Pods start from the image on the nodes.", "<b>Synced</b>: the cluster is what Git says. <b>Healthy</b>: it works."],
+          changes: [["+", "everything in <code>deploy/</code>"], ["~", "Sync: OutOfSync → Synced"]],
+          metrics: nums("2/2", "Synced", 2, 2), detail: DETAIL[3],
+          state: { focus: ["git", "argo", "gw", "site", "img"], nodes: { site: { ...okB("2/2 Ready"), ...pods(2) }, argo: okB("Synced · Healthy") }, wires: { "git-argo": quiet("pull"), "argo-site": quiet("apply") },
+            flows: [pull, { wire: "argo-site", packet: "act", count: 1, period: 3, phase: 0.5 }] } },
+        { name: "Visit", title: "The browser installs the course, and keeps it",
+          body: ["A request goes through the Gateway to one of the two Pods.", "The page registers its <b>service worker</b>, which saves every file of the site. The browser offers \"Install\". From then on the course opens without any network.", "Service workers need HTTPS or <code>localhost</code>: on kind you test through a port-forward."],
+          metrics: nums("2/2", "Synced", 2, 2), detail: DETAIL[4],
+          state: { focus: ["browser", "gw", "site"], nodes: { site: { ...okB("2/2 Ready"), ...pods(2) }, browser: okB("installed · offline ok") }, flows: visit } },
+        { name: "Read-only", tag: "problem", title: "A read-only root, and nowhere to write: crash loop",
+          body: ["Somebody tidies the manifest and removes the \"unused\" volume at <code>/tmp</code>. Committed, pushed, synced.", "nginx must write its pid file. The root file system is read-only: <code>Read-only file system</code>, exit, restart, again.", "The Application is <b>Synced</b> and <b>Degraded</b>: the cluster is exactly what Git says, and what Git says is broken. The old Pods keep serving."],
+          changes: [["-", "the emptyDir at <code>/tmp</code>"], ["!", "new Pod: CrashLoopBackOff"]],
+          metrics: nums(bad("2/3"), "Synced", 2, 2), detail: DETAIL[5],
+          state: { focus: ["git", "argo", "site"], nodes: { site: { tone: "fail", badge: "new Pod: crash loop", badgeTone: "fail", queue: [{ n: 2, kind: "actual" }, { n: 1, kind: "fail" }], queueText: "2 old Ready + 1 crashing" }, argo: failB("Synced · Degraded"), git: { badge: "a bad commit" } },
+            wires: { "argo-site": { tone: "fail" } }, flows: [pull, { wire: "argo-site", packet: "no", count: 1, period: 3, phase: 0.5 }] } },
+        { name: "tmp", tag: "fix", title: "Fix: revert the commit. The writable path comes back",
+          body: ["<code>git revert</code>, push. Argo CD applies the previous state.", "The rule for every read-only container: list the paths the process must write (pid, cache, temp) and give each an <code>emptyDir</code>. Everything else stays immutable.", "Fixing it with <code>kubectl edit</code> would have been reverted: Git still said \"no volume\"."],
+          changes: [["+", "emptyDir at <code>/tmp</code>, by revert"], ["~", "Degraded → Healthy"]],
+          metrics: nums("2/2", "Synced", 2, 2), detail: DETAIL[6],
+          state: { focus: ["git", "argo", "site"], nodes: { site: { ...okB("read-only + /tmp"), ...pods(2) }, argo: okB("Synced · Healthy"), git: okB("reverted") }, flows: [pull] } },
+        { name: "Drift", tag: "problem", title: "A change by hand: the cluster no longer matches Git",
+          body: ["Friday evening, a traffic peak, somebody runs <code>kubectl scale --replicas=5</code>.", "With <code>selfHeal</code> off, Argo CD only reports it: <b>OutOfSync</b>. Git says 2, the cluster has 5.", "On Monday nobody remembers. The next unrelated commit sets it back to 2, in the middle of the day."],
+          changes: [["!", "replicas: Git 2, cluster 5"]],
+          metrics: nums("5/5", bad("OutOfSync"), 2, bad(5)), detail: DETAIL[7],
+          state: { focus: ["you", "argo", "site"], nodes: { site: { tone: "fail", badge: "scaled by hand", badgeTone: "fail", ...pods(5) }, argo: failB("OutOfSync"), you: { badge: "kubectl scale" } } } },
+        { name: "Self-heal", tag: "fix", title: "Fix: selfHeal reverts it; real changes go through Git",
+          body: ["With <code>selfHeal: true</code> the controller treats a manual change like any other difference and puts back what Git says, within seconds.", "Need 3 replicas? Change the file, commit, push. The change has an author, a time, a review, and a one-command undo.", "The same reconcile loop as inside Kubernetes, with Git as the desired state."],
+          changes: [["~", "by hand: 5 → reverted to 2"], ["~", "by commit: 2 → 3"]],
+          metrics: nums("3/3", "Synced", 3, 3), detail: DETAIL[8],
+          state: { focus: ["you", "git", "argo", "site"], nodes: { site: { ...okB("3/3 Ready"), ...pods(3) }, argo: okB("Synced · Healthy"), git: { badge: "replicas: 3" } }, wires: { "you-git": { ...quiet("commit"), labelOffset: [20, 0] } },
+            flows: [{ wire: "you-git", packet: "yaml", count: 1, period: 3 }, { ...pull, phase: 0.4 }, { wire: "argo-site", packet: "act", count: 1, period: 3, phase: 0.7 }] } },
+        { name: "Teardown", tag: "technique", title: "The final teardown: delete the Application, then the cluster",
+          body: ["The Application carries a finalizer: deleting it first deletes everything it deployed.", "Then Argo CD, cert-manager, the Short links Namespaces, and at last the kind cluster itself.", "Nothing is lost: the files are in Git and in your lab folders. One <code>kind create cluster</code> and a few applies bring all of it back. That is what declarative means."],
+          changes: [["-", "the site, Argo CD, the cluster"]],
+          metrics: nums("–", "–", 3, 0), detail: DETAIL[9],
+          state: { focus: ["git", "you"], nodes: { ...hide("argo", "gw", "site", "img"), git: okB("still has everything") } } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture.sheet($("cheat-sheet-figure"), { title: "Module 08 · The capstone on one page", pictures: ["08-01", "08-02", "08-03", "08-04", "08-05"], cols: 2 });
+  K8sLab.onePicture($("one-picture-figure"), "08-05");
+
+  /* ── 5. what the GitOps controller does with a difference: a "👁 See it" explainer (figure kind "chain") ── */
+  {
+    const P = (kind, text) => `<span class="s-${kind}">${text}</span>`;
+    const sameSays = (d) => (d.change === "none" ? "Synced: nothing to do" : "");
+    const applySays = (d) => (d.change === "commit" ? `apply: replicas ${d.live} → ${d.git}` : "");
+    const healSays = (d) => (d.change === "hand" ? (d.selfHeal ? `selfHeal: replicas ${d.live} → ${d.git}` : `OutOfSync: ${d.live} stays, Git says ${d.git}`) : "");
+    const pruneSays = (d) => (d.change === "removed" ? (d.prune ? "prune: the object is deleted" : "OutOfSync: the object keeps running") : "");
+    const drifting = (d) => (d.change === "hand" && !d.selfHeal) || (d.change === "removed" && !d.prune);
+    K8sLab.explain($("sync-rule"), {
+      says: `Argo CD keeps asking one question: is the cluster what Git says? If not, there are three kinds of difference, and for two of them a switch decides whether it acts or only reports.`,
+      readAloud: ["compare", { say: "what Git says", key: "git" }, "with", { say: "what the cluster has.", key: "live" }, { say: "The same: do nothing.", key: "same" }, { say: "New in Git: apply it.", key: "apply" }, { say: "Changed in the cluster by hand: self-heal.", key: "heal" }, { say: "Gone from Git: prune.", key: "prune" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("spec", "Git says"), name: "the desired state", key: "git", means: "The rendered manifests of the folder and revision the Application names.", example: "replicas: 2" },
+        { symbol: P("actual", "cluster has"), name: "the live state", key: "live", means: "The objects as the API server returns them now.", example: "replicas: 5" },
+        { symbol: P("controller", "apply"), name: "sync", key: "apply", means: "A new commit changed Git: apply the difference. With <code>automated</code>, without anyone pressing a button.", example: "2 → 3" },
+        { symbol: P("controller", "selfHeal"), name: "<code>syncPolicy.automated.selfHeal</code>", key: "heal", means: "The cluster was changed, Git was not: put back what Git says.", example: "5 → 2" },
+        { symbol: P("controller", "prune"), name: "<code>syncPolicy.automated.prune</code>", key: "prune", means: "An object exists that Git no longer describes: delete it.", example: "an old ConfigMap" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the direction never changes. Git → cluster. The cluster is never copied back into Git.`,
+      parts: [
+        { key: "same", fig: "same", means: "The usual answer.", depends: "nothing changed on either side" },
+        { key: "apply", fig: "apply", means: "A deployment.", depends: "a commit" },
+        { key: "heal", fig: "heal", means: "Drift, corrected or reported.", depends: "<code>selfHeal</code>" },
+        { key: "prune", fig: "prune", means: "Leftovers, removed or reported.", depends: "<code>prune</code>" },
+      ],
+      figureTitle: "One comparison",
+      figure: { kind: "chain", label: "The controller's comparison in order: nothing differs, a new commit, a change by hand, an object removed from Git; the first that applies decides what happens",
+        data: () => ({ change: "none", git: 2, live: 2, selfHeal: 1, prune: 1, what: "nothing changed since the last sync" }),
+        command: (d) => `Git: replicas ${d.git}   cluster: replicas ${d.live}   (${d.what})`,
+        rows: [
+          { key: "same", label: "Is the cluster already what Git says?", kind: "actual", value: sameSays, show: (d) => (d.change === "none" ? "yes" : "no: there is a difference") },
+          { key: "apply", label: "Did Git change (a new commit)?", kind: "spec", value: applySays, show: (d) => (d.change === "commit" ? `yes: Git now says ${d.git}` : "no") },
+          { key: "heal", label: "Was the cluster changed by hand?", kind: "controller", value: healSays, show: (d) => (d.change === "hand" ? `yes: somebody set ${d.live}; selfHeal is ${d.selfHeal ? "on" : "off"}` : "no") },
+          { key: "prune", label: "Is there an object Git no longer describes?", kind: "controller", value: pruneSays, show: (d) => (d.change === "removed" ? `yes; prune is ${d.prune ? "on" : "off"}` : "no") },
+        ],
+        result: { key: "action", label: "Argo CD", kind: "controller", none: "nothing to do", why: (d) => (drifting(d) ? "it reports the difference and waits for a human" : d.change === "none" ? "no difference" : "the cluster follows Git") },
+        check: (d) => (drifting(d) ? { rows: [d.change === "hand" ? "heal" : "prune"], text: d.change === "hand" ? healSays(d) : pruneSays(d), why: "the switch is off: the cluster stays different from Git" } : null),
+        note: "Argo CD compares on every change it sees in the cluster and re-reads Git about every three minutes (or at once, on a webhook)." },
+      steps: [
+        { stage: "same", title: "Any difference?", html: `{same}.` },
+        { stage: "apply", title: "A commit?", html: `{apply}.` },
+        { stage: "heal", title: "A change by hand?", html: `{heal}.` },
+        { stage: "prune", title: "A leftover?", html: `{prune}. Result: <b>{action}</b> ({action.why}).` },
+      ],
+      whatIf: [
+        { label: "A commit: replicas 3", set: { change: "commit", git: 3, what: "you pushed a commit" }, step: 3, html: `Git changed, the cluster follows: <b>{action}</b>. A deployment is a commit.` },
+        { label: "kubectl scale to 5, selfHeal on", set: { change: "hand", live: 5, what: "somebody ran kubectl scale" }, step: 3, html: `The cluster changed, Git did not: <b>{action}</b>, within seconds. The Friday-evening fix does not survive, and that is the point: make it a commit.` },
+        { label: "kubectl scale to 5, selfHeal off", set: { change: "hand", live: 5, selfHeal: 0, what: "somebody ran kubectl scale" }, step: 3, html: `<b>{action}</b>. Argo CD shows it and does nothing: {action.why}. The lab's <code>broken</code> fixture.` },
+        { label: "A file deleted from Git, prune on", set: { change: "removed", what: "a manifest was removed from the folder" }, step: 3, html: `<b>{action}</b>. Git no longer describes it, so it goes.` },
+        { label: "A file deleted from Git, prune off", set: { change: "removed", prune: 0, what: "a manifest was removed from the folder" }, step: 3, html: `<b>{action}</b>: it runs on, owned by nobody, until someone deletes it by hand. This is how old Services and ConfigMaps pile up.` },
+      ],
+      whatIfReset: "Back to: nothing changed",
+      whatIfHint: "Pick a situation. A red row means the cluster stays different from Git.",
+      why: [
+        `It is the reconcile loop of the Deployment controller, one level up: observe, compare with the desired state, act. Only the place of the desired state moved, from etcd to Git.`,
+        `<code>selfHeal</code> and <code>prune</code> are off by default because both delete or undo things. Turn them on when Git really is the only place changes are made.`,
+      ],
+      again: [
+        { href: "../07-beyond-the-book/07-12-gitops.html#application", label: "07-12 GitOps", note: "the Application in full, Flux, app of apps" },
+        { href: "../01-big-picture/01-03-declarative-model.html", label: "01-03 Desired state and reconciliation", note: "the loop this is built on" },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

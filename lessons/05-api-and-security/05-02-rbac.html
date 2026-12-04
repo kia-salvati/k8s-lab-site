@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05-02 · Authorization with RBAC</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Roles and bindings are desired configuration you write: orange. "Allowed" is green. The resources a rule opens are workloads: blue.
+       The authorizer is plumbing: gray. Red only where a request is refused or a grant is too wide. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 190px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .rm-mark { font: 600 12px var(--mono); }
+    .rm-mark.y { color: var(--actual); } .rm-mark.n { color: var(--fail); }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="05-01-api-request-authn.html">05-01 Request + authN</a>
+  <a href="05-02-rbac.html">05-02 RBAC</a>
+  <a href="05-03-admission-control.html">05-03 Admission</a>
+  <a href="05-04-api-server-rest.html">05-04 REST API</a>
+  <a href="05-05-api-groups-crds.html">05-05 Groups + CRDs</a>
+  <a href="05-06-stride-spoofing-tampering.html">05-06 STRIDE 1</a>
+  <a href="05-07-stride-disclosure-dos.html">05-07 STRIDE 2</a>
+  <a href="05-08-pod-security.html">05-08 Pod security</a>
+  <a href="05-09-supply-chain.html">05-09 Supply chain</a>
+  <a href="05-10-isolation-iam-audit.html">05-10 IAM + audit</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 05 · Lesson 02 · ~60 min</span>
+  <h1>Authorization with RBAC</h1>
+  <p class="lede">The API server now knows <b>who</b> is asking. The next gate decides whether that user may do <b>this action</b> on <b>this resource</b>. Almost every cluster answers with RBAC, Role-Based Access Control:
+    a <b>Role</b> lists what is allowed, a <b>RoleBinding</b> gives a Role to users. Nothing is allowed until a rule says so, and no rule can ever say "deny".</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired configuration: Roles, ClusterRoles and their bindings</span>
+    <span class="chip c-actual">actual state: allowed</span>
+    <span class="chip c-workload">your workload: the resources a rule opens</span>
+    <span class="chip c-plumbing">plumbing: kubectl, the API server's authorizer</span>
+    <span class="chip c-fail">failure: refused, or a grant that is too wide</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 14, "API security and RBAC", section "Authorization (RBAC)". Authentication was <a href="05-01-api-request-authn.html">lesson 05-01</a>; admission control is <a href="05-03-admission-control.html">lesson 05-03</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="rbac-flow">1. See it: from a user to a rule</h2>
+  <p>The book's example: a Role <code>read-deployments</code> in the Namespace <code>shield</code>, bound to the user <code>sky</code>.</p>
+  <div class="card">
+    <div id="rbac-scene"></div>
+    <p class="muted small">Role, RoleBinding, ClusterRole, user and Namespace are the book's (steps 7 and 8 are its Figures 14.2 and 14.3). <b>Added here:</b> the two break-its, and in step 8 the admin group of a kubeadm or kind cluster instead of Docker Desktop's.
+      The authorizer is part of <code>kube-apiserver</code>; Roles and bindings are objects in etcd that it reads.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Three things</h4><p>The book: "RBAC is about three things: users, actions, resources. Which users can perform which actions against which resources."</p></div>
+    <div class="card"><h4>Two objects</h4><p>"Roles define a set of permissions, and RoleBindings bind them to users." A Role alone does nothing. A binding alone points at nothing.</p></div>
+    <div class="card"><h4>Deny by default, allow only</h4><p>"Everything is locked down, and you need to create allow rules to open things up. In fact, Kubernetes doesn't support deny rules." So permissions only ever add up.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>One shared admin kubeconfig for the whole team: every developer, every CI job and every dashboard can delete any Namespace and read every Secret. One leaked file, one typo, and it is the whole cluster.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Least privilege: each person and each program gets exactly the verbs it needs on exactly the resources it needs, in exactly the Namespaces it works in. Permissions are API objects: reviewable in Git, auditable, the same on every cluster.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Team access per Namespace. CI pipelines that may only update one Deployment. Operators and controllers (every Helm chart ships Roles). Read-only dashboards. And every <code>403 Forbidden</code>.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>User (subject)</th><th>Action</th><th>Resource</th><th>Effect</th></tr>
+      <tr><td>Bao</td><td>create</td><td>Pods</td><td>Bao can create Pods</td></tr>
+      <tr><td>Kalila</td><td>list</td><td>Deployments</td><td>Kalila can list Deployments</td></tr>
+      <tr><td>Josh</td><td>delete</td><td>ServiceAccounts</td><td>Josh can delete ServiceAccounts</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's table. Everything not in such a table is refused.</p>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="authz">3. Authorization, and where RBAC sits in it</h2>
+  <div class="grid">
+    <div class="card comp c-plumbing">
+      <h4>Authorization <code>authZ</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The gate "immediately after successful authentication". It answers one question per request: may this user do this verb on this resource?</dd>
+        <dt>Why built</dt><dd>Knowing who someone is says nothing about what they may touch.</dd>
+        <dt>Where</dt><dd>Inside <code>kube-apiserver</code>, for every request, reads included.</dd>
+        <dt>How</dt><dd>One or more authorizer modules are asked in order. Each answers allow, deny or "no opinion".</dd>
+        <dt>Not for</dt><dd>Looking inside the object. "May create Pods" cannot say "but not privileged ones": that is admission control (lesson <a href="05-03-admission-control.html">05-03</a>).</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>The modules</h4>
+      <div class="table-scroll">
+        <table class="fields">
+          <tr><th>Mode</th><th>What it does</th></tr>
+          <tr><td><b>RBAC</b></td><td>Roles and bindings stored in the API. "Most clusters use RBAC."</td></tr>
+          <tr><td><b>Node</b></td><td>A special module for kubelets: a node may read only the Secrets, ConfigMaps and volumes of Pods scheduled to it (seen in lesson <a href="../04-state-and-config/04-04-secrets.html">04-04</a>).</td></tr>
+          <tr><td><b>Webhook</b></td><td>Asks an external service. How managed clouds plug their IAM in.</td></tr>
+          <tr><td>ABAC</td><td>Rules in a file on the control plane node. Legacy.</td></tr>
+          <tr><td>AlwaysAllow · AlwaysDeny</td><td>For tests only.</td></tr>
+        </table>
+      </div>
+      <p class="muted small">kubeadm and kind start the API server with <code>--authorization-mode=Node,RBAC</code>. A newer way is a file, <code>--authorization-config</code> (kind <code>AuthorizationConfiguration</code>, stable since Kubernetes 1.32), which can order several webhooks and reloads without a restart.</p>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book: "if your cluster has multiple authorization modules, as soon as any module authorizes a request, it moves immediately to admissions control."
+    True, and the documentation adds the other half: "If any authorizer <i>approves or denies</i> a request, that decision is immediately returned and no other authorizer is consulted. If all modules have <i>no opinion</i> on the request, then the request is denied."
+    RBAC itself never denies: it either allows or has no opinion. A webhook authorizer can deny.</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="roles">4. Roles and RoleBindings</h2>
+  <p class="code-label">the book's Role: read access to Deployments in the Namespace shield</p>
+  <pre class="code"><span class="k">apiVersion</span>: rbac.authorization.k8s.io/v1
+<span class="k">kind</span>: Role
+<span class="k">metadata</span>:
+  <span class="k">namespace</span>: shield
+  <span class="k">name</span>: read-deployments
+<span class="k">rules</span>:
+- <span class="k">verbs</span>: ["get", "watch", "list"]       <span class="cm"># allowed actions</span>
+  <span class="k">apiGroups</span>: ["apps"]                   <span class="cm"># on resources of this API group</span>
+  <span class="k">resources</span>: ["deployments"]            <span class="cm"># of this type</span></pre>
+  <p>"However, Roles don't do anything until you bind them to users."</p>
+  <p class="code-label">the book's RoleBinding: gives that Role to the user sky</p>
+  <pre class="code"><span class="k">apiVersion</span>: rbac.authorization.k8s.io/v1
+<span class="k">kind</span>: RoleBinding
+<span class="k">metadata</span>:
+  <span class="k">name</span>: read-deployments
+  <span class="k">namespace</span>: shield
+<span class="k">subjects</span>:
+- <span class="k">kind</span>: User
+  <span class="k">name</span>: sky                             <span class="cm"># name of the authenticated user</span>
+  <span class="k">apiGroup</span>: rbac.authorization.k8s.io
+<span class="k">roleRef</span>:
+  <span class="k">kind</span>: Role
+  <span class="k">name</span>: read-deployments                <span class="cm"># the Role to bind to the user</span>
+  <span class="k">apiGroup</span>: rbac.authorization.k8s.io</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>apiVersion: rbac.authorization.k8s.io/v1</td><td>the API group and version of all four RBAC kinds</td><td>required</td><td>The <code>v1beta1</code> version was removed in Kubernetes 1.22.</td></tr>
+      <tr><td>Role · metadata.namespace</td><td>a Role lives in one Namespace and can only grant things in that Namespace</td><td><code>default</code></td><td>Forget it and the Role lands in <code>default</code>: the binding in <code>shield</code> then points at nothing.</td></tr>
+      <tr><td>rules[]</td><td>a list of allow rules. A request is allowed when <b>one</b> rule matches it completely</td><td>empty = grants nothing</td><td>There is no <code>effect: deny</code> and no order: rules only add.</td></tr>
+      <tr><td>rules[].verbs</td><td>the actions: <code>get</code>, <code>list</code>, <code>watch</code>, <code>create</code>, <code>update</code>, <code>patch</code>, <code>delete</code>, <code>deletecollection</code></td><td>required</td><td>Read access = <code>get</code>, <code>list</code>, <code>watch</code>, as here.</td></tr>
+      <tr><td>rules[].apiGroups</td><td>which API groups the resources are in</td><td>required</td><td><code>""</code> = the core group (Pods, Services, Secrets). Deployments are in <code>apps</code>: with <code>[""]</code> this rule would match nothing.</td></tr>
+      <tr><td>rules[].resources</td><td>resource types, plural and lower case, as in the URL</td><td>required</td><td><code>deployment</code> (singular) or <code>Deployments</code> matches nothing, silently.</td></tr>
+      <tr><td>RoleBinding · metadata.namespace</td><td>where the grant applies</td><td><code>default</code></td><td>A RoleBinding grants only inside its own Namespace, whatever it points at.</td></tr>
+      <tr><td>subjects[]</td><td>who gets the Role: <code>kind</code> <code>User</code>, <code>Group</code> or <code>ServiceAccount</code></td><td>may be empty</td><td>"The username listed in the RoleBinding has to be a string and has to match a successfully authenticated username." Case matters. Nothing checks that the user exists.</td></tr>
+      <tr><td>subjects[].apiGroup</td><td><code>rbac.authorization.k8s.io</code> for User and Group</td><td></td><td>A <code>ServiceAccount</code> subject has no <code>apiGroup</code>; it has a <code>namespace</code> instead.</td></tr>
+      <tr><td>roleRef</td><td>the one Role (same Namespace) or ClusterRole this binding hands out</td><td>required</td><td><b>Immutable.</b> "If you try to change a binding's roleRef, you get a validation error": delete the binding and create a new one.</td></tr>
+    </table>
+  </div>
+  <p>"Deploying both objects to your cluster will allow a user called sky to run commands such as <code>kubectl get deployments -n shield</code>."</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="rules">5. Looking closer at rules</h2>
+  <p>The book: "Role objects have the following three properties that define which actions are allowed against which objects: verbs, apiGroups, resources." <code>verbs</code> lists the actions; <code>apiGroups</code> and <code>resources</code> together identify the objects.</p>
+  <div class="formula wrap rule" id="match-rule">
+    <span class="eq">allowed = a binding gives you a role <span class="s-plumbing" data-sym="scope">in this Namespace</span>, and <b>one</b> of its rules has the <span class="s-spec" data-sym="verb">verb</span> <b>and</b> the <span class="s-spec" data-sym="group">apiGroup</span> <b>and</b> the <span class="s-spec" data-sym="res">resource</span> (<b>and</b> the <span class="s-spec" data-sym="name">name</span>, if it lists names) &nbsp;·&nbsp; else <span class="s-fail" data-sym="deny">403</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>apiGroup</th><th>resource</th><th>Kubernetes API path</th></tr>
+      <tr><td><code>""</code></td><td>pods</td><td><code>/api/v1/namespaces/{namespace}/pods</code></td></tr>
+      <tr><td><code>""</code></td><td>secrets</td><td><code>/api/v1/namespaces/{namespace}/secrets</code></td></tr>
+      <tr><td><code>"storage.k8s.io"</code></td><td>storageclasses</td><td><code>/apis/storage.k8s.io/v1/storageclasses</code></td></tr>
+      <tr><td><code>"apps"</code></td><td>deployments</td><td><code>/apis/apps/v1/namespaces/{namespace}/deployments</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's table (it prints the resource of the third row as "storageclass"; a rule needs the plural <code>storageclasses</code>). "An empty set of double quotes (<code>""</code>) in the apiGroups field indicates the core API group. You need to specify all other API groups as a string enclosed in double-quotes." A rule is really a rule about URL paths: lesson <a href="05-04-api-server-rest.html">05-04</a> builds these paths piece by piece.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Kubernetes verb(s)</th><th>HTTP method</th><th>Common responses</th></tr>
+      <tr><td>create</td><td>POST</td><td>201 Created, 403 Forbidden</td></tr>
+      <tr><td>get, list, watch</td><td>GET</td><td>200 OK, 403 Forbidden</td></tr>
+      <tr><td>update</td><td>PUT</td><td>200 OK, 403 Forbidden</td></tr>
+      <tr><td>patch</td><td>PATCH</td><td>200 OK, 403 Forbidden</td></tr>
+      <tr><td>delete (one object) · deletecollection (many)</td><td>DELETE</td><td>200 OK, 403 Forbidden</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's table of "the complete set of verbs Kubernetes supports for object access". It calls 403 "Access Denied"; the HTTP name, and the word in the error message, is <b>Forbidden</b>. <code>deletecollection</code> is the documentation's addition: <code>kubectl delete pods --all</code> needs it.
+    A few special verbs exist for special resources: <code>impersonate</code> (users, groups, serviceaccounts), <code>bind</code> and <code>escalate</code> (roles), <code>approve</code> (certificate signing requests).</p>
+
+  <h3 id="api-resources">Finding the right words for a rule</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl api-resources --sort-by name -o wide
+<span class="out">NAME          SHORTNAMES   APIVERSION             NAMESPACED   KIND         VERBS                                                        CATEGORIES
+deployments   deploy       apps/v1                true         Deployment   create,delete,deletecollection,get,list,patch,update,watch   all
+ingresses     ing          networking.k8s.io/v1   true         Ingress      create,delete,deletecollection,get,list,patch,update,watch
+pods          po           v1                     true         Pod          create,delete,deletecollection,get,list,patch,update,watch   all
+secrets                    v1                     true         Secret       create,delete,deletecollection,get,list,patch,update,watch
+services      svc          v1                     true         Service      create,delete,deletecollection,get,list,patch,update,watch   all
+…</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>api-resources</td><td>asks the API server which resource types it serves</td><td>The <code>NAME</code> column is what goes into <code>resources</code>.</td></tr>
+      <tr><td>--sort-by name</td><td>sorts the rows by name (or <code>kind</code>)</td><td>Default: grouped by API group.</td></tr>
+      <tr><td>-o wide</td><td>adds the <code>VERBS</code> (and <code>CATEGORIES</code>) columns</td><td>"The output is useful when you're building rule definitions."</td></tr>
+      <tr><td>APIVERSION</td><td><code>group/version</code>; a bare <code>v1</code> = the core group</td><td>The part before the slash goes into <code>apiGroups</code>. The book's output (kubectl 1.29) shows the column as <code>APIGROUP</code> and prints the verbs in square brackets; example output here is today's format.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="more-rules">Wildcards, names, subresources, non-resource URLs</h3>
+  <pre class="code"><span class="k">rules</span>:
+- <span class="k">verbs</span>: ["*"]                          <span class="cm"># the book's demonstration rule: every action</span>
+  <span class="k">resources</span>: ["*"]                      <span class="cm"># on every resource</span>
+  <span class="k">apiGroups</span>: ["*"]                      <span class="cm"># in every API group.  Do not create rules like this.</span>
+- <span class="k">verbs</span>: ["get", "update"]              <span class="cm"># not in the book: only these two named objects</span>
+  <span class="k">apiGroups</span>: [""]
+  <span class="k">resources</span>: ["configmaps"]
+  <span class="k">resourceNames</span>: ["app-config", "feature-flags"]
+- <span class="k">verbs</span>: ["get"]                        <span class="cm"># not in the book: a subresource, written resource/subresource</span>
+  <span class="k">apiGroups</span>: [""]
+  <span class="k">resources</span>: ["pods", "pods/log"]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td><code>*</code></td><td>"all API groups, all resources, and all verbs"</td><td>A wildcard also covers everything added <b>later</b>: new resource types, new subresources. The book: "you probably shouldn't create rules like this."</td></tr>
+      <tr><td>resourceNames</td><td>narrows a rule to objects with these names</td><td>Cannot limit <code>create</code> or <code>deletecollection</code>. <code>list</code> and <code>watch</code> only work with a matching <code>--field-selector metadata.name=…</code>.</td></tr>
+      <tr><td>subresources</td><td>parts of an object with their own URL: <code>pods/log</code>, <code>pods/exec</code>, <code>pods/portforward</code>, <code>deployments/scale</code>, <code>*/status</code></td><td><code>pods</code> alone does not allow <code>kubectl logs</code> or <code>kubectl exec</code>. <code>pods/exec</code> with <code>create</code> is a shell in the container: grant it knowingly.</td></tr>
+      <tr><td>nonResourceURLs</td><td>paths that are not resources: <code>/healthz</code>, <code>/metrics</code>, <code>/version</code></td><td>Only in a ClusterRole, bound by a ClusterRoleBinding.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="cluster">6. Cluster-level: ClusterRoles and ClusterRoleBindings</h2>
+  <p>The book: "Kubernetes has four RBAC objects." All four are in the same API group, and "their YAML structures are almost identical".</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Object</th><th>Scope</th><th>What it can hold or grant</th><th>Typical use</th></tr>
+      <tr><td><b>Role</b></td><td>one Namespace</td><td>rules about namespaced resources in that Namespace</td><td>permissions that only make sense in one place</td></tr>
+      <tr><td><b>RoleBinding</b></td><td>one Namespace</td><td>gives a Role <b>or a ClusterRole</b> to subjects, inside that Namespace only</td><td>team access to their Namespace</td></tr>
+      <tr><td><b>ClusterRole</b></td><td>cluster-wide (no Namespace)</td><td>the same rules, plus cluster-scoped resources (Nodes, Namespaces, PersistentVolumes, StorageClasses) and <code>nonResourceURLs</code></td><td>a role defined once and reused</td></tr>
+      <tr><td><b>ClusterRoleBinding</b></td><td>cluster-wide</td><td>gives a ClusterRole to subjects in <b>all</b> Namespaces and for cluster-scoped resources</td><td>cluster admins, controllers, monitoring that reads everything</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The powerful pattern</h4><p>The book's Figure 14.2: "use ClusterRoles to define roles at the cluster level and then use RoleBindings to bind them to specific Namespaces. This lets you define common roles once and re-use them in specific Namespaces", one RoleBinding per Namespace.</p></div>
+    <div class="card"><h4>What decides the reach</h4><p>The <b>binding</b>, not the role. A ClusterRole bound with a RoleBinding in <code>shield</code> grants its rules in <code>shield</code> only. The same ClusterRole bound with a ClusterRoleBinding grants them everywhere.</p></div>
+    <div class="card"><h4>The one combination that does not exist</h4><p>A ClusterRoleBinding cannot point at a Role. A Role is tied to its Namespace.</p></div>
+  </div>
+  <p class="code-label">the book's ClusterRole: the same role, defined once for the cluster</p>
+  <pre class="code"><span class="k">apiVersion</span>: rbac.authorization.k8s.io/v1
+<span class="k">kind</span>: ClusterRole                       <span class="cm"># cluster-scoped role</span>
+<span class="k">metadata</span>:
+  <span class="k">name</span>: read-deployments                <span class="cm"># no namespace</span>
+<span class="k">rules</span>:
+- <span class="k">verbs</span>: ["get", "watch", "list"]
+  <span class="k">apiGroups</span>: ["apps"]
+  <span class="k">resources</span>: ["deployments"]</pre>
+  <p class="muted small">"The only difference with the earlier one is that this one has its kind property set to ClusterRole and doesn't have a metadata.namespace property." To use it from the RoleBinding of section 4, change one line there: <code>roleRef.kind: ClusterRole</code>.</p>
+
+  <h3 id="default-roles">Roles that come with the cluster, and aggregation</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>ClusterRole</th><th>Allows</th><th>Does not allow</th></tr>
+      <tr><td><code>cluster-admin</code></td><td>"Super-user access to perform any action on any resource." With a RoleBinding: full control of that one Namespace.</td><td>nothing: this is root</td></tr>
+      <tr><td><code>admin</code></td><td>read and write to most resources in a Namespace, including creating Roles and RoleBindings there</td><td>writing resource quotas or the Namespace itself</td></tr>
+      <tr><td><code>edit</code></td><td>read and write to most objects in a Namespace, including Secrets, and running Pods as any ServiceAccount of the Namespace</td><td>viewing or changing Roles and RoleBindings</td></tr>
+      <tr><td><code>view</code></td><td>read-only access to most objects in a Namespace</td><td>viewing Secrets, Roles or RoleBindings</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book beyond <code>cluster-admin</code>. <code>admin</code>, <code>edit</code> and <code>view</code> are meant to be bound per Namespace with RoleBindings: <code>kubectl create rolebinding dev-edit --clusterrole=edit --group=shield-devs -n shield</code>.</p>
+  <p class="code-label">not in the book: an aggregated ClusterRole. The control plane fills in its rules from other ClusterRoles</p>
+  <pre class="code"><span class="k">apiVersion</span>: rbac.authorization.k8s.io/v1
+<span class="k">kind</span>: ClusterRole
+<span class="k">metadata</span>:
+  <span class="k">name</span>: monitoring
+<span class="k">aggregationRule</span>:
+  <span class="k">clusterRoleSelectors</span>:
+  - <span class="k">matchLabels</span>:
+      rbac.example.com/aggregate-to-monitoring: "true"
+<span class="k">rules</span>: []                               <span class="cm"># filled in automatically; what you write here is overwritten</span>
+---
+<span class="k">apiVersion</span>: rbac.authorization.k8s.io/v1
+<span class="k">kind</span>: ClusterRole
+<span class="k">metadata</span>:
+  <span class="k">name</span>: books-viewer
+  <span class="k">labels</span>:
+    rbac.authorization.k8s.io/aggregate-to-view: "true"    <span class="cm"># adds these rules to the built-in "view" role</span>
+<span class="k">rules</span>:
+- <span class="k">verbs</span>: ["get", "list", "watch"]
+  <span class="k">apiGroups</span>: ["nigelpoulton.com"]
+  <span class="k">resources</span>: ["books"]</pre>
+  <p class="muted small"><code>admin</code>, <code>edit</code> and <code>view</code> are themselves aggregated: any ClusterRole labeled <code>rbac.authorization.k8s.io/aggregate-to-admin</code>, <code>-edit</code> or <code>-view: "true"</code> is merged into them. That is how a custom resource (lesson <a href="05-05-api-groups-crds.html">05-05</a>) becomes visible to everyone who already has <code>view</code>, without touching a single binding.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="precreated">7. Pre-created users and permissions: why you are admin</h2>
+  <p>The book: "Most clusters have pre-created roles and bindings to help with initial configuration and getting started." It walks through Docker Desktop's cluster; "other clusters will do things slightly differently, but the principles will be similar". Here: the same four commands on a <b>kind</b> cluster.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl config view
+<span class="out">…
+users:
+- name: kind-k8s-lab
+  user:
+    client-certificate-data: DATA+OMITTED
+    client-key-data: DATA+OMITTED</span>
+<span class="pr">$ </span>kubectl config view --raw -o json \
+  | jq ".users[] | select(.name==\"kind-k8s-lab\")" \
+  | jq -r '.user["client-certificate-data"]' \
+  | base64 -d | openssl x509 -text | grep "Subject:"
+<span class="out">        Subject: O = kubeadm:cluster-admins, CN = kubernetes-admin</span>
+<span class="pr">$ </span>kubectl describe clusterrole cluster-admin
+<span class="out">Name:         cluster-admin
+Labels:       kubernetes.io/bootstrapping=rbac-defaults
+Annotations:  rbac.authorization.kubernetes.io/autoupdate: true
+PolicyRule:
+  Resources  Non-Resource URLs  Resource Names  Verbs
+  ---------  -----------------  --------------  -----
+  *.*        []                 []              [*]
+             [*]                []              [*]</span>
+<span class="pr">$ </span>kubectl get clusterrolebindings | grep cluster-admin
+<span class="out">cluster-admin              ClusterRole/cluster-admin   12d
+kubeadm:cluster-admins     ClusterRole/cluster-admin   12d</span>
+<span class="pr">$ </span>kubectl describe clusterrolebindings kubeadm:cluster-admins
+<span class="out">Name:         kubeadm:cluster-admins
+Labels:       &lt;none&gt;
+Annotations:  &lt;none&gt;
+Role:
+  Kind:  ClusterRole
+  Name:  cluster-admin
+Subjects:
+  Kind   Name                    Namespace
+  ----   ----                    ---------
+  Group  kubeadm:cluster-admins</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl config view</td><td>shows the user entry; the certificate and key are hidden as <code>DATA+OMITTED</code></td><td>The book: the entry's name "isn't the username that kubectl uses when it authenticates with Kubernetes. The username kubectl uses is embedded within the client certificate."</td></tr>
+      <tr><td>config view --raw -o json</td><td>the whole kubeconfig as JSON, secrets included</td><td>The pipe takes only the certificate, which is public.</td></tr>
+      <tr><td>jq ".users[] | select(.name==\"…\")"</td><td>picks the user entry with that name</td><td>The book's name is <code>docker-desktop</code>; on a kind cluster it is <code>kind-&lt;cluster name&gt;</code>. Needs <code>jq</code>; "only works on Linux-style systems". Without jq: the <code>jsonpath</code> form in lesson <a href="05-01-api-request-authn.html">05-01</a>.</td></tr>
+      <tr><td>jq -r '.user["client-certificate-data"]'</td><td>prints that one field; <code>-r</code> = raw, without quotes</td><td></td></tr>
+      <tr><td>base64 -d | openssl x509 -text | grep "Subject:"</td><td>decodes the certificate and shows whom it names</td><td>"Kubeconfig files list users in the CN property of a client certificate, and groups in the O property." "The certificate is signed by the cluster's CA."</td></tr>
+      <tr><td>describe clusterrole cluster-admin</td><td><code>*.*</code> = all resources in all API groups, verbs <code>[*]</code>; second line: all non-resource URLs</td><td>"The equivalent of root… a powerful and dangerous set of permissions."</td></tr>
+      <tr><td>label kubernetes.io/bootstrapping=rbac-defaults · annotation rbac.authorization.kubernetes.io/autoupdate: true</td><td>marks the roles and bindings that the API server creates itself, and repairs at every start</td><td>Change a default role and your change is undone at the next API server start, unless you set the annotation to <code>false</code>.</td></tr>
+      <tr><td>get clusterrolebindings | grep cluster-admin</td><td>which bindings hand out that ClusterRole</td><td>The age column is example output.</td></tr>
+      <tr><td>describe clusterrolebindings …</td><td>the subjects of a binding</td><td>Here a <b>Group</b>: every user who authenticates as a member of it.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> On the book's Docker Desktop cluster the certificate says <code>O = system:masters, CN = docker-for-desktop</code>, there is one binding, <code>cluster-admin</code>, and its subject is the group <code>system:masters</code> (the book's Figure 14.3).
+    Since <b>kubeadm 1.29</b> (and so on kind) the everyday admin certificate says <code>O = kubeadm:cluster-admins, CN = kubernetes-admin</code>, and a second binding, <code>kubeadm:cluster-admins</code>, gives that group the <code>cluster-admin</code> ClusterRole. The chain is the same: certificate → user in a group → ClusterRoleBinding → ClusterRole.
+    The reason for the change: <code>system:masters</code> is hard-wired in the API server. Its members <b>bypass authorization entirely</b>: the documentation says "bypassing any authorization restrictions imposed by the RBAC or Webhook mechanisms", and the <code>cluster-admin</code> binding you see for it is only decoration. Such a certificate can be neither limited nor taken back by deleting a binding.
+    The new group is an ordinary one: delete or change its binding and the certificate loses its power. kubeadm keeps one <code>system:masters</code> certificate in <code>/etc/kubernetes/super-admin.conf</code> on the control plane node, for the day RBAC itself is broken.</div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="serviceaccounts">8. RBAC for workloads: ServiceAccounts</h2>
+  <div class="grid">
+    <div class="card"><h4>A Pod is a user too</h4><p>A Pod that calls the API authenticates as <code>system:serviceaccount:&lt;namespace&gt;:&lt;name&gt;</code> (lesson <a href="05-01-api-request-authn.html">05-01</a>). Default RBAC gives ServiceAccounts outside <code>kube-system</code> "no permissions" beyond API discovery. So a fresh app gets a 403 for everything.</p></div>
+    <div class="card"><h4>Grant it like a person</h4><p>One ServiceAccount per app, a Role with exactly the rules it needs, a RoleBinding with a <code>ServiceAccount</code> subject. Not the <code>default</code> ServiceAccount: every Pod of the Namespace that names nothing shares it.</p></div>
+    <div class="card"><h4>The whole group</h4><p>The groups <code>system:serviceaccounts:&lt;namespace&gt;</code> and <code>system:serviceaccounts</code> address all ServiceAccounts of a Namespace, or of the cluster. Binding anything to the second one is almost always a mistake.</p></div>
+  </div>
+  <pre class="code"><span class="k">subjects</span>:
+- <span class="k">kind</span>: ServiceAccount
+  <span class="k">name</span>: hive-sa
+  <span class="k">namespace</span>: terran                     <span class="cm"># required for this kind; no apiGroup</span>
+- <span class="k">kind</span>: Group
+  <span class="k">name</span>: shield-devs                     <span class="cm"># a group from the certificate's O, or from an OIDC claim</span>
+  <span class="k">apiGroup</span>: rbac.authorization.k8s.io</pre>
+  <p class="muted small">Not in the book's chapter 14 (its examples bind human users). The prefix <code>system:</code> is reserved for Kubernetes: do not name your own users or groups that way.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="can-i">9. Asking before trying: <code>kubectl auth can-i</code></h2>
+  <pre class="code"><span class="pr">$ </span>kubectl auth can-i list deployments -n shield
+<span class="out">yes</span>
+<span class="pr">$ </span>kubectl auth can-i list deployments -n shield --as sky
+<span class="out">yes</span>
+<span class="pr">$ </span>kubectl auth can-i delete deployments -n shield --as sky
+<span class="out">no</span>
+<span class="pr">$ </span>kubectl auth can-i list secrets -n terran --as system:serviceaccount:terran:hive-sa
+<span class="out">no</span>
+<span class="pr">$ </span>kubectl auth can-i --list -n shield --as sky
+<span class="out">Resources                                       Non-Resource URLs   Resource Names   Verbs
+selfsubjectreviews.authentication.k8s.io        []                  []               [create]
+selfsubjectaccessreviews.authorization.k8s.io   []                  []               [create]
+selfsubjectrulesreviews.authorization.k8s.io    []                  []               [create]
+deployments.apps                                []                  []               [get watch list]
+                                                [/api/*]            []               [get]
+                                                [/healthz]          []               [get]
+…</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>auth can-i VERB RESOURCE</td><td>asks the API server's authorizers the real question (a <code>SelfSubjectAccessReview</code>) and prints <code>yes</code> or <code>no</code></td><td>Nothing is created or changed. Exit code 1 for <code>no</code>. Write <code>deployments.apps</code> to be exact about the group; <code>pods/log</code> for a subresource.</td></tr>
+      <tr><td>-n NAMESPACE</td><td>in which Namespace</td><td>Default: the context's. <code>-A</code> = in all Namespaces.</td></tr>
+      <tr><td>--as USER</td><td><b>impersonation</b>: the request is evaluated as that user. kubectl sends the header <code>Impersonate-User</code></td><td>You need the verb <code>impersonate</code> on <code>users</code> (a cluster admin has it). The user does not have to exist. <code>--as</code> works on every kubectl command: <code>kubectl get deployments -n shield --as sky</code>.</td></tr>
+      <tr><td>--as-group GROUP</td><td>adds a group to the impersonated identity; repeatable</td><td>Needs <code>--as</code>. For "what can a member of shield-devs do?".</td></tr>
+      <tr><td>--list</td><td>everything the identity may do in the Namespace, as a table</td><td>The <code>selfsubject…</code> and discovery rows are what every authenticated user gets by default.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Not in the book. Example output. A <code>yes</code> here is only the authorization gate: admission control can still refuse the real request.</p>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="least-privilege">10. Least privilege in practice</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>This permission…</th><th>…is really this much power</th></tr>
+      <tr><td><code>get</code>, <code>list</code> or <code>watch</code> on <code>secrets</code></td><td>every password and token in the Namespace (<code>list</code> returns the values). The built-in <code>view</code> role leaves Secrets out for this reason.</td></tr>
+      <tr><td><code>create</code> on <code>pods</code> (or on Deployments, Jobs, …)</td><td>read any Secret of the Namespace and act as any of its ServiceAccounts, by mounting them into a Pod you start</td></tr>
+      <tr><td><code>create</code> on <code>pods/exec</code></td><td>a shell inside existing containers, with their mounted Secrets and tokens</td></tr>
+      <tr><td><code>impersonate</code></td><td>become any user or group, including an admin group</td></tr>
+      <tr><td><code>escalate</code> or <code>bind</code> on roles; write access to RoleBindings plus a powerful role to bind</td><td>give yourself more</td></tr>
+      <tr><td><code>*</code> anywhere</td><td>everything that exists, and everything installed later</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The built-in brake</h4><p>You cannot create or change a Role that holds permissions you do not have yourself, and you cannot bind a role whose permissions you lack, unless you were given the verbs <code>escalate</code> or <code>bind</code>. An admin of one Namespace cannot write a cluster-admin role for himself.</p></div>
+    <div class="card"><h4>Habits</h4><p>Bind <b>groups</b>, not single people. Use RoleBindings in Namespaces; keep ClusterRoleBindings rare. Start from the 403 message and grant exactly that. Review with <code>kubectl auth can-i --list --as …</code>. Keep RBAC YAML in Git.</p></div>
+    <div class="card"><h4>Commands that write the YAML for you</h4><p><code>kubectl create role NAME --verb=get,list,watch --resource=deployments.apps -n shield</code> · <code>kubectl create rolebinding NAME --role=NAME --user=sky -n shield</code> · <code>create clusterrole</code> · <code>create clusterrolebinding</code>. Add <code>--dry-run=client -o yaml</code> to see the manifest.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 11 -->
+  <h2 id="questions">11. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I take one permission away from someone?</h4><p>You cannot subtract. Find the binding that grants it and change the role, or give a narrower role. This is the price of "no deny rules", and the reason RBAC is easy to reason about: to know what someone can do, add up their bindings.</p></div>
+    <div class="card"><h4>Why does my new Role have no effect?</h4><p>In order: no binding; the binding is in another Namespace; the subject's name does not match the authenticated name exactly; the rule has the wrong <code>apiGroups</code> (<code>""</code> for a Deployment), a singular resource name, or a missing subresource.</p></div>
+    <div class="card"><h4>Where are users and groups defined?</h4><p>Nowhere in Kubernetes. They are strings that authentication produced (lesson <a href="05-01-api-request-authn.html">05-01</a>). A binding to a name nobody ever authenticates as is valid and useless.</p></div>
+    <div class="card"><h4>Is a 403 logged?</h4><p>Only if audit logging is on (lesson <a href="05-10-isolation-iam-audit.html">05-10</a>). The client always gets the full reason in the message; an attacker does too, so the message never lists what would have been allowed.</p></div>
+    <div class="card"><h4>Does RBAC protect Pods from each other on the network?</h4><p>No. RBAC guards the <b>API</b>. Traffic between Pods is NetworkPolicy (lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>).</p></div>
+    <div class="card"><h4>What about my cloud's IAM?</h4><p>On a managed cluster the cloud's IAM usually authenticates you, and often adds its own authorization webhook in front of RBAC. Inside the cluster you still write Roles and bindings, with the cloud's user and group names as subjects (lesson <a href="05-10-isolation-iam-audit.html">05-10</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What RBAC is NOT</strong>
+    Not authentication: it trusts the name it is given. Not a firewall between Pods. Not a filter on object <b>content</b> (that is admission control). Not able to deny. Not namespaced isolation by itself: a ClusterRoleBinding reaches everywhere.
+    And not a brake on <code>system:masters</code>, which never reaches RBAC at all.
+  </div>
+
+  <!-- ─────────────────────────────── 12 -->
+  <h2 id="hands-on">12. Hands-on: the book's Role, as the user sky</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl create namespace shield
+<span class="pr">$ </span>kubectl -n shield create deployment web --image=nginx
+<span class="pr">$ </span>kubectl get deployments -n shield --as sky
+<span class="out">Error from server (Forbidden): deployments.apps is forbidden: User "sky" cannot list resource "deployments" in API group "apps" in the namespace "shield"</span>
+<span class="pr">$ </span>kubectl apply -f role.yml -f rolebinding.yml
+<span class="out">role.rbac.authorization.k8s.io/read-deployments created
+rolebinding.rbac.authorization.k8s.io/read-deployments created</span>
+<span class="pr">$ </span>kubectl get deployments -n shield --as sky
+<span class="out">NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+web    1/1     1            1           2m</span>
+<span class="pr">$ </span>kubectl delete deployment web -n shield --as sky
+<span class="out">Error from server (Forbidden): deployments.apps "web" is forbidden: User "sky" cannot delete resource "deployments" in API group "apps" in the namespace "shield"</span>
+<span class="pr">$ </span>kubectl get deployments -n default --as sky
+<span class="out">Error from server (Forbidden): deployments.apps is forbidden: User "sky" cannot list resource "deployments" in API group "apps" in the namespace "default"</span></pre>
+  <p class="muted small">The two YAML files are the book's, from section 4 (the book prints them without file names; <code>role.yml</code> and <code>rolebinding.yml</code> are this course's names). The book says the objects "will allow a user called sky to run commands such as kubectl get deployments -n shield"; it has no user <code>sky</code> to try it with. <code>--as sky</code> lets you be sky without creating a certificate. Example output.</p>
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The name that almost matches</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n shield get rolebinding read-deployments -o jsonpath='{.subjects[0].name}'; echo
+<span class="out">Sky</span>
+<span class="pr">$ </span>kubectl auth can-i list deployments -n shield --as sky
+<span class="out">no</span></pre>
+    The binding is there, the Role is right, and sky still gets a 403: subject names are compared as exact strings. <b>Fix:</b> <code>name: sky</code>, apply again. Subjects can be edited; only <code>roleRef</code> cannot.
+  </div>
+  <div class="tryit">
+    <strong>B. Changing <code>roleRef</code></strong>
+    <pre class="code"><span class="out">The RoleBinding "read-deployments" is invalid: roleRef: Invalid value: …: cannot change roleRef</span></pre>
+    You edited the binding to point at the ClusterRole. <b>Fix:</b> <code>kubectl delete rolebinding read-deployments -n shield</code>, then apply the new one. Immutable on purpose: someone allowed to edit a binding's subjects must not be able to swap in a stronger role. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. "Just make it work": cluster-admin for everyone</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl create clusterrolebinding sky-admin --clusterrole=cluster-admin --user=sky
+<span class="pr">$ </span>kubectl auth can-i '*' '*' -A --as sky
+<span class="out">yes</span>
+<span class="pr">$ </span>kubectl auth can-i list secrets -n kube-system --as sky
+<span class="out">yes</span></pre>
+    The 403 is gone, and so is every boundary. <b>Fix:</b> <code>kubectl delete clusterrolebinding sky-admin</code>; grant the rule the 403 named, in the Namespace it named. Find such bindings: <code>kubectl get clusterrolebindings -o wide | grep cluster-admin</code>.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete namespace shield
+<span class="pr">$ </span>kubectl delete clusterrole read-deployments --ignore-not-found</pre>
+    The Role and RoleBinding go with their Namespace. ClusterRoles and ClusterRoleBindings have no Namespace: delete them by name.
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: who, through which binding, to which role, with which rules. Each number is a step of <a href="#rbac-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Authorization</b> (authZ) runs right after authentication, for every request. Most clusters use <b>RBAC</b>; kubeadm and kind add the Node authorizer for kubelets.</li>
+      <li>RBAC = which <b>users</b> can perform which <b>actions</b> on which <b>resources</b>. Deny by default, allow rules only, no deny rules: permissions add up.</li>
+      <li>A <b>Role</b> holds rules (<code>verbs</code> × <code>apiGroups</code> × <code>resources</code>, optionally <code>resourceNames</code>); a <b>RoleBinding</b> gives it to subjects (User, Group, ServiceAccount). The subject name must match the authenticated name exactly.</li>
+      <li><code>""</code> is the core API group. Verbs map to HTTP methods: create = POST, get/list/watch = GET, update = PUT, patch = PATCH, delete = DELETE. Refused = <b>403 Forbidden</b>.</li>
+      <li>Four objects: Role and RoleBinding (namespaced), ClusterRole and ClusterRoleBinding (cluster-wide). Define a ClusterRole once, bind it per Namespace with RoleBindings. The binding decides the reach.</li>
+      <li>Your kind or kubeadm admin: certificate <code>CN=kubernetes-admin, O=kubeadm:cluster-admins</code> → ClusterRoleBinding <code>kubeadm:cluster-admins</code> → ClusterRole <code>cluster-admin</code> (<code>*.*</code>, all verbs). <code>system:masters</code> skips RBAC altogether.</li>
+      <li><code>kubectl auth can-i</code>, with <code>--as</code> and <code>--list</code>, answers "may I?" without trying. Pods need their own ServiceAccount and their own small Role.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/05-02_rbac/</code></strong>
+    You fill in the book's Role and RoleBinding (<code>role.yml</code>, <code>rolebinding.yml</code>) and become <code>sky</code> with <code>--as</code>: allowed to list Deployments in <code>shield</code>, refused everywhere else. You then define the role once as a ClusterRole and bind it in a second Namespace, give a Pod's ServiceAccount its own small Role, and follow your own admin certificate to <code>cluster-admin</code>.
+    Break-its: a subject name with the wrong case, a changed <code>roleRef</code>, and a cluster-admin binding "to make it work". <code>check.py</code> reads the roles and bindings and evaluates the rules, and reads <code>kubectl auth can-i --list --as sky</code>.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 14: "API security and RBAC", "Authorization (RBAC)" (pages 217–225)</strong>
+    This lesson covers the RBAC big picture, Roles and RoleBindings, rules, the API-path and verb tables, <code>kubectl api-resources</code>, wildcards, the four objects, the ClusterRole pattern, and the pre-created admin chain, with the book's YAML and commands.
+    Added here, beyond the book: the other authorization modes and how several are combined, <code>resourceNames</code>, subresources, non-resource URLs, the default roles <code>admin</code>/<code>edit</code>/<code>view</code>, aggregated ClusterRoles, ServiceAccount subjects, <code>kubectl auth can-i</code> with impersonation, the dangerous permissions, escalation prevention, and the break-its.
+    Changed since the book and labeled in place: the admin identity (<code>kubeadm:cluster-admins</code> instead of <code>system:masters</code>), the <code>api-resources</code> column name, "403 Access Denied".
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 14 ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/rbac/">kubernetes.io: Using RBAC Authorization</a> ("Permissions are purely additive (there are no "deny" rules)"; a RoleBinding can reference a ClusterRole; "you cannot change the Role or ClusterRole that it refers to"; <code>resourceNames</code>; subresources; aggregated ClusterRoles; the user-facing roles; "no permissions to service accounts outside the kube-system namespace"; the <code>system:</code> prefix; privilege escalation prevention; the <code>kubectl create role</code> family; auto-reconciliation and the <code>autoupdate</code> annotation) ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">kubernetes.io: Authorization</a> (the modes; "approves or denies… immediately returned"; "all modules have no opinion… denied"; the verb table; the special verbs; the authorization configuration file "Stable since Kubernetes v1.32"; "The system:masters group… bypassing any authorization restrictions imposed by the RBAC or Webhook mechanisms"; <code>kubectl auth can-i</code> and <code>--as</code>; privilege escalation through workload creation) ·
+      <a href="https://kubernetes.io/docs/reference/setup-tools/kubeadm/implementation-details/">kubernetes.io: kubeadm implementation details</a> (<code>admin.conf</code>: "Subject: O = kubeadm:cluster-admins, CN = kubernetes-admin… bound to the cluster-admin ClusterRole"; <code>super-admin.conf</code>) ·
+      <a href="https://www.kubernetes.dev/resources/keps/4214/">KEP-4214: separate cluster-admin credentials in kubeadm</a> ·
+      <a href="https://kubernetes.io/docs/concepts/security/rbac-good-practices/">kubernetes.io: RBAC good practices</a> ·
+      <a href="https://kubernetes.io/docs/reference/access-authn-authz/user-impersonation/">kubernetes.io: User impersonation</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="05-01-api-request-authn.html"><small>◀ Back</small>05-01 · Following an API request: TLS and authentication</a>
+    <a class="next" href="05-03-admission-control.html"><small>Next ▶</small>05-03 · Admission control (mutating, validating, policies)</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="05-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: from an authenticated user through a binding to a role's rules (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (verb, match, code, reach) => ({ verb, match, code, reach });
+    const bad = (value) => ({ value, tone: "fail" });
+    const hide = { hidden: true };
+    const DETAIL = [
+      `${S("sys", "$ kubectl get deployments -n shield          # as the user sky")}
+GET /apis/apps/v1/namespaces/shield/deployments
+${S("sys", "authentication (lesson 05-01):")}  user ${S("ok", "sky")}, groups [system:authenticated]
+${S("sys", "the question for the authorizer:")}
+  verb ${S("spec", "list")}   apiGroup ${S("spec", "apps")}   resource ${S("spec", "deployments")}   namespace ${S("spec", "shield")}`,
+      `${S("sys", "RBAC looks for bindings whose subjects include the user or one of his groups:")}
+  ClusterRoleBindings               … system:basic-user, system:discovery  ${S("sys", "(every authenticated user)")}
+  RoleBindings in namespace shield  ${S("spec", "read-deployments")}
+      subjects: - kind: User
+                  name: ${S("ok", "sky")}
+${S("sys", "bindings in other Namespaces are not looked at for this request")}`,
+      `${S("sys", "RoleBinding read-deployments → roleRef → Role read-deployments")}
+rules:
+- verbs:     ["get", "watch", ${S("ok", `"list"`)}]      ${S("sys", "list?")}         ${S("ok", "yes")}
+  apiGroups: [${S("ok", `"apps"`)}]                     ${S("sys", "apps?")}         ${S("ok", "yes")}
+  resources: [${S("ok", `"deployments"`)}]              ${S("sys", "deployments?")}  ${S("ok", "yes")}
+${S("sys", "one rule matches completely:")}  ${S("ok", "allow")}`,
+      `${S("ok", "HTTP/1.1 200 OK")}
+{"kind":"DeploymentList","apiVersion":"apps/v1","items":[ … ]}
+${S("sys", "kubectl prints:")}
+NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+web    1/1     1            1           2m
+${S("sys", "reads skip admission control: authorization was the last gate")}`,
+      `${S("sys", "# rolebinding.yml, as applied")}
+subjects:
+- kind: User
+  name: ${S("bad", "Sky")}                    ${S("sys", "# the authenticated name is  sky")}
+${S("sys", "$ kubectl get deployments -n shield --as sky")}
+${S("bad", `Error from server (Forbidden): deployments.apps is forbidden: User "sky"`)}
+${S("bad", `cannot list resource "deployments" in API group "apps" in the namespace "shield"`)}
+${S("sys", "no error when the binding was created: any string is a valid subject")}`,
+      `${S("sys", "$ kubectl -n shield get rolebinding read-deployments -o yaml | grep -A3 subjects")}
+${S("sys", "fix the file:")}
+  name: ${S("ok", "sky")}
+${S("sys", "$ kubectl apply -f rolebinding.yml")}
+rolebinding.rbac.authorization.k8s.io/read-deployments configured
+${S("sys", "$ kubectl auth can-i list deployments -n shield --as sky")}
+${S("ok", "yes")}`,
+      `kind: ${S("spec", "ClusterRole")}                    ${S("sys", "# defined once, no namespace")}
+metadata: { name: read-deployments }
+rules: [ { verbs: [get, watch, list], apiGroups: [apps], resources: [deployments] } ]
+---
+kind: RoleBinding                    ${S("sys", "# one per Namespace that should get it")}
+metadata: { name: read-deployments, namespace: ${S("spec", "shield")} }
+roleRef:  { kind: ${S("spec", "ClusterRole")}, name: read-deployments, apiGroup: rbac.authorization.k8s.io }
+${S("sys", "sky: list deployments in shield  yes · in default  no")}`,
+      `${S("sys", "your kind / kubeadm admin kubeconfig:")}
+  client certificate   ${S("ok", "O = kubeadm:cluster-admins, CN = kubernetes-admin")}
+${S("sys", "$ kubectl describe clusterrolebinding kubeadm:cluster-admins")}
+  Role:      ClusterRole/cluster-admin
+  Subjects:  Group  ${S("ok", "kubeadm:cluster-admins")}
+${S("sys", "$ kubectl describe clusterrole cluster-admin")}
+  Resources  ${S("spec", "*.*")}   Verbs  ${S("spec", "[*]")}        ${S("sys", "# everything, in every Namespace")}`,
+      `${S("sys", "$ kubectl create clusterrolebinding sky-admin --clusterrole=cluster-admin --user=sky")}
+${S("sys", "$ kubectl auth can-i '*' '*' -A --as sky")}
+${S("bad", "yes")}
+${S("sys", "$ kubectl auth can-i list secrets -n kube-system --as sky")}
+${S("bad", "yes")}
+${S("sys", "$ kubectl auth can-i delete namespaces --as sky")}
+${S("bad", "yes")}`,
+      `${S("sys", "$ kubectl get clusterrolebindings -o wide | grep cluster-admin")}
+${S("sys", "$ kubectl delete clusterrolebinding sky-admin")}
+clusterrolebinding.rbac.authorization.k8s.io "sky-admin" deleted
+${S("sys", "$ kubectl auth can-i --list -n shield --as sky | grep -v selfsubject")}
+deployments.apps     []     []     ${S("ok", "[get watch list]")}
+${S("sys", "$ kubectl auth can-i list secrets -n kube-system --as sky")}
+${S("ok", "no")}`,
+    ];
+    K8sLab.scene($("rbac-scene"), {
+      id: "rbac", label: "The user sky with kubectl outside the cluster; in the cluster the RBAC authorizer of the API server, the Namespace shield with a RoleBinding, a Role and its Deployments, and cluster-wide a ClusterRoleBinding and a ClusterRole",
+      size: { w: 624, h: 540 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["authz", "ns", "crb", "crole"] },
+        { id: "ns", label: "Namespace shield", members: ["rb", "role", "dep"] },
+      ],
+      nodes: [
+        { id: "user", x: 90, y: 44, kind: "plumbing", icon: "user", label: "sky", sub: "kubectl, authenticated", labelAt: "right" },
+        { id: "authz", x: 90, y: 236, kind: "plumbing", icon: "apiserver", label: "API server", sub: "RBAC authorizer" },
+        { id: "rb", x: 250, y: 236, kind: "spec", icon: "doc", label: "RoleBinding", sub: "read-deployments" },
+        { id: "role", x: 400, y: 236, kind: "spec", icon: "table", label: "Role", sub: "read-deployments" },
+        { id: "dep", x: 540, y: 236, kind: "workload", icon: "deployment", label: "Deployments", sub: "in shield" },
+        { id: "crb", x: 250, y: 440, kind: "spec", icon: "doc", label: "ClusterRoleBinding", sub: "cluster-wide" },
+        { id: "crole", x: 400, y: 440, kind: "spec", icon: "table", label: "ClusterRole", sub: "cluster-wide" },
+      ],
+      wires: [
+        { id: "u-az", from: "user", to: "authz", both: true, labelAt: 0.3, labelOffset: [44, 0] },
+        { id: "az-rb", from: "authz", to: "rb", labelOffset: [0, -12] },
+        { id: "rb-role", from: "rb", to: "role", labelOffset: [0, -12] },
+        { id: "role-dep", from: "role", to: "dep", labelOffset: [0, -12] },
+        { id: "rb-crole", from: "rb", to: "crole", dashed: true, labelAt: 0.55, labelOffset: [-34, 0] },
+        { id: "az-crb", from: "authz", to: "crb", labelAt: 0.55, labelOffset: [-30, 0] },
+        { id: "crb-crole", from: "crb", to: "crole", labelOffset: [0, -12] },
+        { id: "crole-dep", from: "crole", to: "dep", labelAt: 0.5, labelOffset: [38, 0] },
+      ],
+      packets: {
+        ask: { kind: "plumbing", label: "the question: may this user do this?" },
+        rule: { kind: "spec", label: "a binding or a rule being followed" },
+        ok: { kind: "actual", label: "allowed" },
+        no: { kind: "fail", label: "refused, or too much power" },
+      },
+      metrics: [
+        { id: "verb", label: "Verb" },
+        { id: "match", label: "Rule match" },
+        { id: "code", label: "HTTP answer" },
+        { id: "reach", label: "Reach" },
+      ],
+      detailTitle: "What is checked", detailClass: "wire",
+      state: { nodes: { crb: hide, crole: hide } },
+      steps: [
+        { name: "Ask", title: "An authenticated request arrives",
+          body: ["<code>sky</code> runs <code>kubectl get deployments -n shield</code>. Authentication has already turned his credential into a name.", "The authorizer gets a short question: user, verb, API group, resource, Namespace.", "It never sees the certificate or the token, and it does not look inside any object."],
+          changes: [["+", "a question: may <code>sky</code> <code>list</code> <code>deployments.apps</code> in <code>shield</code>?"]],
+          metrics: nums("list", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["user", "authz"], cycle: 6, flows: [{ wire: "u-az", packet: "ask", once: true, period: 1.5 }] } },
+        { name: "Bindings", title: "Which bindings name this user?",
+          body: ["RBAC collects the bindings that list <code>sky</code>, or a group he is in, as a subject.", "For a request in <code>shield</code> that means the RoleBindings of <code>shield</code>, plus all ClusterRoleBindings.", "It finds the RoleBinding <code>read-deployments</code>: \"RoleBindings bind them to users\"."],
+          changes: [["~", "found: RoleBinding <code>shield/read-deployments</code>, subject <code>sky</code>"]],
+          metrics: nums("list", "–", "–", "–"), detail: DETAIL[1],
+          state: { focus: ["authz", "rb"], nodes: { rb: { badge: "subject: sky", badgeTone: "actual" } }, wires: { "az-rb": { label: "who is bound?", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "az-rb", packet: "ask", once: true, period: 1.3 }] } },
+        { name: "Rules", title: "Does one rule of the role match?",
+          body: ["The binding's <code>roleRef</code> leads to the Role. The Role has one rule.", "A rule matches only if the verb <b>and</b> the API group <b>and</b> the resource are all in it: <code>list</code>, <code>apps</code>, <code>deployments</code>. All three are.", "One matching rule is enough. The explainer in section 5 lets you change each part."],
+          changes: [["~", "rule 1 of Role <code>read-deployments</code> matches"]],
+          metrics: nums("list", "yes", "–", "shield"), detail: DETAIL[2],
+          state: { focus: ["rb", "role", "dep"], nodes: { rb: { badge: "subject: sky", badgeTone: "actual" }, role: { badge: "rule matches", badgeTone: "actual" } },
+            wires: { "rb-role": { label: "roleRef", narrow: { label: "" } }, "role-dep": { label: "get watch list", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "rb-role", packet: "rule", once: true, period: 1.2 }, { wire: "role-dep", packet: "rule", once: true, delay: 1.3, period: 1.2 }] } },
+        { name: "Allowed", title: "Allowed: 200 OK",
+          body: ["The authorizer answers \"allow\". For a read, that was the last gate: the API server fetches the Deployments and returns them.", "The same question with <code>delete</code>, with <code>pods</code>, or in the Namespace <code>default</code> finds no matching rule: 403.", "Nobody wrote \"sky may not delete\". There was simply no rule that says he may."],
+          changes: [["~", "<code>sky</code> sees the Deployments of <code>shield</code>"]],
+          metrics: nums("list", "yes", "200", "shield"), detail: DETAIL[3],
+          state: { focus: ["user", "authz", "dep"], nodes: { authz: { badge: "allow", badgeTone: "actual" }, role: { badge: "rule matches", badgeTone: "actual" } }, wires: { "u-az": { label: "200 OK", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "-u-az", packet: "ok", once: true, period: 1.5 }] } },
+        { name: "Typo", tag: "problem", title: "Break it: the subject is \"Sky\"",
+          body: ["The RoleBinding was written with <code>name: Sky</code>. The certificate says <code>sky</code>.", "Subjects are plain strings, compared exactly. RBAC finds no binding for <code>sky</code>, so there are no rules to match: 403.", "Nothing warned when the binding was created: Kubernetes has no list of users to check against."],
+          changes: [["!", "<code>User \"sky\" cannot list resource \"deployments\" …</code>"]],
+          metrics: nums("list", bad("no"), bad("403"), "–"), detail: DETAIL[4],
+          state: { focus: ["user", "authz", "rb"], nodes: { rb: { tone: "fail", badge: "subject: Sky", badgeTone: "fail" }, authz: { badge: "no binding found", badgeTone: "fail" } },
+            wires: { "az-rb": { tone: "fail", cut: true, label: "no match", narrow: { label: "" } }, "u-az": { tone: "fail", label: "403", narrow: { label: "" } } },
+            flows: [{ wire: "u-az", packet: "ask", count: 1, period: 2.6 }, { wire: "-u-az", packet: "no", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Rename", tag: "fix", title: "Fix: the exact authenticated name",
+          body: ["Read the binding's subjects and compare them with the name in the 403 message (or with <code>kubectl auth whoami</code>, run as that user).", "Correct the name and apply. Subjects may be changed in place.", "<code>kubectl auth can-i list deployments -n shield --as sky</code> answers <code>yes</code>."],
+          changes: [["~", "subject <code>Sky</code> → <code>sky</code>"], ["~", "403 → 200"]],
+          metrics: nums("list", "yes", "200", "shield"), detail: DETAIL[5],
+          state: { focus: ["user", "authz", "rb", "role"], nodes: { rb: { badge: "subject: sky", badgeTone: "actual" }, role: { badge: "rule matches", badgeTone: "actual" } },
+            flows: [{ path: ["u-az", "az-rb", "rb-role"], packet: "ask", count: 1, period: 3 }] } },
+        { name: "Reuse", tag: "technique", title: "Define once, bind per Namespace",
+          body: ["Ten teams need the same read-only role in ten Namespaces. Ten identical Roles would drift apart.", "The book's pattern: one <b>ClusterRole</b> <code>read-deployments</code>, and in each Namespace a small <b>RoleBinding</b> that points at it.", "The RoleBinding keeps the grant inside its Namespace. <code>sky</code> still cannot list Deployments in <code>default</code>."],
+          changes: [["+", "ClusterRole <code>read-deployments</code>"], ["~", "the RoleBinding's <code>roleRef.kind</code>: <code>ClusterRole</code>"]],
+          metrics: nums("list", "yes", "200", "shield"), detail: DETAIL[6],
+          state: { focus: ["rb", "crole", "dep", "authz"], nodes: { crole: { hidden: false, sub: "read-deployments", badge: "defined once", badgeTone: "spec" }, rb: { badge: "roleRef: ClusterRole", badgeTone: "spec" } },
+            wires: { "rb-crole": { label: "roleRef", narrow: { label: "" } }, "crole-dep": { label: "in shield only", narrow: { label: "" } } },
+            flows: [{ path: ["az-rb", "rb-crole", "crole-dep"], packet: "rule", count: 1, period: 3.2 }] } },
+        { name: "Admin", tag: "idea", title: "Why you are admin: the same chain, cluster-wide",
+          body: ["Your own kubeconfig holds a certificate for the user <code>kubernetes-admin</code> in the group <code>kubeadm:cluster-admins</code>.", "A <b>ClusterRoleBinding</b> gives that group the <b>ClusterRole</b> <code>cluster-admin</code>: all verbs on all resources. A ClusterRoleBinding has no Namespace, so it reaches everywhere.", "The book's Figure 14.3 shows this chain with Docker Desktop's group <code>system:masters</code>; section 7 explains the difference."],
+          changes: [["~", "user: <code>kubernetes-admin</code>, group <code>kubeadm:cluster-admins</code>"]],
+          metrics: nums("*", "yes", "200", "everything"), detail: DETAIL[7],
+          state: { focus: ["user", "authz", "crb", "crole", "dep"],
+            nodes: { user: { label: "kubernetes-admin", sub: "O=kubeadm:cluster-admins" }, crb: { hidden: false, sub: "kubeadm:cluster-admins", badge: "subject: the group", badgeTone: "actual" }, crole: { hidden: false, sub: "cluster-admin", badge: "*.* [*]", badgeTone: "spec" }, dep: { label: "Everything", sub: "all Namespaces" } },
+            groups: { ns: { label: "Every Namespace" } },
+            wires: { "az-crb": { label: "who is bound?", narrow: { label: "" } }, "crb-crole": { label: "roleRef", narrow: { label: "" } }, "crole-dep": { label: "all verbs", narrow: { label: "" } } },
+            flows: [{ path: ["u-az", "az-crb", "crb-crole", "crole-dep"], packet: "rule", count: 1, period: 3.6 }] } },
+        { name: "Too wide", tag: "problem", title: "Break it: cluster-admin \"to make it work\"",
+          body: ["<code>sky</code> hit a 403 on a Friday. Someone ran <code>kubectl create clusterrolebinding sky-admin --clusterrole=cluster-admin --user=sky</code>.", "The 403 is gone. So is every limit: <code>sky</code>, and anyone who gets his credential, can read all Secrets and delete any Namespace.", "No request fails, so nobody notices. This is the most common RBAC failure in real clusters."],
+          changes: [["!", "<code>sky</code> has all verbs on all resources, everywhere"]],
+          metrics: nums("*", "yes", "200", bad("everything")), detail: DETAIL[8],
+          state: { focus: ["user", "authz", "crb", "crole", "dep"],
+            nodes: { crb: { hidden: false, tone: "fail", sub: "sky-admin", badge: "subject: sky", badgeTone: "fail" }, crole: { hidden: false, sub: "cluster-admin", badge: "*.* [*]", badgeTone: "fail" }, dep: { label: "Everything", sub: "all Namespaces" } },
+            groups: { ns: { label: "Every Namespace", tone: "fail" } },
+            wires: { "crb-crole": { tone: "fail", label: "roleRef", narrow: { label: "" } }, "crole-dep": { tone: "fail", label: "all verbs", narrow: { label: "" } } },
+            flows: [{ path: ["u-az", "az-crb", "crb-crole", "crole-dep"], packet: "no", count: 2, period: 3.6 }] } },
+        { name: "Narrow", tag: "fix", title: "Fix: delete the binding, grant what the 403 named",
+          body: ["List who holds <code>cluster-admin</code> and delete the binding that should not be there.", "Grant the exact rule from the original 403, in the Namespace it named, with a RoleBinding.", "Check the result from the user's side: <code>kubectl auth can-i --list -n shield --as sky</code>."],
+          changes: [["-", "ClusterRoleBinding <code>sky-admin</code>"], ["~", "<code>sky</code>: read Deployments in <code>shield</code>, nothing else"]],
+          metrics: nums("list", "yes", "200", "shield"), detail: DETAIL[9],
+          state: { focus: ["user", "authz", "rb", "role", "dep"], nodes: { rb: { badge: "subject: sky", badgeTone: "actual" }, role: { badge: "rule matches", badgeTone: "actual" } },
+            wires: { "role-dep": { label: "get watch list", narrow: { label: "" } } },
+            flows: [{ path: ["u-az", "az-rb", "rb-role", "role-dep"], packet: "rule", count: 1, period: 3.4 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "05-02");
+
+  /* ── 5. rule matching: a "👁 See it" explainer (figure kind "html") ──
+     A request (verb, apiGroup, resource, name, namespace) against the rules of the roles bound to the user. Any one rule matching completely = allowed. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const RULESETS = {
+      book: [{ verbs: ["get", "watch", "list"], groups: ["apps"], res: ["deployments"] }],
+      core: [{ verbs: ["get", "watch", "list"], groups: [""], res: ["deployments"] }],
+      two: [{ verbs: ["get", "watch", "list"], groups: ["apps"], res: ["deployments"] }, { verbs: ["get", "list"], groups: [""], res: ["pods", "pods/log"] }],
+      named: [{ verbs: ["get", "watch", "list"], groups: ["apps"], res: ["deployments"], names: ["hive"] }],
+      wild: [{ verbs: ["*"], groups: ["*"], res: ["*"] }],
+    };
+    const has = (list, value) => list.includes("*") || list.includes(value);
+    const model = (S) => {
+      const bound = S.bindNs === "*" || S.bindNs === S.ns;
+      const checks = RULESETS[S.rules].map((rule) => {
+        const verb = has(rule.verbs, S.verb), group = has(rule.groups, S.group), res = has(rule.res, S.res);
+        const name = !rule.names || (S.name !== "" && rule.names.includes(S.name));
+        return { rule, verb, group, res, name, all: verb && group && res && name };
+      });
+      const hit = bound ? checks.findIndex((c) => c.all) : -1;
+      const firstMiss = (c) => (!c.verb ? `verb ${S.verb}` : !c.group ? `apiGroup "${S.group}"` : !c.res ? `resource ${S.res}` : `name ${S.name || "(a list has no single name)"}`);
+      const why = hit >= 0 ? `rule ${hit + 1} matches every part` : !bound ? `no binding gives sky a role in the Namespace ${S.ns}` : checks.length === 1 ? `the rule does not contain ${firstMiss(checks[0])}` : "no rule matches every part";
+      return { bound, checks, hit, allowed: hit >= 0, verdict: hit >= 0 ? "allowed" : "403 Forbidden", why };
+    };
+    const quote = (list) => `[${list.map((v) => `"${v}"`).join(", ")}]`;
+    K8sLab.explain($("match-rule"), {
+      says: `RBAC allows a request when <b>one</b> rule, of a role that a binding gives you <b>in that Namespace</b>, contains the request's verb <b>and</b> its API group <b>and</b> its resource. Rules only add; nothing ever subtracts.`,
+      readAloud: ["a request is allowed when a binding gives you a role", { say: "in this Namespace,", key: "scope" }, "and one of its rules has", { say: "the verb", key: "verb" }, "and", { say: "the API group", key: "group" }, "and", { say: "the resource,", key: "res" }, "and", { say: "the name, if the rule lists names;", key: "name" }, "otherwise", { say: "403", key: "deny" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("spec", "verbs"), name: "the actions", key: "verb", means: "<code>get</code> <code>list</code> <code>watch</code> <code>create</code> <code>update</code> <code>patch</code> <code>delete</code> <code>deletecollection</code>. kubectl sub-commands are not verbs: <code>kubectl get deployments</code> (all of them) is <code>list</code>.", example: `["get", "watch", "list"]` },
+        { symbol: P("spec", "apiGroups"), name: "where the resource is defined", key: "group", means: "<code>\"\"</code> = the core group. Deployments: <code>apps</code>.", example: `["apps"]` },
+        { symbol: P("spec", "resources"), name: "the resource type", key: "res", means: "Plural, lower case. A subresource is its own entry: <code>deployments/scale</code>.", example: `["deployments"]` },
+        { symbol: P("spec", "resourceNames"), name: "optional: only these objects", key: "name", means: "Absent = every object of the type.", example: `["hive"]` },
+        { symbol: P("plumbing", "the binding's Namespace"), name: "where the grant applies", key: "scope", means: "A RoleBinding grants in its own Namespace. A ClusterRoleBinding grants everywhere.", example: "shield" },
+        { symbol: P("fail", "403"), name: "Forbidden", key: "deny", means: "No rule matched. There is no deny rule: absence is the refusal.", example: "delete" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> inside one rule the lists are joined by <b>AND</b> (verb and group and resource); the rules, and the roles of all your bindings, are joined by <b>OR</b>.`,
+      parts: [
+        { key: "scope", fig: "bind", means: "First question: does any binding apply here?", depends: "the binding's kind and Namespace" },
+        { key: "verb", fig: "rules", means: "The action asked for.", depends: "the HTTP method, and whether one object or a collection is addressed" },
+        { key: "group", fig: "rules", means: "Part of the URL.", depends: "the resource's API group" },
+        { key: "res", fig: "rules", means: "Part of the URL.", depends: "the resource type and subresource" },
+        { key: "name", fig: "rules", means: "Only checked when the rule lists names.", depends: "the object's name in the URL" },
+        { key: "deny", fig: "verdict", means: "The default answer.", depends: "nothing matching" },
+      ],
+      figureTitle: "Match it",
+      figure: { kind: "html", label: "A request's verb, API group, resource and Namespace, compared with each rule of the role bound to the user sky; and the answer",
+        data: () => ({ cmd: "kubectl get deployments -n shield", verb: "list", group: "apps", res: "deployments", name: "", ns: "shield", bindNs: "shield", rules: "book" }),
+        stages: ["request", "bind", "rules", "verdict"],
+        render: (S, shown, h) => {
+          const M = model(S);
+          const mark = (ok, text) => `<span class="rm-mark ${ok ? "y" : "n"}">${ok ? "✓" : "✗"}</span> ${h.esc(text)}`;
+          return h.cmd(`${S.cmd}    # as sky`)
+            + h.cards([h.card({ fig: "request", at: 1, title: "1 · the request", kind: "plumbing", state: shown < 1 ? "off" : "in",
+                lines: [`verb: <b>${h.esc(S.verb)}</b>`, `apiGroup: <b>"${h.esc(S.group)}"</b>`, `resource: <b>${h.esc(S.res)}</b>`].concat(S.name ? [`name: <b>${h.esc(S.name)}</b>`] : []).concat([`namespace: <b>${h.esc(S.ns)}</b>`]) })])
+            + h.row({ fig: "bind", at: 2, n: 2, label: S.bindNs === "*" ? "ClusterRoleBinding → sky" : `RoleBinding in ${h.esc(S.bindNs)} → sky`, kind: "spec", state: shown < 2 ? "off" : M.bound ? "win" : "bad",
+                value: M.bound ? "applies to this request" : `does not apply in <code>${h.esc(S.ns)}</code>: no rules to check` })
+            + (shown >= 3 ? h.title(`rules of the bound role (${M.checks.length})`) + h.cards(M.checks.map((c, k) => h.card({ fig: "rules", at: 3, title: `rule ${k + 1}`, kind: "spec", state: !M.bound ? "off" : c.all ? "in" : "bad",
+                lines: [mark(c.verb, `verbs: ${quote(c.rule.verbs)}`), mark(c.group, `apiGroups: ${quote(c.rule.groups)}`), mark(c.res, `resources: ${quote(c.rule.res)}`)].concat(c.rule.names ? [mark(c.name, `resourceNames: ${quote(c.rule.names)}`)] : []),
+                note: !M.bound ? "not reached" : c.all ? "every part matches" : "one ✗ is enough: this rule says nothing" }))) : "")
+            + (shown >= 4 ? h.out({ fig: "verdict", at: 4, tone: M.allowed ? undefined : "bad", html: `<b>${M.verdict}</b>`, note: M.why }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { verdict: M.verdict, "verdict.before": B.verdict, why: M.why, n: M.checks.length }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "answer", kind: M.allowed ? "actual" : "fail", value: M.verdict, before: B ? B.verdict : undefined }]; } },
+      steps: [
+        { stage: "request", title: "The request", html: `What the authorizer is asked: <code>{verb}</code> on <code>{res}</code> in the group <code>"{group}"</code>, Namespace <code>{ns}</code>.` },
+        { stage: "bind", title: "A binding that applies?", html: `Bindings are checked first. Without one, no rule is even read.` },
+        { stage: "rules", title: "Rule by rule", html: `{n} rule(s). Each part of a rule must contain the request's value.` },
+        { stage: "verdict", title: "The answer", html: `<b>{verdict}</b>: {why}.` },
+      ],
+      whatIf: [
+        { label: "kubectl delete deployment hive", set: { cmd: "kubectl delete deployment hive -n shield", verb: "delete", name: "hive" }, step: 3, html: `The verb <code>delete</code> is not in the rule: <b>{verdict}</b> (before: {verdict.before}). Nobody wrote "deny delete"; no rule allows it.` },
+        { label: "kubectl get pods", set: { cmd: "kubectl get pods -n shield", group: "", res: "pods" }, step: 3, html: `Pods are in the core group <code>""</code> and are another resource: two ✗. <b>{verdict}</b>.` },
+        { label: "the same command in -n default", set: { cmd: "kubectl get deployments -n default", ns: "default" }, step: 3, html: `The RoleBinding lives in <code>shield</code>. In <code>default</code> it does not apply, so the rule is never read: <b>{verdict}</b>.` },
+        { label: "kubectl scale deployment hive", set: { cmd: "kubectl scale deployment hive --replicas=3 -n shield", verb: "patch", res: "deployments/scale", name: "hive" }, step: 3, html: `Scaling writes the <b>subresource</b> <code>deployments/scale</code> with <code>patch</code>. Neither is in the rule: <b>{verdict}</b>.` },
+        { label: "the rule says apiGroups: [\"\"]", set: { rules: "core" }, step: 3, html: `A common slip: Deployments are in <code>apps</code>, not in the core group. The rule matches nothing: <b>{verdict}</b>, with no error when the Role was applied.` },
+        { label: "a second rule is added (pods)", set: { rules: "two", cmd: "kubectl get pods -n shield", group: "", res: "pods" }, step: 3, html: `Rules add up. Rule 1 still says nothing about Pods; rule 2 matches: <b>{verdict}</b>.` },
+        { label: "resourceNames: [\"hive\"], get web", set: { rules: "named", cmd: "kubectl get deployment web -n shield", verb: "get", name: "web" }, step: 3, html: `The rule is limited to the object <code>hive</code>. A request for <code>web</code>: <b>{verdict}</b>.` },
+        { label: "bound with a ClusterRoleBinding", set: { bindNs: "*", cmd: "kubectl get deployments -n default", ns: "default" }, step: 3, html: `The same rules, bound cluster-wide: now they apply in every Namespace. <b>{verdict}</b> in <code>default</code> too.` },
+        { label: "the all-* rule, delete a Secret", set: { rules: "wild", cmd: "kubectl delete secret db-pass -n shield", verb: "delete", group: "", res: "secrets", name: "db-pass" }, step: 3, html: `Three wildcards match anything: <b>{verdict}</b>. The book: "you probably shouldn't create rules like this."` },
+      ],
+      whatIfReset: "Back to the book's Role and sky's get",
+      whatIfHint: "Pick a request or change the rule. Watch which part gets the ✗.",
+      why: [
+        `<b>Why no deny rules?</b> With allow and deny you must know the order in which rules are evaluated. With allow only, order never matters: the answer is "does any rule match?". The book: this "makes Kubernetes RBAC much simpler to implement and troubleshoot."`,
+        `<b>Why does the rule speak of groups and resources, not kinds?</b> Because the authorizer only sees the request's URL and method, not the object. <code>/apis/apps/v1/namespaces/shield/deployments</code> is group <code>apps</code>, resource <code>deployments</code>.`,
+        `<b>Why is a wrong word not an error?</b> New resource types can be installed at any time (lesson 05-05), so the API server cannot reject a name it does not know yet.`,
+      ],
+      again: [
+        { href: "#rbac-3", label: "Scene, step 3", note: "the same match, in the request's path." },
+        { href: "#can-i", label: "kubectl auth can-i", note: "ask the real authorizer the same question." },
+        { href: "05-04-api-server-rest.html#url-builder", label: "05-04: the URL builder", note: "where group and resource sit in the path." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

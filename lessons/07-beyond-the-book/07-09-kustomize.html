@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-09 · Kustomize: overlays without templates</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The objects in the cluster: blue. The YAML you write (base, overlays, patches): orange.
+       Applied and rolled out: green. kubectl and the API server: gray. Red only where config is stale or a build fails. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 09 · ~45 min</span>
+  <h1>Kustomize: overlays without templates</h1>
+  <p class="lede">Dev, test and prod run the same app with small differences: replicas, an image tag, a log level. <b>Kustomize</b> keeps one set of plain YAML (the <b>base</b>) and a small folder per environment (an <b>overlay</b>) that says only what differs.
+    No template language, no new tool: it is built into <code>kubectl</code>.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the objects in the cluster</span>
+    <span class="chip c-spec">desired state: base, overlays, patches</span>
+    <span class="chip c-actual">actual state: applied, rolled out</span>
+    <span class="chip c-plumbing">plumbing: kubectl (with Kustomize inside), the API server</span>
+    <span class="chip c-fail">failure: stale config, a build that fails</span>
+  </div>
+  <p class="muted small">Beyond the book. The book tells the dev / test / prod story to explain why configuration is kept apart from the image (<a href="../04-state-and-config/04-03-configmaps.html#why">04-03</a>) and does not show how to manage three variants of the same YAML; here in full.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="kust-flow">1. See it: one base, two overlays</h2>
+  <div class="card">
+    <div id="kust-scene"></div>
+    <p class="muted small">The base and the overlays are folders in your repository. <code>kubectl</code> builds one environment's final YAML on your machine and then applies it like any other file.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Base</h4><p>Ordinary, valid manifests plus a <code>kustomization.yaml</code> that lists them. You could <code>kubectl apply -f</code> them as they are.</p></div>
+    <div class="card"><h4>Overlay</h4><p>A folder with its own <code>kustomization.yaml</code>: "take that base, then change these things". One per environment.</p></div>
+    <div class="card"><h4>Build</h4><p>Base + overlay → final YAML. Nothing in the base is edited; the result exists only in the output.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>The book's chapter 12: three environments, each with its own settings. Decoupling config from the image fixed "three images". It left "three copies of the YAML": copy the folder per environment and they drift apart with every change.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Templates (<a href="07-08-helm.html">07-08</a>) solve it by turning YAML into a program. Kustomize takes the other road: the base stays real YAML that tools can read and validate, and each difference is a small, declared edit.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p><code>kubectl apply -k</code> in project READMEs. Argo CD and Flux (<a href="07-12-gitops.html">07-12</a>) render Kustomize natively: Flux's main object is even called <code>Kustomization</code>. Many projects publish their install manifests as a kustomization.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="layout">3. The layout and the two files that matter</h2>
+  <pre class="code">app/
+├── base/
+│   ├── kustomization.yaml
+│   ├── deployment.yaml          <span class="cm"># plain YAML: Deployment web, 1 replica, image nginx</span>
+│   └── service.yaml
+└── overlays/
+    ├── dev/
+    │   └── kustomization.yaml   <span class="cm"># base + namespace dev + prefix dev-</span>
+    └── prod/
+        ├── kustomization.yaml   <span class="cm"># base + namespace prod + 5 replicas + pinned image + resources</span>
+        └── resources-patch.yaml</pre>
+  <p class="code-label">base/kustomization.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">resources</span>:                  <span class="cm"># the files (or folders, or URLs) this kustomization is made of</span>
+- deployment.yaml
+- service.yaml
+<span class="k">configMapGenerator</span>:         <span class="cm"># makes a ConfigMap from literals or files (section 6)</span>
+- <span class="k">name</span>: web-config
+  <span class="k">literals</span>:
+  - LOG_LEVEL=info</pre>
+  <p class="code-label">overlays/prod/kustomization.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">resources</span>:
+- ../../base                 <span class="cm"># a folder with its own kustomization.yaml</span>
+<span class="k">namespace</span>: prod              <span class="cm"># set metadata.namespace on everything</span>
+<span class="k">namePrefix</span>: prod-            <span class="cm"># web → prod-web (references are rewritten too)</span>
+<span class="k">labels</span>:
+- <span class="k">pairs</span>: { env: prod }
+<span class="k">replicas</span>:
+- { name: web, count: 5 }
+<span class="k">images</span>:
+- { name: nginx, newTag: "1.27.3" }
+<span class="k">patches</span>:
+- <span class="k">path</span>: resources-patch.yaml</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>apiVersion · kind</td><td>marks the file as a Kustomization</td><td>may be left out</td><td>This file is read by kubectl on your machine. It is <b>never</b> sent to the cluster and is not a Kubernetes object.</td></tr>
+      <tr><td>resources</td><td>manifests, other kustomization folders, or remote URLs to include</td><td>none</td><td>The file must be named <code>kustomization.yaml</code>. A file that exists in the folder but is not listed here is ignored: the classic "my new Service is not deployed".</td></tr>
+      <tr><td>namespace</td><td>sets the Namespace of every namespaced object</td><td>unchanged</td><td>Does not <b>create</b> the Namespace: add a Namespace manifest to <code>resources</code> or create it first.</td></tr>
+      <tr><td>namePrefix · nameSuffix</td><td>adds text to every object's name</td><td>none</td><td>Kustomize also fixes the references it knows: a Deployment's <code>configMapRef</code>, a Service name in an Ingress backend.</td></tr>
+      <tr><td>labels</td><td>adds labels to every object</td><td>none</td><td><code>includeSelectors: true</code> also adds them to selectors. A Deployment's selector is immutable (<a href="../02-workloads/02-06-deployment-theory.html">02-06</a>): never add selector labels to an app that is already running. The older <code>commonLabels</code> always touched selectors.</td></tr>
+      <tr><td>commonAnnotations</td><td>adds annotations to every object</td><td>none</td><td></td></tr>
+      <tr><td>replicas</td><td>sets <code>spec.replicas</code> of a named workload</td><td>unchanged</td><td>A shortcut for the most common patch. <code>name</code> is the name in the base, before prefixes.</td></tr>
+      <tr><td>images</td><td>changes an image's name, tag or digest wherever it is used</td><td>unchanged</td><td><code>name</code> matches the image name in the base (without tag). <code>newName</code>, <code>newTag</code>, <code>digest</code>. Quote tags: <code>1.30</code> unquoted is the number 1.3.</td></tr>
+      <tr><td>patches</td><td>partial edits of single objects (section 5)</td><td>none</td><td></td></tr>
+      <tr><td>configMapGenerator · secretGenerator</td><td>build ConfigMaps and Secrets from literals, env files or files</td><td>none</td><td>Names get a content hash (section 6). <code>generatorOptions.disableNameSuffixHash: true</code> switches that off.</td></tr>
+      <tr><td>components</td><td>reusable optional pieces that several overlays can switch on</td><td>none</td><td>"With TLS", "with monitoring": a mix-in, where a base is a foundation.</td></tr>
+      <tr><td>replacements</td><td>copies a field's value from one object into fields of others</td><td>none</td><td>The successor of <code>vars</code>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Older files use <code>bases:</code> (now part of <code>resources</code>), <code>patchesStrategicMerge:</code> and <code>patchesJson6902:</code> (now <code>patches</code>), <code>commonLabels:</code> (now <code>labels</code>) and <code>vars:</code> (now <code>replacements</code>). Kustomize 5 still reads them and prints a deprecation warning.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="commands">4. The commands: built into kubectl</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Command</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl kustomize overlays/prod</td><td>builds and prints the final YAML. Nothing is sent</td><td>Always look first. The standalone binary says <code>kustomize build overlays/prod</code>.</td></tr>
+      <tr><td>kubectl apply -k overlays/prod</td><td>builds, then applies</td><td><code>-k</code> = <code>--kustomize</code>. It takes a <b>folder</b>; <code>-f</code> takes files. Not both at once.</td></tr>
+      <tr><td>kubectl diff -k overlays/prod</td><td>builds, then shows the difference to the live cluster</td><td>The review step before every apply (<a href="../01-big-picture/01-03-declarative-model.html">01-03</a>).</td></tr>
+      <tr><td>kubectl get -k · describe -k · delete -k</td><td>the same build, used as the list of objects to show or delete</td><td><code>delete -k</code> removes exactly what the overlay would create.</td></tr>
+      <tr><td>kubectl version</td><td>prints <code>Kustomize Version: v5.…</code> next to the client version</td><td>kubectl has carried Kustomize since 1.14. The standalone <code>kustomize</code> binary is usually a little newer and has extra commands (<code>kustomize edit set image …</code>).</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="patches">5. Patches: change one object a little</h2>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>Strategic merge patch</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A piece of YAML that looks like the object, with only the fields to change. Kustomize finds the target by <code>apiVersion</code>, <code>kind</code> and <code>metadata.name</code>.</dd>
+        <dt>How</dt><dd>Maps are merged. Lists that have a merge key are merged by it: <code>containers</code> by <code>name</code>. Other lists are replaced whole.</dd>
+        <dt>Where</dt><dd>Adding resources, env variables, a sidecar, a toleration.</dd>
+        <dt>Not for</dt><dd>Removing one item from a plain list, or changing an object without naming a field: use a JSON patch.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-spec">
+      <h4>JSON 6902 patch</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A list of operations: <code>add</code>, <code>remove</code>, <code>replace</code>, each with a <code>path</code> into the object.</dd>
+        <dt>How</dt><dd>Needs a <code>target</code> (kind and name, or a label selector) because the patch itself names no object.</dd>
+        <dt>Where</dt><dd>Exact surgery: remove the third argument, replace one value, patch many objects at once with a selector.</dd>
+        <dt>Not for</dt><dd>Readability. <code>/spec/template/spec/containers/0/args/2</code> breaks when someone reorders the list.</dd>
+      </dl>
+    </div>
+  </div>
+  <p class="code-label">both kinds, in one overlay</p>
+  <pre class="code"><span class="cm"># resources-patch.yaml: a strategic merge patch</span>
+<span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web                       <span class="cm"># the name in the base, before any prefix</span>
+<span class="k">spec</span>:
+  <span class="k">template</span>:
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: web                   <span class="cm"># the merge key: "the container called web"</span>
+        <span class="k">resources</span>:
+          <span class="k">requests</span>: { cpu: 100m, memory: 64Mi }
+---
+<span class="cm"># in kustomization.yaml</span>
+<span class="k">patches</span>:
+- <span class="k">path</span>: resources-patch.yaml      <span class="cm"># strategic merge: the target is named inside the file</span>
+- <span class="k">target</span>:                         <span class="cm"># JSON 6902: the target is named here</span>
+    <span class="k">kind</span>: Deployment
+    <span class="k">name</span>: web
+  <span class="k">patch</span>: |-
+    - op: replace
+      path: /spec/template/spec/terminationGracePeriodSeconds
+      value: 60</pre>
+  <p class="muted small">A patch can be a file (<code>path:</code>) or inline text (<code>patch: |-</code>). Leave the container's <code>name</code> out of a strategic merge patch and the build fails or, with other list types, your patch replaces the whole list.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="generators">6. Generators: a config change becomes a rollout</h2>
+  <p>Lesson <a href="../04-state-and-config/04-03-configmaps.html#update">04-03</a> ended with a gap: change a ConfigMap, and Pods that read it as environment variables keep the old values until something restarts them. <code>configMapGenerator</code> closes it.</p>
+  <pre class="code"><span class="k">configMapGenerator</span>:
+- <span class="k">name</span>: web-config
+  <span class="k">literals</span>:                  <span class="cm"># KEY=value pairs</span>
+  - LOG_LEVEL=info
+  <span class="k">files</span>:                     <span class="cm"># a whole file as one key (key = file name)</span>
+  - nginx.conf
+  <span class="k">envs</span>:                      <span class="cm"># a KEY=value file: every line becomes a key</span>
+  - settings.env</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl kustomize base | grep -B2 -A6 'kind: ConfigMap'
+<span class="out">apiVersion: v1
+data:
+  LOG_LEVEL: info
+kind: ConfigMap
+metadata:
+  name: web-config-7gk8c2tm6b          # the name + a hash of the content</span>
+<span class="pr">$ </span>kubectl kustomize base | grep -A2 configMapRef
+<span class="out">        - configMapRef:
+            name: web-config-7gk8c2tm6b  # the Deployment's reference was rewritten</span></pre>
+  <div class="formula wrap rule" id="hash-rule">
+    <span class="eq"><span class="s-spec" data-sym="content">content</span> → <span class="s-plumbing" data-sym="hash">hash</span> → <span class="s-spec" data-sym="name">a new ConfigMap name</span> → <span class="s-workload" data-sym="ref">the Pod template refers to the new name</span> → the Pod template changed → <span class="s-actual" data-sym="roll">rolling update</span></span>
+  </div>
+  <p class="muted small">An overlay can change a base's generated ConfigMap: list the same <code>name</code> with <code>behavior: merge</code> (or <code>replace</code>) and the keys to add or override. <code>secretGenerator</code> works the same way; keep its input files out of Git (<a href="07-12-gitops.html">07-12</a>).</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I promote a version from dev to prod?</h4><p>Change the tag in <code>overlays/prod</code> (by hand, or <code>kustomize edit set image nginx=nginx:1.27.3</code> in CI), open a pull request. The diff is one line; the reviewer sees exactly what prod gets (<a href="07-12-gitops.html">07-12</a>).</p></div>
+    <div class="card"><h4>Why not just three folders of YAML?</h4><p>Every change must be made three times, and nobody can say which differences are intended. With overlays, the differences <b>are</b> the overlay: a short file you can read.</p></div>
+    <div class="card"><h4>Where do the old ConfigMaps go?</h4><p>Nowhere. Each content change makes a new name; <code>kubectl apply -k</code> does not delete the old one. That keeps rollbacks working (the old ReplicaSet still finds its ConfigMap). Clean up with GitOps pruning, or by label.</p></div>
+    <div class="card"><h4>Can an overlay build on an overlay?</h4><p>Yes: <code>resources</code> may point to any kustomization. <code>prod-eu</code> on top of <code>prod</code> on top of <code>base</code>. More than three layers gets hard to follow.</p></div>
+    <div class="card"><h4>Kustomize or Helm?</h4><p>Your own apps with a few differences per environment: Kustomize. Software you hand to others who need many options, or releases with rollback: Helm (<a href="07-08-helm.html">07-08</a>). Combined: render a vendor's chart, then patch it with Kustomize.</p></div>
+    <div class="card"><h4>Does it know my CRDs?</h4><p>It patches any kind as generic YAML. But name-reference fixing and list merge keys are built in only for core kinds: for a custom resource, lists are replaced unless you give Kustomize the type's OpenAPI schema.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What Kustomize is NOT</strong>
+    Not a template engine: no loops, no conditions, no variables to invent. Not a package manager: no releases, no history, no rollback (Git is your history). Not a controller: it runs when you run <code>kubectl</code>. Not a way to delete: an object you remove from the base stays in the cluster until someone deletes it.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: build, diff, apply</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl version --client
+<span class="out">Client Version: v1.37.0
+Kustomize Version: v5.7.1</span>
+<span class="pr">$ </span>kubectl kustomize overlays/dev | grep -E '^kind|name:|namespace:|replicas:|image:'
+<span class="out">kind: ConfigMap
+  name: dev-web-config-7gk8c2tm6b
+  namespace: dev
+kind: Service
+  name: dev-web
+  namespace: dev
+kind: Deployment
+  name: dev-web
+  namespace: dev
+  replicas: 1
+        image: nginx
+            name: dev-web-config-7gk8c2tm6b</span>
+<span class="pr">$ </span>kubectl create namespace dev
+<span class="pr">$ </span>kubectl apply -k overlays/dev
+<span class="out">configmap/dev-web-config-7gk8c2tm6b created
+service/dev-web created
+deployment.apps/dev-web created</span>
+<span class="pr">$ </span>kubectl create namespace prod
+<span class="pr">$ </span>kubectl diff -k overlays/prod            <span class="cm"># everything is new: all lines start with +</span>
+<span class="pr">$ </span>kubectl apply -k overlays/prod
+<span class="pr">$ </span>kubectl get deploy -A -l env
+<span class="out">NAMESPACE   NAME       READY   UP-TO-DATE   AVAILABLE   AGE
+dev         dev-web    1/1     1            1           2m
+prod        prod-web   5/5     5            5           20s</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>kubectl kustomize … | grep</td><td>the final YAML, reduced to the lines an overlay usually changes</td><td>Read the full output once. It is exactly what <code>apply -k</code> sends.</td></tr>
+      <tr><td>ConfigMap first</td><td>Kustomize orders the output: Namespaces and config before the workloads that need them</td><td></td></tr>
+      <tr><td>dev-web-config-7gk8c2tm6b</td><td>prefix + name + hash suffix</td><td>Example hash. Yours depends on the content.</td></tr>
+      <tr><td>-l env</td><td>objects that have the label <code>env</code>, with any value</td><td>The <code>labels</code> field put it on everything.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. The Kustomize version printed depends on your kubectl.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Stale config without the hash</strong>
+    Add <code>generatorOptions: { disableNameSuffixHash: true }</code> to the base, apply the dev overlay (the Deployment now names the plain <code>dev-web-config</code>). Now change <code>LOG_LEVEL=info</code> to <code>debug</code> and apply again.
+    <pre class="code"><span class="pr">$ </span>kubectl apply -k overlays/dev
+<span class="out">configmap/dev-web-config configured
+service/dev-web unchanged
+deployment.apps/dev-web unchanged</span>
+<span class="pr">$ </span>kubectl -n dev exec deploy/dev-web -- printenv LOG_LEVEL
+<span class="out">info                                              # the ConfigMap says debug</span></pre>
+    <code>deployment unchanged</code>: nothing told the Pods to restart. <b>Fix:</b> remove <code>generatorOptions</code>, apply: a new ConfigMap name, <code>deployment.apps/dev-web configured</code>, a rolling update, and <code>printenv</code> says <code>debug</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. A patch that matches nothing</strong>
+    In <code>resources-patch.yaml</code> change <code>metadata.name</code> to <code>prod-web</code> (the name <i>after</i> the prefix).
+    <pre class="code"><span class="pr">$ </span>kubectl kustomize overlays/prod
+<span class="out">error: no matches for Id Deployment.v1.apps/prod-web.[noNs]; failed to find unique target for patch Deployment.v1.apps/prod-web.[noNs]</span></pre>
+    Patches are matched against the base's names; prefixes are added afterwards. The build fails, so nothing wrong reaches the cluster. <b>Fix:</b> <code>name: web</code>.
+  </div>
+  <div class="tryit">
+    <strong>C. A file nobody listed</strong>
+    Create <code>base/ingress.yaml</code> and do not add it to <code>resources</code>. <code>kubectl kustomize base | grep -c Ingress</code> prints 0, with no warning. <b>Fix:</b> list it. A habit that helps: after adding a file, grep the build for its kind.
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete -k overlays/dev
+<span class="pr">$ </span>kubectl delete -k overlays/prod
+<span class="pr">$ </span>kubectl delete namespace dev prod        <span class="cm"># also removes older hashed ConfigMaps</span></pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: what lives in the repository, what kubectl builds, and what lands in which Namespace. Each number is a step of <a href="#kust-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Base</b> = plain manifests + <code>kustomization.yaml</code>. <b>Overlay</b> = "that base, plus these changes". One overlay per environment.</li>
+      <li>Built into kubectl: <code>kubectl kustomize DIR</code> (print), <code>kubectl diff -k DIR</code>, <code>kubectl apply -k DIR</code>, <code>kubectl delete -k DIR</code>.</li>
+      <li>Simple changes have their own fields: <code>namespace</code>, <code>namePrefix</code>, <code>labels</code>, <code>replicas</code>, <code>images</code>.</li>
+      <li><code>patches</code>: strategic merge (YAML shaped like the object, containers matched by <code>name</code>) or JSON 6902 (<code>op</code>, <code>path</code>, <code>value</code> + a <code>target</code>). Match the base's names, not the prefixed ones.</li>
+      <li><code>configMapGenerator</code>: content → hash → new name → references rewritten → rolling update. Old ConfigMaps stay.</li>
+      <li>A file not listed in <code>resources</code> does not exist for Kustomize.</li>
+      <li>No templates, no releases, no controller. Git is the history.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-09_kustomize/</code></strong>
+    You complete a base and two overlays (<code>dev</code>: 1 replica; <code>prod</code>: 3 replicas, a resources patch), read the builds with <code>kubectl kustomize</code>, apply both, then change a config value and watch the generated ConfigMap's new name roll the Pods.
+    Break-its: the hash switched off (stale config), a patch that names the prefixed object, a file missing from <code>resources</code>. <code>check.py</code> reads the Deployments and ConfigMaps in both Namespaces. Nothing to install: Kustomize is inside kubectl.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book does not name Kustomize. Its chapter 12 gives the problem this lesson solves: "Imagine you work for a company with three environments: Dev, Test, Prod … each environment has its own network policies and security policies, as well as its own unique credentials and certificates" (page 177), and answers it for the <b>image</b> with ConfigMaps. This lesson adds the answer for the <b>YAML</b>.
+    Substitution: the book applies single files with <code>kubectl apply -f</code>; here: folders with <code>kubectl apply -k</code>.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 176–178 ·
+      <a href="https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/">kubernetes.io: Declarative Management of Kubernetes Objects Using Kustomize</a> ("Since 1.14, kubectl also supports the management of Kubernetes objects using a kustomization file"; <code>kubectl kustomize</code>, <code>apply / get / describe / diff / delete -k</code>; generators, the hash suffix and rewritten references; <code>generatorOptions</code>; <code>namespace</code>, <code>namePrefix</code>, <code>labels</code> with <code>includeSelectors</code>; <code>patches</code>, "it is mandatory to specify the target field" for Json6902; <code>images</code>; bases and overlays; the feature list) ·
+      <a href="https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/">Kustomize reference: kustomization.yaml</a> (<code>replicas</code>, <code>components</code>, <code>replacements</code>, generator <code>behavior</code>, deprecated fields) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_kustomize/">kubectl kustomize</a> ·
+      <a href="https://datatracker.ietf.org/doc/html/rfc6902">RFC 6902: JSON Patch</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-08-helm.html"><small>◀ Back</small>07-08 · Helm: packaging apps</a>
+    <a class="next" href="07-10-observability.html"><small>Next ▶</small>07-10 · Observability: logs, metrics, events</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-09-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a base, two overlays, kubectl builds and applies each (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const nums = (env, reps, cm, level) => ({ env, reps, cm, level });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const once = (wire, packet, delay) => ({ wire, packet, once: true, delay: delay || 0, period: 1.3 });
+    const DETAIL = [
+      `${S("sys", "# base/kustomization.yaml")}
+resources: [ deployment.yaml, service.yaml ]
+${S("sys", "# base/deployment.yaml: ordinary YAML, valid on its own")}
+kind: Deployment
+metadata: { name: ${S("spec", "web")} }
+spec: { replicas: ${S("spec", "1")}, … image: ${S("spec", "nginx")} }`,
+      `${S("sys", "# overlays/dev/kustomization.yaml")}
+resources: [ ${S("spec", "../../base")} ]
+namespace:  ${S("spec", "dev")}
+namePrefix: ${S("spec", "dev-")}
+labels: [ { pairs: { env: dev } } ]
+${S("sys", "# four lines of difference. The base is not copied and not edited.")}`,
+      `${S("sys", "$ kubectl kustomize overlays/dev")}
+kind: Deployment
+metadata: { name: ${S("spec", "dev-web")}, namespace: ${S("spec", "dev")}, labels: { env: dev } }
+spec: { replicas: 1, … }
+${S("sys", "# printed, not applied. Same output as: kustomize build overlays/dev")}`,
+      `${S("sys", "$ kubectl apply -k overlays/dev")}
+service/dev-web ${S("ok", "created")}
+deployment.apps/dev-web ${S("ok", "created")}
+${S("sys", "$ kubectl -n dev get deploy")}
+dev-web   ${S("ok", "1/1")}`,
+      `${S("sys", "# overlays/prod/kustomization.yaml")}
+resources: [ ../../base ]
+namespace: prod        namePrefix: prod-
+replicas: [ { name: web, count: ${S("spec", "5")} } ]
+images:   [ { name: nginx, newTag: ${S("spec", "\"1.27.3\"")} } ]
+patches:  [ { path: resources-patch.yaml } ]
+${S("sys", "$ kubectl apply -k overlays/prod")}      deployment.apps/prod-web ${S("ok", "created")}   5/5`,
+      `${S("sys", "# base/kustomization.yaml")}
+configMapGenerator:
+- name: web-config
+  literals: [ LOG_LEVEL=info ]
+${S("sys", "$ kubectl kustomize overlays/prod | grep web-config")}
+  name: prod-web-config-${S("spec", "7gk8c2tm6b")}
+            name: prod-web-config-${S("spec", "7gk8c2tm6b")}     ${S("sys", "# the Deployment's configMapRef, rewritten")}`,
+      `${S("sys", "a hand-written ConfigMap \"web-config\", no generator. LOG_LEVEL: info → debug")}
+${S("sys", "$ kubectl apply -k overlays/prod")}
+configmap/prod-web-config configured
+deployment.apps/prod-web ${S("bad", "unchanged")}
+${S("sys", "$ kubectl -n prod exec deploy/prod-web -- printenv LOG_LEVEL")}
+${S("bad", "info")}                    ${S("sys", "# env vars are read once, at container start")}`,
+      `${S("sys", "configMapGenerator, LOG_LEVEL=debug")}
+${S("sys", "$ kubectl apply -k overlays/prod")}
+configmap/prod-web-config-${S("ok", "c5m9h4f2kd")} created        ${S("sys", "# new content → new hash → new name")}
+deployment.apps/prod-web ${S("ok", "configured")}                ${S("sys", "# its Pod template names the new ConfigMap")}
+${S("sys", "$ kubectl -n prod rollout status deploy/prod-web")}   successfully rolled out
+${S("sys", "$ … printenv LOG_LEVEL")}      ${S("ok", "debug")}`,
+      `${S("sys", "# resources-patch.yaml")}
+kind: Deployment
+metadata: { name: ${S("bad", "prod-web")} }       ${S("sys", "# the name AFTER the prefix")}
+${S("sys", "$ kubectl apply -k overlays/prod")}
+${S("bad", "error: no matches for Id Deployment.v1.apps/prod-web.[noNs]; failed to find unique target for patch …")}
+${S("sys", "# the build failed on your machine: nothing was sent")}`,
+      `metadata: { name: ${S("ok", "web")} }            ${S("sys", "# the base's name; prefixes come later")}
+${S("sys", "$ kubectl diff -k overlays/prod")}
+${S("ok", "+        resources:")}
+${S("ok", "+          requests: { cpu: 100m, memory: 64Mi }")}
+${S("sys", "$ kubectl apply -k overlays/prod")}      deployment.apps/prod-web ${S("ok", "configured")}`,
+    ];
+    K8sLab.scene($("kust-scene"), {
+      id: "kust", label: "Your repository with a base and two overlays, kubectl which builds one overlay into final YAML, and a cluster with the API server and the Namespaces dev and prod",
+      size: { w: 640, h: 540 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "repo", label: "Your repository", members: ["base", "ovd", "ovp"] },
+        { id: "cluster", label: "Cluster", members: ["api", "nsd", "nsp"] },
+        { id: "nsd", label: "Namespace dev", members: ["dev"], narrow: { label: "ns dev" } },
+        { id: "nsp", label: "Namespace prod", members: ["prod"], narrow: { label: "ns prod" } },
+      ],
+      nodes: [
+        { id: "base", x: 80, y: 110, kind: "spec", icon: "doc", label: "base/", sub: "plain YAML" },
+        { id: "ovd", x: 80, y: 270, kind: "spec", icon: "doc", label: "overlays/dev", sub: "what differs in dev" },
+        { id: "ovp", x: 80, y: 430, kind: "spec", icon: "doc", label: "overlays/prod", sub: "what differs in prod" },
+        { id: "kc", x: 250, y: 270, kind: "plumbing", icon: "tool", label: "kubectl -k", sub: "builds, then applies" },
+        { id: "api", x: 400, y: 270, kind: "plumbing", icon: "apiserver", label: "API server", sub: "sees only final YAML" },
+        { id: "dev", x: 550, y: 150, kind: "workload", icon: "deployment", label: "dev-web", sub: "Deployment + Service" },
+        { id: "prod", x: 550, y: 420, kind: "workload", icon: "deployment", label: "prod-web", sub: "Deployment + Service" },
+      ],
+      wires: [
+        { id: "b-k", from: "base", to: "kc", labelAt: 0.5, labelOffset: [10, -12] },
+        { id: "d-k", from: "ovd", to: "kc", labelOffset: [0, -12] },
+        { id: "p-k", from: "ovp", to: "kc", labelAt: 0.5, labelOffset: [10, 14] },
+        { id: "k-a", from: "kc", to: "api", labelOffset: [0, -12] },
+        { id: "a-d", from: "api", to: "dev", labelAt: 0.5, labelOffset: [-22, -8] },
+        { id: "a-p", from: "api", to: "prod", labelAt: 0.5, labelOffset: [-22, 10] },
+      ],
+      packets: {
+        yaml: { kind: "spec", label: "YAML: base, overlay, final build" },
+        ok: { kind: "actual", label: "created · rolled out" },
+        no: { kind: "fail", label: "stale config, failed build" },
+      },
+      metrics: [
+        { id: "env", label: "Overlay" },
+        { id: "reps", label: "Replicas", kind: "spec" },
+        { id: "cm", label: "ConfigMap" },
+        { id: "level", label: "Pods see" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { dev: { hidden: true }, prod: { hidden: true } } },
+      steps: [
+        { name: "Base", title: "The base: plain YAML and a list of files",
+          body: ["A folder with normal manifests: a Deployment <code>web</code> with 1 replica, a Service.", "Its <code>kustomization.yaml</code> lists them under <code>resources</code>. Nothing else.", "No placeholders: every file is valid Kubernetes YAML that editors and linters understand."],
+          metrics: nums("–", 1, "–", "–"), detail: DETAIL[0],
+          state: { focus: ["base"], nodes: { base: { badge: "web, 1 replica" } } } },
+        { name: "Overlay", title: "An overlay: the base plus what differs",
+          body: ["<code>overlays/dev</code> has one file. It points to the base and adds: Namespace <code>dev</code>, the name prefix <code>dev-</code>, a label.", "The base is referenced, not copied. A change in the base reaches every overlay.", "The overlay is short on purpose: it <b>is</b> the list of differences."],
+          changes: [["+", "<code>overlays/dev/kustomization.yaml</code>"]],
+          metrics: nums("dev", 1, "–", "–"), detail: DETAIL[1],
+          state: { focus: ["base", "ovd"], nodes: { base: { badge: "web, 1 replica" }, ovd: { badge: "ns dev, dev-" } } } },
+        { name: "Build", title: "kubectl kustomize: read the result before you apply",
+          body: ["<code>kubectl kustomize overlays/dev</code> loads the base, applies the overlay's changes in memory and prints the final YAML.", "The Deployment is now <code>dev-web</code> in Namespace <code>dev</code>.", "Nothing was sent to the cluster. This is your preview."],
+          changes: [["+", "final YAML for dev (on screen)"]],
+          metrics: nums("dev", 1, "–", "–"), detail: DETAIL[2],
+          state: { focus: ["base", "ovd", "kc"], nodes: { kc: { badge: "kustomize build" } }, wires: { "b-k": quiet("base"), "d-k": quiet("+ changes") },
+            flows: [once("b-k", "yaml"), once("d-k", "yaml", 0.5)], cycle: 4 } },
+        { name: "Apply dev", title: "kubectl apply -k: build, then a normal apply",
+          body: ["<code>kubectl apply -k overlays/dev</code> does the same build and sends the result to the API server.", "The cluster never sees a base, an overlay or a <code>kustomization.yaml</code>. It gets ordinary objects.", "<code>kubectl diff -k</code> would show the changes first."],
+          changes: [["+", "<code>dev-web</code> in Namespace <code>dev</code>"]],
+          metrics: nums("dev", 1, "–", "–"), detail: DETAIL[3],
+          state: { nodes: { dev: { hidden: false, ...okB("1/1 Ready") }, kc: { badge: "apply -k" } },
+            flows: [once("b-k", "yaml"), once("d-k", "yaml"), once("k-a", "yaml", 1.2), once("a-d", "ok", 2.4)], cycle: 6 } },
+        { name: "Prod", title: "A second overlay: prod is the same app, bigger",
+          body: ["<code>overlays/prod</code> points to the same base and changes more: 5 replicas, a pinned image tag, CPU and memory requests through a patch.", "Simple changes have their own fields (<code>replicas</code>, <code>images</code>); everything else is a patch.", "Dev and prod can never drift apart by accident: what differs is written down, the rest is shared."],
+          changes: [["+", "<code>prod-web</code> in Namespace <code>prod</code>, 5 replicas"]],
+          metrics: nums("prod", 5, "–", "–"), detail: DETAIL[4],
+          state: { nodes: { dev: { hidden: false, ...okB("1/1 Ready") }, prod: { hidden: false, ...okB("5/5 Ready") }, ovp: { badge: "5 replicas, tag" }, kc: { badge: "apply -k" } },
+            flows: [once("b-k", "yaml"), once("p-k", "yaml"), once("k-a", "yaml", 1.2), once("a-p", "ok", 2.4)], cycle: 6 } },
+        { name: "Generator", title: "configMapGenerator: a ConfigMap whose name carries a hash",
+          body: ["The base now generates its ConfigMap from <code>LOG_LEVEL=info</code>.", "The built name is <code>web-config-7gk8c2tm6b</code>: the name plus a hash of the content. Kustomize rewrites every reference to it, here the Deployment's <code>configMapRef</code>.", "Same content, same name. Different content, different name."],
+          changes: [["+", "ConfigMap <code>prod-web-config-7gk8c2tm6b</code>"]],
+          metrics: nums("prod", 5, "…-7gk8c2tm6b", "info"), detail: DETAIL[5],
+          state: { nodes: { dev: { hidden: false }, prod: { hidden: false, ...okB("LOG_LEVEL=info") }, base: { badge: "configMapGenerator" } },
+            flows: [once("b-k", "yaml"), once("p-k", "yaml"), once("k-a", "yaml", 1.2), once("a-p", "ok", 2.4)], cycle: 6 } },
+        { name: "Stale", tag: "problem", title: "Break it: without the hash, new config reaches nobody",
+          body: ["Imagine the ConfigMap had a fixed name (hand-written, or the hash switched off). You change <code>LOG_LEVEL</code> to <code>debug</code> and apply.", "The ConfigMap is updated. The Deployment is <code>unchanged</code>: its YAML is the same as before, so no rollout starts.", "The running Pods read their environment at start. They log at <code>info</code> until something restarts them, maybe weeks later."],
+          changes: [["!", "ConfigMap says <code>debug</code>, Pods run with <code>info</code>"]],
+          metrics: nums("prod", 5, "prod-web-config", bad("info")), detail: DETAIL[6],
+          state: { groups: { nsp: { tone: "fail", label: "Namespace prod · stale config", narrow: { label: "ns prod" } } },
+            nodes: { dev: { hidden: false }, prod: { hidden: false, tone: "fail", badge: "still info", badgeTone: "fail" }, kc: { badge: "deployment unchanged" } },
+            wires: { "a-p": { tone: "fail", ...quiet("no rollout") } }, flows: [once("k-a", "yaml"), { wire: "a-p", packet: "no", count: 1, period: 2.6 }] } },
+        { name: "Rollout", tag: "fix", title: "Fix: new content, new name, new Pods",
+          body: ["With the generator, <code>debug</code> gives a different hash and so a different ConfigMap name.", "The Deployment's Pod template now names the new ConfigMap. A changed Pod template is exactly what starts a rolling update (<a href=\"../02-workloads/02-08-rolling-updates.html\">02-08</a>).", "The old ConfigMap stays, so a rollback to the old ReplicaSet still works."],
+          changes: [["+", "ConfigMap <code>…-c5m9h4f2kd</code>"], ["~", "rolling update of <code>prod-web</code>"]],
+          metrics: nums("prod", 5, "…-c5m9h4f2kd", "debug"), detail: DETAIL[7],
+          state: { nodes: { dev: { hidden: false }, prod: { hidden: false, ...okB("rolled: debug") }, kc: { badge: "apply -k" } },
+            wires: { "a-p": quiet("rolling update") }, flows: [once("b-k", "yaml"), once("p-k", "yaml"), once("k-a", "yaml", 1.2), once("a-p", "ok", 2.4)], cycle: 6 } },
+        { name: "Bad patch", tag: "problem", title: "Break it: a patch that names the wrong object",
+          body: ["The resources patch says <code>metadata.name: prod-web</code>, the name you see in the cluster.", "Patches are matched against the <b>base's</b> objects; the prefix is added afterwards. There is no <code>prod-web</code> at that point.", "The build stops with an error. Annoying, and safe: nothing half-patched reaches the cluster."],
+          changes: [["!", "<code>kubectl apply -k</code> fails: no matches for Id"]],
+          metrics: nums("prod", 5, "…-c5m9h4f2kd", "debug"), detail: DETAIL[8],
+          state: { focus: ["ovp", "kc"], nodes: { dev: { hidden: false }, prod: { hidden: false }, ovp: { tone: "fail", badge: "patch: prod-web", badgeTone: "fail" }, kc: { tone: "fail", badge: "build error", badgeTone: "fail" } },
+            wires: { "p-k": { tone: "fail" }, "k-a": { cut: true } }, flows: [{ wire: "p-k", packet: "no", count: 1, period: 2.4 }] } },
+        { name: "Diff", tag: "fix", title: "Fix: the base's name, then diff, then apply",
+          body: ["<code>name: web</code>: the object as the base calls it.", "<code>kubectl diff -k overlays/prod</code> shows what would change in the live cluster: the two <code>requests</code> lines, nothing else.", "Build, diff, apply. The same three steps a GitOps controller does for you on every commit (07-12)."],
+          changes: [["~", "patch target <code>prod-web</code> → <code>web</code>"], ["+", "requests on <code>prod-web</code>"]],
+          metrics: nums("prod", 5, "…-c5m9h4f2kd", "debug"), detail: DETAIL[9],
+          state: { nodes: { dev: { hidden: false }, prod: { hidden: false, ...okB("5/5, requests set") }, ovp: okB("patch: web"), kc: { badge: "diff -k, apply -k" } },
+            flows: [once("b-k", "yaml"), once("p-k", "yaml"), once("k-a", "yaml", 1.2), once("a-p", "ok", 2.4)], cycle: 6 } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-09");
+
+  /* ── 6. content → hash → name → rollout: a "👁 See it" explainer (figure kind "html") ──
+     The hash shown is made by a small function in this page so that it changes with the content; it is not Kustomize's real algorithm. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const ALPHABET = "bcdfghkmt2456789";
+    const fakeHash = (text) => { let h = 2166136261; for (const ch of text) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+      let out = ""; for (let i = 0; i < 10; i++) { out += ALPHABET[h & 15]; h = (Math.imul(h, 1103515245) + 12345) >>> 0; h = (h >>> 3) | ((h & 7) << 29); } return out; };
+    const OLD = "info";
+    const nameOf = (S, level) => (S.mode === "gen" ? `web-config-${fakeHash(`LOG_LEVEL=${level}`)}` : "web-config");
+    const model = (S) => {
+      const before = nameOf(S, OLD), after = nameOf(S, S.level), contentChanged = S.level !== OLD, renamed = before !== after;
+      const sees = renamed || !contentChanged ? S.level : S.use === "volume" ? `${S.level} (file, after ~1 min)` : OLD;
+      const verdict = !contentChanged ? "nothing to do" : renamed ? "rolling update" : S.use === "volume" ? "no rollout: file updated in place" : "no rollout: Pods keep the old value";
+      return { before, after, contentChanged, renamed, sees, verdict, stale: contentChanged && !renamed && S.use === "env" };
+    };
+    K8sLab.explain($("hash-rule"), {
+      says: `Kustomize appends a hash of a generated ConfigMap's <b>content</b> to its <b>name</b> and rewrites the references. So a config change always changes the Deployment's Pod template, and a changed Pod template is what triggers a rolling update.`,
+      readAloud: [{ say: "the content", key: "content" }, "gives", { say: "a hash;", key: "hash" }, "the hash gives", { say: "a new ConfigMap name;", key: "name" }, { say: "the Pod template refers to the new name,", key: "ref" }, "so the Pod template changed, which starts", { say: "a rolling update", key: "roll" }],
+      symbolsTitle: "Parts",
+      symbols: [
+        { symbol: P("spec", "content"), name: "the ConfigMap's data", key: "content", means: "The literals, env files and files you list in the generator.", example: "LOG_LEVEL=info" },
+        { symbol: P("plumbing", "hash"), name: "10 characters computed from the content", key: "hash", means: "Same content gives the same hash, on any machine.", example: "7gk8c2tm6b" },
+        { symbol: P("spec", "name"), name: "generator name + hash", key: "name", means: "A ConfigMap that is never edited: a new version is a new object.", example: "web-config-7gk8c2tm6b" },
+        { symbol: P("workload", "reference"), name: "where the Deployment names the ConfigMap", key: "ref", means: "<code>envFrom.configMapRef.name</code>, <code>volumes[].configMap.name</code>, <code>valueFrom.configMapKeyRef.name</code>: rewritten by Kustomize.", example: "configMapRef" },
+        { symbol: P("actual", "rollout"), name: "the Deployment controller's reaction", key: "roll", means: "Any change in <code>spec.template</code> makes a new ReplicaSet.", example: "5 new Pods" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> follow the name. If the name in the Pod template changed, Pods are replaced. If it did not, they are not.`,
+      parts: [
+        { key: "content", fig: "content", means: "What you edit.", depends: "you" },
+        { key: "name", fig: "name", means: "What Kustomize derives.", depends: "the content, and whether the hash is on" },
+        { key: "ref", fig: "ref", means: "What the Deployment says.", depends: "the name" },
+        { key: "roll", fig: "out", means: "What the cluster does.", depends: "whether the Pod template changed" },
+      ],
+      figureTitle: "Change the config",
+      figure: { kind: "html", label: "The content of a ConfigMap before and after a change, the generated name, the reference in the Deployment and what the cluster does",
+        data: () => ({ level: "debug", mode: "gen", use: "env" }), stages: ["content", "name", "ref", "out"],
+        render: (S, shown, h) => {
+          const M = model(S);
+          const how = S.mode === "gen" ? "configMapGenerator" : S.mode === "nohash" ? "configMapGenerator + disableNameSuffixHash: true" : "a hand-written ConfigMap";
+          return h.title(`${how}, read by the Pods as ${S.use === "env" ? "environment variables" : "a mounted volume"}`) +
+            h.row({ fig: "content", at: 1, n: 1, label: "content", value: `LOG_LEVEL=${OLD} → <b>LOG_LEVEL=${h.esc(S.level)}</b>`, kind: "spec", state: shown >= 1 ? "" : "off" }) +
+            h.row({ fig: "name", at: 2, n: 2, label: "ConfigMap name", value: `${M.before} → <b>${M.after}</b>${M.renamed ? "" : " (same)"}`, kind: "spec", state: shown < 2 ? "off" : M.renamed ? "win" : "skip" }) +
+            h.row({ fig: "ref", at: 3, n: 3, label: "Pod template", value: `configMapRef.name: ${M.after}${M.renamed ? " (changed)" : " (unchanged)"}`, kind: "workload", state: shown < 3 ? "off" : M.renamed ? "win" : "skip" }) +
+            (shown >= 4 ? h.out({ fig: "out", at: 4, tone: M.stale ? "bad" : M.renamed ? undefined : "plain",
+              html: M.renamed ? `<code>deployment.apps/web configured</code> → a new ReplicaSet → rolling update` : `<code>deployment.apps/web unchanged</code> → ${M.contentChanged ? "no rollout" : "nothing happens"}`,
+              note: `The Pods see LOG_LEVEL = ${h.esc(M.sees)}.` }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { after: M.after, before: M.before, verdict: M.verdict, "verdict.before": B.verdict, sees: M.sees, level: S.level }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [{ label: "cluster", kind: M.stale ? "fail" : "actual", value: M.verdict, before: B ? B.verdict : undefined }, { label: "Pods see", kind: M.stale ? "fail" : "workload", value: M.sees, before: B ? B.sees : undefined }]; } },
+      steps: [
+        { stage: "content", title: "The change", html: `You edit one literal: <code>LOG_LEVEL={level}</code>.` },
+        { stage: "name", title: "The name", html: `<code>{before}</code> becomes <code>{after}</code>.` },
+        { stage: "ref", title: "The reference", html: `The Deployment's Pod template names <code>{after}</code>.` },
+        { stage: "out", title: "The cluster", html: `<b>{verdict}</b>. The Pods see <code>{sees}</code>.` },
+      ],
+      whatIf: [
+        { label: "hash switched off", set: { mode: "nohash" }, step: 3, html: `<code>disableNameSuffixHash: true</code>: the name stays <code>{after}</code>, the Pod template is unchanged: <b>{verdict}</b> (before: {verdict.before}). The Pods see <code>{sees}</code>.` },
+        { label: "a hand-written ConfigMap, as env", set: { mode: "plain" }, step: 3, html: `The situation of lesson 04-03: <b>{verdict}</b>. Fix by hand: <code>kubectl rollout restart deployment web</code>.` },
+        { label: "a hand-written ConfigMap, as a volume", set: { mode: "plain", use: "volume" }, step: 3, html: `Mounted files are refreshed by the kubelet: <b>{verdict}</b>. The Pods see <code>{sees}</code>, if the app re-reads its file.` },
+        { label: "apply again, nothing changed", set: { level: "info" }, step: 3, html: `Same content, same hash, same name: <b>{verdict}</b>. Applying twice is harmless.` },
+        { label: "another value: warn", set: { level: "warn" }, step: 3, html: `Any different content gives a different name, <code>{after}</code>: <b>{verdict}</b>.` },
+      ],
+      whatIfReset: "Back to the generator, info → debug",
+      whatIfHint: "Pick a variant and follow the name down the rows. (The hash here is computed by this page for illustration; Kustomize's own differs.)",
+      why: [
+        `<b>Why a new object instead of an update?</b> Old and new Pods run side by side during a rolling update. Each ReplicaSet keeps reading the ConfigMap it was built for, and a rollback finds the old config still there.`,
+        `<b>Why does the reference get rewritten?</b> You write the short name <code>web-config</code> everywhere. Kustomize knows which fields hold ConfigMap names and replaces them all in the same build, so they cannot disagree.`,
+        `<b>Helm's answer to the same problem</b> is a <code>checksum/config</code> annotation on the Pod template (07-08): same idea, the hash sits in an annotation.`,
+      ],
+      again: [
+        { href: "#kust-7", label: "Scene, step 7", note: "stale config without the hash." },
+        { href: "../04-state-and-config/04-03-configmaps.html#update", label: "04-03: updating a ConfigMap", note: "env variables never update; volumes do, slowly." },
+        { href: "../02-workloads/02-08-rolling-updates.html#hash", label: "02-08: the pod-template-hash", note: "the other hash: what makes a new ReplicaSet." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01-01 · Kubernetes primer: what, why, where it came from</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    .sentence { font-size: 1.25rem; line-height: 1.9; text-align: center; margin: 6px 0 12px; }
+    .sentence span { border-bottom: 3px solid var(--c); padding: 0 2px; white-space: nowrap; }
+    .k8s-word { display: flex; justify-content: center; gap: 4px; flex-wrap: wrap; margin: 12px 0 6px; }
+    .k8s-word b { display: grid; place-items: center; width: 34px; height: 42px; border-radius: 8px; border: 1.5px solid var(--line); font: 700 20px var(--mono); }
+    .k8s-word b.mid { border-color: var(--spec); color: var(--spec); background: color-mix(in srgb, var(--spec) 12%, transparent); }
+    .k8s-word b.end { border-color: var(--actual); color: var(--actual); }
+    .k8s-count { text-align: center; font: 600 13px var(--mono); color: var(--text-dim); }
+    .wheel { display: block; width: 150px; height: 150px; margin: 4px auto; color: var(--workload); }
+    .runtime-row { justify-content: flex-start; }
+    .runtime-row .lead { font: 600 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); min-width: 8.5em; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    @media (max-width: 500px) { .k8s-word b { width: 26px; height: 34px; font-size: 16px; } .sentence { font-size: 1.05rem; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="01-01-primer.html">01-01 Primer</a>
+  <a href="01-02-architecture.html">01-02 Architecture</a>
+  <a href="01-03-declarative-model.html">01-03 Declarative model</a>
+  <a href="01-04-cluster-kind.html">01-04 kind cluster</a>
+  <a href="01-05-cluster-cloud.html">01-05 Cloud clusters</a>
+  <a href="01-06-kubectl-kubeconfig.html">01-06 kubectl</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 01 · Lesson 01 · ~35 min</span>
+  <h1>Kubernetes primer: what, why, where it came from</h1>
+  <p class="lede">Kubernetes runs your containers on a group of machines and <b>keeps them running</b>: it deploys them, scales them, replaces the broken ones and updates them,
+    without you watching. This lesson is the map before the journey: what it is, why it exists, and what the words mean.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">what you ask for (desired state)</span>
+    <span class="chip c-controller">Kubernetes deciding and fixing</span>
+    <span class="chip c-workload">your app: containers, Pods</span>
+    <span class="chip c-actual">running, healthy</span>
+    <span class="chip c-plumbing">infrastructure: nodes, clouds, runtime</span>
+    <span class="chip c-extnet">your users' traffic</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+  <p class="muted small">Follows the book's Preface and chapter 1, "Kubernetes primer" (pages 1–9). Containers and microservices themselves are Module 00; this lesson builds on them.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="sentence">1. See it: one sentence, four pieces of jargon</h2>
+  <p>The book opens with this sentence, and then takes it apart. So do we.</p>
+  <div class="card" data-anim>
+    <p class="sentence">Kubernetes is an <span class="s-controller" style="--c: var(--controller)">orchestrator</span> of
+      <span class="s-workload" style="--c: var(--workload)">containerized</span>
+      <span class="s-actual" style="--c: var(--actual)">cloud-native</span>
+      <span class="s-spec" style="--c: var(--spec)">microservices</span> apps.</p>
+    <div class="anatomy">
+      <div class="an-box c-controller a" style="--i:0"><b>Orchestrator</b><p>A system that <b>deploys</b> applications and <b>responds to changes</b> by itself: more load, a crash, a new version.</p></div>
+      <div class="an-box c-workload a" style="--i:1"><b>Containerized</b><p>The app and everything it depends on are packaged as an <b>image</b> and run as a <b>container</b>. Smaller, faster and more portable than a virtual machine.</p></div>
+      <div class="an-box c-actual a" style="--i:2"><b>Cloud-native</b><p>The app behaves like the cloud does: it <b>scales</b> on demand, <b>heals</b> itself, <b>updates</b> without downtime, and can be <b>rolled back</b>.</p></div>
+      <div class="an-box c-spec a" style="--i:3"><b>Microservices</b><p>The app is built from many <b>small, independent parts</b> (web front end, catalog, cart…), each its own container, each scaled and updated alone.</p></div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="map-note muted small">The same sentence without jargon (the book's rewrite): <b>Kubernetes deploys and manages applications that are packaged as containers and can easily scale, self-heal, and be updated.</b></p>
+  </div>
+  <div class="callout warn">
+    <strong>"In the cloud" is not "cloud-native"</strong>
+    Copying an ordinary application onto a cloud VM does not make it cloud-native. Cloud-native is about <b>how the app behaves</b> (scales, heals, updates, rolls back), not <b>where it runs</b>.
+    A cloud-native app can run in your own server room. The book's author calls it "a loaded term that means different things to different people"; his own test is the four behaviors above.
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="what-it-does">2. See it: what an orchestrator does all day</h2>
+  <p>The book lists what Kubernetes can do: <b>deploy</b> applications, <b>scale</b> them up and down based on demand, <b>self-heal</b> them when things break, and perform zero-downtime
+    <b>rolling updates and rollbacks</b>. Here is each one, on one small cluster. Watch the tile "You typed".</p>
+  <div class="card">
+    <div id="orchestrate-scene"></div>
+    <p class="muted small">A made-up app, <code>web</code>, in three versions. The numbers are small on purpose. <b>How</b> the cluster does each job (which part decides, which part acts) is
+      <a href="01-02-architecture.html">lesson 01-02</a>; the loop behind all of it is <a href="01-03-declarative-model.html">lesson 01-03</a>.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Configure once</h4><p>You describe the app at the start (step 1). After that, the book says, "you sit back and let Kubernetes work its magic". Count the steps where "You typed" says <b>nothing</b>.</p></div>
+    <div class="card"><h4>It responds to change</h4><p>More users, a dead machine, a new version, a bad version: four different events, and each time Kubernetes moves the app back to what you asked for.</p></div>
+    <div class="card"><h4>It is not magic</h4><p>It is software running loops that compare "wanted" with "is". The next two lessons open the box.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="history">3. Real-world why: where Kubernetes came from</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Around 2013 Docker made containers easy, and companies suddenly had hundreds of them. Who decides which server runs which container? Who restarts the dead ones at night?
+      Users "needed help managing explosive container growth".</p></div>
+    <div class="card"><h4>Why Google built it</h4><p>Two reasons. Google already ran Search and Gmail on <b>billions of containers a week</b> with in-house tools, so it knew how. And AWS had invented the modern cloud:
+      Google needed a way to <b>abstract</b> AWS and make it easy for customers to move off it, onto Google's cloud.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p><b>Everywhere.</b> Every big cloud sells it as a service; companies run it in their own data centers; it runs on a single machine for learning.
+      It is the industry-standard platform for cloud-native apps.</p></div>
+  </div>
+
+  <ol class="timeline">
+    <li style="--c: var(--plumbing)"><span class="year">early 2000s</span><h4>Borg</h4><p>Google's in-house system that schedules containers on its machines. Later joined by a second one, <b>Omega</b>.</p></li>
+    <li style="--c: var(--workload)"><span class="year">2013</span><h4>Docker</h4><p>Containers become easy for everyone. Container counts explode.</p></li>
+    <li style="--c: var(--controller)"><span class="year">June 2014</span><h4>Kubernetes is open-sourced</h4><p>A group of Google engineers takes the lessons of Borg and Omega and builds a <b>new</b> tool, in the open.</p></li>
+    <li style="--c: var(--controller)"><span class="year">July 2015</span><h4>Version 1.0, and the CNCF</h4><p>Google donates Kubernetes to the newly formed <b>Cloud Native Computing Foundation</b>, which owns it to this day. License: Apache 2.0.</p></li>
+    <li style="--c: var(--plumbing)"><span class="year">2016–2017</span><h4>The orchestrator wars</h4><p>Docker Swarm, Mesosphere DC/OS and Kubernetes compete to be the standard. <b>Kubernetes wins.</b></p></li>
+    <li style="--c: var(--actual)"><span class="year">2018</span><h4>First project to "graduate" from the CNCF</h4><p>The foundation's mark for a mature, widely used project.</p></li>
+    <li style="--c: var(--plumbing)"><span class="year">2022</span><h4>Version 1.24 drops Docker as its runtime</h4><p>Nodes use containerd directly (<a href="#docker">section 4</a>).</p></li>
+    <li style="--c: var(--book)"><span class="year">early 2024</span><h4>The book: version 1.29</h4><p>About three new releases a year.</p></li>
+    <li style="--c: var(--actual)"><span class="year">today</span><h4>Version 1.37</h4><p>Eight releases after the book (<a href="#versions">section 7</a>).</p></li>
+  </ol>
+  <div class="book-vs"><b>The book; exactly</b> The book puts both events in one sentence: "In 2014, they open-sourced Kubernetes and donated it to the newly formed CNCF". The open-sourcing was 2014
+    (first public commit: 6 June 2014). The donation came a year later, together with version 1.0 in July 2015, which the book also dates correctly two pages on.</div>
+
+  <div class="pair">
+    <div class="card">
+      <h4>Kubernetes and Borg: related, not the same</h4>
+      <p>Borg, Omega and Kubernetes all orchestrate containers at scale, and all come from Google. But Kubernetes is <b>not</b> an open-source version of Borg or Omega.
+        It is a new system written by people who had learned from both: the book says it "shares its DNA and family history with them".</p>
+      <p class="muted small">The Star Trek jokes start here: the Borg are the series' collective of drones, hence the book's heading "Resistance is futile!".</p>
+    </div>
+    <div class="card">
+      <h4>What about Docker Swarm?</h4>
+      <p>Swarm lost the race to be the standard but did not disappear. The book: it "remains under active development and is popular with small companies wanting a simple alternative to Kubernetes".</p>
+      <p class="muted small"><b>The book; today.</b> Still true in outline: Swarm mode still ships in Docker Engine and is supported commercially by Mirantis, while Docker's own docs say its development
+        has slowed in favor of Kubernetes-based tooling.</p>
+    </div>
+  </div>
+  <div class="callout why">
+    <strong>Why does the industry care? Two things, then and now</strong>
+    <b>1. It abstracts infrastructure</b> (such as AWS): your app talks to Kubernetes, not to one cloud's machinery.
+    <b>2. It simplifies moving applications between clouds.</b> The book: "at its core, it still does the two things Google and the rest of the industry need".
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="docker">4. Kubernetes and Docker: who starts the containers?</h2>
+  <p>Kubernetes decides <b>what</b> should run. A lower-level program on each node, the <b>container runtime</b>, does the creating, starting and stopping. Which program that is has changed.</p>
+  <div class="card" data-anim>
+    <div class="flow runtime-row a" style="--i:0">
+      <span class="lead">Early versions</span>
+      <div class="box" style="--c: var(--plumbing)"><b>kubelet</b><small>Kubernetes' agent on the node</small></div><span class="arrow">→</span>
+      <div class="box" style="--c: var(--plumbing)"><b>dockershim</b><small>adapter inside the kubelet</small></div><span class="arrow">→</span>
+      <div class="box" style="--c: var(--plumbing)"><b>Docker Engine</b><small>build, CLI, networks, volumes…</small></div><span class="arrow">→</span>
+      <div class="box" style="--c: var(--plumbing)"><b>containerd</b><small>runs containers</small></div><span class="arrow">→</span>
+      <div class="box" style="--c: var(--workload)"><b>container</b></div>
+    </div>
+    <div class="flow runtime-row a" style="--i:1">
+      <span class="lead">Since 1.24</span>
+      <div class="box" style="--c: var(--plumbing)"><b>kubelet</b><small>speaks the CRI</small></div><span class="arrow">→</span>
+      <div class="box" style="--c: var(--plumbing)"><b>containerd</b><small>or CRI-O, or another CRI runtime</small></div><span class="arrow">→</span>
+      <div class="box" style="--c: var(--workload)"><b>container</b></div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Then</h4><p>All early versions of Kubernetes shipped with Docker and used it as the runtime: for the low-level work of creating, starting and stopping containers.</p></div>
+    <div class="card"><h4>What changed</h4><p>The book names two things: Docker "got bloated" (a whole developer toolbox, when a node only needs to run containers), and people built many alternatives.
+      So Kubernetes defined a plug, the <b>Container Runtime Interface (CRI)</b>, and any runtime that fits it can be used (<a href="01-02-architecture.html#runtime">lesson 01-02</a>).</p></div>
+    <div class="card"><h4>Now</h4><p>Kubernetes <b>1.24</b> removed its built-in Docker support. Most new clusters use <b>containerd</b> (say "container-dee"): the core that was inside Docker all along, without the extras.</p></div>
+    <div class="card"><h4>Do my Docker images still work?</h4><p><b>Yes.</b> Docker, containerd and Kubernetes all follow the <b>Open Container Initiative (OCI)</b> standards for images and containers.
+      An image built with <code>docker build</code> (or <code>podman build</code>) runs on every CRI runtime.</p></div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says 1.24 "removed support for Docker as a runtime". More exactly: what was removed is <b>dockershim</b>, the adapter inside the kubelet.
+    The plan was announced with version 1.20 (December 2020, which is why the book's glossary says "deprecated in 1.20") and carried out in 1.24 (May 2022).
+    A node can still use Docker Engine through a separate adapter, <code>cri-dockerd</code>; almost nobody needs to. On your kind cluster, each node runs containerd (<a href="#hands-on">section 9</a> shows it).</div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="cloud-os">5. The operating system of the cloud</h2>
+  <p>People call Kubernetes "the OS of the cloud". The comparison is exact enough to be useful.</p>
+  <div class="card" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-plumbing a" style="--i:0">
+        <b>Linux or Windows, on one server</b>
+        <div class="an-box c-workload"><b>runs</b><p>application <b>processes</b></p></div>
+        <div class="an-box c-controller"><b>schedules</b><p>which process gets which CPU core, and when</p></div>
+        <div class="an-box c-plumbing"><b>hides</b><p>CPU cores, memory DIMMs, flash chips, network cards</p></div>
+        <p>A developer almost never cares which core or which memory chip the code uses.</p>
+      </div>
+      <div class="an-box c-plumbing a" style="--i:1">
+        <b>Kubernetes, on a cloud or data center</b>
+        <div class="an-box c-workload"><b>runs</b><p>application <b>microservices</b> (in Pods)</p></div>
+        <div class="an-box c-controller"><b>schedules</b><p>which Pod runs on which node</p></div>
+        <div class="an-box c-plumbing"><b>hides</b><p>compute nodes, failure zones, storage volumes, the cloud's own APIs</p></div>
+        <p>You almost never care which node, which zone or which volume your app uses.</p>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Hybrid cloud</h4><p>Part of your apps in your own data center, part in a public cloud, managed the same way.</p></div>
+    <div class="card"><h4>Multi-cloud</h4><p>The same apps on more than one public cloud: for reach, price, or to avoid depending on one seller.</p></div>
+    <div class="card"><h4>Cloud migrations</h4><p>"Deploy to one cloud today and migrate to another cloud tomorrow": the app's description does not change.</p></div>
+  </div>
+  <p class="muted small">The book's list of places it runs: AWS, Azure, Civo Cloud, GCP, or your on-premises data center. The honest limit of the promise: the <b>app's</b> YAML moves freely. Things that touch the cloud itself
+    (load balancers, disk types, identity) still differ a little per cloud; you will meet those differences in the storage and networking modules.</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="name">6. The name</h2>
+  <div class="pair">
+    <div class="card">
+      <h4>Kubernetes = helmsman</h4>
+      <svg class="wheel" viewBox="-60 -60 120 120" role="img" aria-label="A ship's wheel with seven spokes, drawn for this lesson" id="wheel"></svg>
+      <p>The word is Greek for <b>helmsman</b>: the person who steers a ship. That is why the logo is a <b>ship's wheel</b>, and why so many tools around it have nautical names (Helm, Harbor…).
+        A container ship needs someone at the wheel.</p>
+      <p>Count the spokes: <b>seven</b>. Some of the first engineers wanted to name the project <b>Seven of Nine</b>, after a Borg drone in <i>Star Trek: Voyager</i> (Borg again).
+        Copyright did not allow it, so the seven went into the logo.</p>
+      <p class="muted small">The wheel above is drawn for this lesson; it is not the official logo. Most people say "koo-ber-net-eez". Nobody minds another pronunciation.</p>
+    </div>
+    <div class="card">
+      <h4>K8s = "kates"</h4>
+      <div class="k8s-word" data-anim>
+        <b class="end">K</b><b class="mid">u</b><b class="mid">b</b><b class="mid">e</b><b class="mid">r</b><b class="mid">n</b><b class="mid">e</b><b class="mid">t</b><b class="mid">e</b><b class="end">s</b>
+      </div>
+      <p class="k8s-count"><span class="s-actual">K</span> + <span class="s-spec">8 letters</span> + <span class="s-actual">s</span> = <b>K8s</b></p>
+      <p>The 8 stands for the eight letters between the K and the s. You will see <b>K8s</b> everywhere in writing; people say it "kates".</p>
+      <p class="muted small">From the book's glossary: this is "the reason why people say Kubernetes' girlfriend is called Kate". The same trick gives <i>i18n</i> (internationalization) and <i>o11y</i> (observability).</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="versions">7. How fast it moves: versions</h2>
+  <p>A Kubernetes version looks like <code>v1.37.3</code>: major <b>1</b>, minor <b>37</b>, patch <b>3</b>. The minor number is the one people mean ("we run 1.37").
+    A new minor arrives about <b>three times a year</b>, and the project maintains only the <b>newest three</b>.</p>
+  <div class="formula wrap" id="version-formula">
+    <span class="eq"><span class="s-actual" data-sym="oldest">oldest maintained</span> = <span class="s-plumbing" data-sym="newest">newest</span> − 2</span>
+    <span class="eq"><span class="s-spec" data-sym="behind">releases behind</span> = <span class="s-plumbing" data-sym="newest">newest</span> − <span class="s-workload" data-sym="yours">yours</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields" style="min-width: 460px">
+      <tr><th>Fact</th><th>The book (early 2024)</th><th>Today (checked 2026-11-25)</th></tr>
+      <tr><td>newest minor</td><td>1.29</td><td>1.37</td></tr>
+      <tr><td>maintained</td><td>1.27, 1.28, 1.29</td><td>1.35, 1.36, 1.37</td></tr>
+      <tr><td>releases a year</td><td>"averaging three"</td><td>three</td></tr>
+      <tr><td>support per minor</td><td></td><td>about 1 year of patches. 1.29 reached end of life on 28 February 2025</td></tr>
+    </table>
+  </div>
+  <div class="callout book">
+    <strong>Why this course keeps saying "the book …; today …"</strong>
+    The book's author rewrites it every year, because (his words) "a two-year-old book on Kubernetes could be dangerously out of date". The 2024 Edition describes 1.29; your cluster runs 1.37.
+    Most of the book is still exactly right. Where something changed, the lesson shows both, labeled, with a source. Where the book's example uses a tool this course replaces
+    (its laptop cluster is Docker Desktop; here it is kind), the label is <b>"the book …; here …"</b>.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="questions">8. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does it "respond to changes"?</h4><p>You store a description of what you want. Programs called <b>controllers</b> compare it with what is running, all the time, and fix any difference.
+      That is the whole trick, and the subject of <a href="01-03-declarative-model.html">lesson 01-03</a>.</p></div>
+    <div class="card"><h4>Why not just scripts and a few servers?</h4><p>Scripts run once and stop watching. At 3 a.m. the script is asleep; the loop is not. And every team's scripts are different; Kubernetes is the same everywhere,
+      so skills and tools carry over.</p></div>
+    <div class="card"><h4>Where does it run?</h4><p>On any group of Linux (and Windows) machines: cloud VMs, your own servers, containers on one computer (your lab cluster). The cloud sells it ready-made: GKE, EKS, AKS, LKE and others.</p></div>
+    <div class="card"><h4>What does it fix?</h4><p>Placement (which machine?), recovery (restart, replace), scaling, safe updates, and finding each other (networking between the parts). For containers, at any scale.</p></div>
+    <div class="card"><h4>Have containers replaced VMs?</h4><p>No. The book: containers are "the first-choice solution for most new applications", but VMs run side by side with them in most environments.
+      Your cloud Kubernetes nodes <b>are</b> VMs.</p></div>
+    <div class="card"><h4>Who owns it?</h4><p>Nobody you pay. The CNCF (part of the Linux Foundation) holds the project; thousands of people from many companies write it. Apache 2.0 license: free to use, change and sell.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What Kubernetes is NOT for</strong>
+    One small app on one server: a cluster adds machines, moving parts and things to learn; plain containers (or Docker Swarm, or a hosted app platform) are simpler.
+    Apps that cannot be containerized, or that must never restart or move. Making a badly behaved app "cloud-native" by itself: an app that loses data when restarted will lose it faster.
+    And it is not a full platform out of the box: no build system, no databases, no dashboards. It is the layer those are built on.
+  </div>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="hands-on">9. Hands-on: the orchestrator's jobs, in seven commands</h2>
+  <div class="book-vs"><b>The book; here</b> The book's chapter 1 is background only: no commands. Here you try the four jobs from section 2 right away, on the course's kind cluster, with quick one-line commands.
+    They use the tiny <code>pause</code> image (it only sleeps) that a kind node already has. Don't have a cluster yet? Read this section now and do it after <a href="01-04-cluster-kind.html">lesson 01-04</a>.
+    The proper, file-based way to do all of this is Module 02.</div>
+
+  <h3>What are you talking to?</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl version
+<span class="out">Client Version: v1.37.3
+Kustomize Version: v5.7.1
+Server Version: v1.37.0</span>
+<span class="pr">$ </span>kubectl get nodes -o wide
+<span class="out">NAME                    STATUS   ROLES           AGE   VERSION   …   CONTAINER-RUNTIME
+k8s-lab-control-plane   Ready    control-plane   9m    v1.37.0   …   containerd://2.2.0
+k8s-lab-worker          Ready    &lt;none&gt;          8m    v1.37.0   …   containerd://2.2.0
+k8s-lab-worker2         Ready    &lt;none&gt;          8m    v1.37.0   …   containerd://2.2.0</span></pre>
+  <p class="muted small">Example output, shortened; your patch and tool versions will differ. <b>Server Version</b> = the cluster (section 7). <b>CONTAINER-RUNTIME</b> = section 4, on your own nodes: containerd, no Docker.</p>
+
+  <h3>Deploy, scale, heal, update, roll back</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl create deployment hello --image=registry.k8s.io/pause:3.10 --replicas=3   <span class="cm"># 1 deploy</span>
+<span class="out">deployment.apps/hello created</span>
+<span class="pr">$ </span>kubectl get pods -o wide                                                          <span class="cm"># 3 Running, spread over the workers</span>
+<span class="pr">$ </span>kubectl scale deployment hello --replicas=5                                       <span class="cm"># 2 scale</span>
+<span class="pr">$ </span>kubectl delete pod &lt;one hello Pod&gt;                                                <span class="cm"># 3 break one…</span>
+<span class="pr">$ </span>kubectl get pods                                                                  <span class="cm">#   …still 5: one is seconds old</span>
+<span class="pr">$ </span>kubectl set image deployment/hello pause=registry.k8s.io/pause:3.9                <span class="cm"># 4 update</span>
+<span class="pr">$ </span>kubectl rollout status deployment/hello
+<span class="out">Waiting for deployment "hello" rollout to finish: 2 out of 5 new replicas have been updated...
+…
+deployment "hello" successfully rolled out</span>
+<span class="pr">$ </span>kubectl rollout undo deployment/hello                                             <span class="cm"># 5 roll back to 3.10</span>
+<span class="out">deployment.apps/hello rolled back</span></pre>
+  <p class="muted small">Example output, shortened. The update pulls <code>pause:3.9</code>, well under 1 MB. Another <code>pause</code> tag on your node? <code>crictl images</code> inside the node lists it.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>create deployment hello</td><td>creates a Deployment object named <code>hello</code>: "keep N copies of this container running"</td><td></td><td></td></tr>
+      <tr><td>--image=…</td><td>which image the containers run. The container is named after the image: <code>pause</code></td><td>none (required)</td><td>error: required flag(s) "image" not set</td></tr>
+      <tr><td>--replicas=3</td><td>how many copies</td><td>1</td><td>One Pod.</td></tr>
+      <tr><td>scale … --replicas=5</td><td>changes the wanted number. Kubernetes adds or removes Pods to match</td><td></td><td></td></tr>
+      <tr><td>delete pod NAME</td><td>removes one Pod. The Deployment notices 4 ≠ 5 and makes a new one</td><td></td><td>Tab-complete or copy a name from <code>get pods</code>.</td></tr>
+      <tr><td>set image deployment/hello pause=IMAGE</td><td>changes the image of the container named <code>pause</code>: Kubernetes swaps old Pods for new ones a few at a time (a rolling update)</td><td></td><td></td></tr>
+      <tr><td>rollout status</td><td>follows the update until it is done (or stuck)</td><td>waits</td><td>You poll <code>get pods</code> by hand. Ctrl+C stops watching, not the rollout.</td></tr>
+      <tr><td>rollout undo</td><td>returns to the previous version of the Deployment</td><td>the revision before the current one</td><td>You would have to remember and re-type the old image.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it: a version that cannot start (the scene's steps 8 and 9)</h3>
+  <div class="tryit">
+    <strong>Ship a broken release</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl set image deployment/hello pause=registry.k8s.io/pause:0.0.0-nope       <span class="cm"># this tag does not exist</span>
+<span class="pr">$ </span>kubectl rollout status deployment/hello --timeout=30s
+<span class="out">Waiting for deployment "hello" rollout to finish: 3 out of 5 new replicas have been updated...
+error: timed out waiting for the condition</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">NAME                     READY   STATUS             RESTARTS   AGE
+hello-5d8c7b9f6d-4xk2p   1/1     Running            0          6m
+hello-5d8c7b9f6d-9qv7n   1/1     Running            0          6m
+hello-5d8c7b9f6d-jw5tz   1/1     Running            0          6m
+hello-5d8c7b9f6d-zr8hm   1/1     Running            0          6m
+hello-7b4f9c6d58-2mlxq   0/1     ImagePullBackOff   0          40s
+hello-7b4f9c6d58-c8n4d   0/1     ImagePullBackOff   0          40s
+hello-7b4f9c6d58-tq6wb   0/1     ErrImagePull       0          40s</span></pre>
+    <p>Read it: <b>4 old Pods still Running</b>. Kubernetes took one old Pod away, tried new ones, saw that none became healthy, and <b>stopped</b>. It does not finish the job and take your app down.
+      Your users are served by the four. (Why exactly 4 old and 3 new: the rolling-update math in Module 02.)</p>
+    <p><b>Fix:</b> <code>kubectl rollout undo deployment/hello</code>, then <code>kubectl get pods</code>: 5 Running again, the three broken ones gone.</p>
+    <p class="muted small">Example output. <code>ErrImagePull</code> = the pull just failed; <code>ImagePullBackOff</code> = waiting before the next try. <code>--timeout=30s</code> only stops the <i>watching</i> after 30 s.
+      Clean up when done: <code>kubectl delete deployment hello</code>.</p>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page. Screenshot it or print it. Each number is a step of <a href="#what-it-does">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Kubernetes is an <b>orchestrator</b> of <b>containerized</b>, <b>cloud-native</b>, <b>microservices</b> apps. Plainly: it deploys and manages apps that are packaged as containers and can scale, self-heal and be updated.</li>
+      <li>What it does: <b>deploy</b>, <b>scale</b> up and down on demand, <b>self-heal</b>, zero-downtime <b>rolling updates</b> and <b>rollbacks</b>. You configure once; it keeps working without you.</li>
+      <li><b>Cloud-native</b> = how an app behaves (scales, heals, updates, rolls back), not where it runs.</li>
+      <li>From <b>Google</b> engineers, with lessons from Borg and Omega (related, not the same code). Open-sourced 2014; v1.0 and donated to the <b>CNCF</b> in July 2015; Apache 2.0; won the 2016–17 orchestrator wars against Docker Swarm and Mesosphere DC/OS.</li>
+      <li>It matters because it <b>abstracts infrastructure</b> and makes <b>moving between clouds</b> simple: the "operating system of the cloud". Enabler for hybrid cloud, multi-cloud and migrations.</li>
+      <li><b>Docker</b> was the first runtime; <b>1.24</b> removed it. Today the kubelet speaks <b>CRI</b> to <b>containerd</b>. Docker-built images still run: everything follows the <b>OCI</b> standards.</li>
+      <li>Kubernetes = Greek for <b>helmsman</b>; the logo is a ship's wheel with 7 spokes (Seven of Nine). <b>K8s</b> = K + 8 letters + s, "kates".</li>
+      <li>About 3 releases a year; the newest 3 are maintained. The book is 1.29, today is 1.37: hence "the book …; today …".</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/01-01_primer/</code></strong>
+    You look at what your cluster is (its version, its container runtime), then make it do the orchestrator's jobs with a Deployment called <code>hello</code>: deploy, scale, heal, update, roll back.
+    Then you ship a version that cannot start, watch the rollout stop itself, and undo it. <code>check.py</code> reads the Deployment and the nodes and prints ✓ for each job done.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, Preface and chapter 1: "Kubernetes primer" (pages 1–9)</strong>
+    This lesson covers: the jargon sentence and its four terms, what an orchestrator does, where Kubernetes came from, Kubernetes and Docker, Docker Swarm, Borg and Omega, the project facts,
+    the name and the logo, and "the operating system of the cloud" with application scheduling. Containers vs VMs and the book's six-part e-commerce example of microservices are in Module 00;
+    the CRI and nodes with several runtimes are in lesson <a href="01-02-architecture.html">01-02</a> and the WebAssembly module (<b>book slip:</b> page 6 points to "Chapter 14" for the Wasm example; it is chapter 9).
+    Added here, beyond the book: the scene, exact dates, the dockershim detail, the version rule, "not for", and the hands-on tour.
+    <p class="small"><b>About the book itself.</b> It is updated every year and sold as paperback, hardback, e-book (Kindle, Leanpub) and audio, with translations (among them Simplified Chinese, Spanish, Portuguese, Russian)
+      and three collector's covers (Klingon, Borg, Starfleet) with identical content. Its front cover shows YAML code, the Kubernetes wheel, and cloud-native icons falling like the "digital rain" of the Matrix films,
+      with a hidden Borg-themed message. The author, Nigel Poulton, asks readers for reviews and takes corrections at the e-mail address printed in the book. The sample-app repository the Preface mentions is in
+      <a href="01-04-cluster-kind.html#book-repo">lesson 01-04</a>; the Preface's note for Windows users is in <a href="01-06-kubectl-kubeconfig.html#windows">lesson 01-06</a>.</p>
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, Preface, ch 1, Terminology, Outro ·
+      <a href="https://kubernetes.io/blog/2024/06/06/10-years-of-kubernetes/">kubernetes.io: 10 Years of Kubernetes</a> (first commit, 6 June 2014) ·
+      <a href="https://www.cncf.io/blog/2018/03/06/kubernetes-first-cncf-project-graduate/">cncf.io: Kubernetes is first CNCF project to graduate</a> (2018; inaugural project) ·
+      <a href="https://kubernetes.io/releases/">kubernetes.io: Releases</a> (maintained versions and end-of-life dates, read on 2026-11-25) ·
+      <a href="https://kubernetes.io/blog/2022/02/17/dockershim-faq/">kubernetes.io: dockershim removal FAQ</a> ·
+      <a href="https://opencontainers.org/">opencontainers.org</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/">kubernetes.io: Overview</a> (what Kubernetes is and is not) ·
+      <a href="https://docs.docker.com/retired/">docs.docker.com: deprecated and retired products</a> (Swarm mode status) ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/">kubernetes.io: kubectl rollout</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../00-containers/00-05-why-orchestration.html"><small>◀ Back</small>00-05 · Why we need an orchestrator</a>
+    <a class="next" href="01-02-architecture.html"><small>Next ▶</small>01-02 · Architecture</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="01-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, svg } = K8sLab;
+
+  /* ── 6. a ship's wheel with seven spokes, drawn here (not the official logo) ── */
+  {
+    const wheel = $("wheel"), SPOKES = 7;
+    svg("circle", { r: 34, fill: "none", stroke: "currentColor", "stroke-width": 7 }, wheel);
+    svg("circle", { r: 9, fill: "currentColor" }, wheel);
+    for (let i = 0; i < SPOKES; i += 1) {
+      const angle = (i / SPOKES) * 2 * Math.PI - Math.PI / 2, x = Math.cos(angle), y = Math.sin(angle);
+      svg("line", { x1: 9 * x, y1: 9 * y, x2: 52 * x, y2: 52 * y, stroke: "currentColor", "stroke-width": 4.5, "stroke-linecap": "round" }, wheel);
+      svg("circle", { cx: 52 * x, cy: 52 * y, r: 4.5, fill: "currentColor" }, wheel);
+    }
+  }
+
+  /* ── 2. what an orchestrator does: a stepped system scene (K8sLab.scene) ──
+     A made-up app "web" in versions 1.0, 2.0, 3.0. The four jobs are the book's list (ch 1): deploy, scale, self-heal, rolling update + rollback. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const pods = (n, text) => ({ queue: n, queueText: text || (n ? `${n} × web` : "empty") });
+    const numbers = (wanted, running, version, typed) => ({ wanted, running, version, typed });
+    const serve = (ids, count = 1) => ids.map((id, i) => ({ wire: `u-${id}`, packet: "req", count, period: 2.2, phase: i / 3 }));
+
+    const DETAIL = [
+      `${S("sys", "# what you hand over, in words")}
+${S("spec", `app:       web
+image:     web:1.0
+copies:    3`)}
+
+${S("sys", "# not in it: which machine, in what order, what to do at 3 a.m.")}`,
+      `${S("sys", "$ kubectl get pods -o wide")}
+NAME    STATUS    NODE
+web-a   ${S("ok", "Running")}   node-1
+web-b   ${S("ok", "Running")}   node-2
+web-c   ${S("ok", "Running")}   node-3
+
+${S("ctl", "Kubernetes chose the nodes. You did not.")}`,
+      `${S("ctl", "autoscaler:")} load per Pod is too high
+            ${S("spec", "wanted 3 → 6")}
+
+${S("sys", "$ kubectl get deployment web")}
+NAME   READY
+web    ${S("ok", "6/6")}`,
+      `${S("ctl", "autoscaler:")} load per Pod is low again
+            ${S("spec", "wanted 6 → 3")}
+
+${S("sys", "$ kubectl get deployment web")}
+NAME   READY
+web    ${S("ok", "3/3")}      ${S("sys", "# 3 Pods deleted: you stop paying for idle copies")}`,
+      `${S("sys", "$ kubectl get nodes")}
+node-1   Ready
+node-2   Ready
+node-3   ${S("bad", "NotReady")}
+
+${S("sys", "$ kubectl get deployment web")}
+web    ${S("bad", "2/3")}`,
+      `${S("ctl", "Kubernetes:")} wanted 3, running 2 → start 1
+
+${S("sys", "$ kubectl get pods -o wide")}
+web-a   ${S("ok", "Running")}   node-1
+web-b   ${S("ok", "Running")}   node-2
+web-d   ${S("ok", "Running")}   node-1    ${S("sys", "# new name, new address")}`,
+      `${S("spec", "image:     web:2.0")}        ${S("sys", "# the one line you changed")}
+
+${S("ctl", "rolling update, one Pod at a time:")}
+  start 1 × 2.0 → healthy? → stop 1 × 1.0
+  start 1 × 2.0 → healthy? → stop 1 × 1.0
+  start 1 × 2.0 → healthy? → stop 1 × 1.0
+${S("ok", "at every moment, enough Pods serve the users")}`,
+      `${S("spec", "image:     web:3.0")}
+
+${S("sys", "$ kubectl get pods")}
+web-e   ${S("ok", "Running")}             ${S("sys", "# 2.0")}
+web-f   ${S("ok", "Running")}             ${S("sys", "# 2.0")}
+web-g   ${S("ok", "Running")}             ${S("sys", "# 2.0")}
+web-h   ${S("bad", "ImagePullBackOff")}    ${S("sys", "# 3.0: cannot start")}
+
+${S("ctl", "the rollout waits. It does not remove healthy Pods.")}`,
+      `${S("sys", "$ kubectl rollout undo deployment/web")}
+deployment.apps/web rolled back
+
+${S("sys", "$ kubectl get deployment web")}
+web    ${S("ok", "3/3")}      ${S("sys", "# all on 2.0 again")}`,
+      `${S("sys", "# cloud A")}
+${S("sys", "$ kubectl apply -f web.yml")}
+${S("sys", "# cloud B, or your own servers: the same file")}
+${S("sys", "$ kubectl apply -f web.yml")}
+
+${S("ctl", "Kubernetes hides which nodes, zones and disks are underneath.")}`,
+    ];
+
+    K8sLab.scene($("orchestrate-scene"), {
+      id: "orchestrate", label: "You hand a description to Kubernetes; it runs your app's Pods on three worker nodes and keeps them serving users through scaling, a node failure, an update and a rollback",
+      size: { w: 624, h: 640 }, narrow: { layout: "column", gap: 92 },
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "node1", "node2", "node3"] },
+        { id: "cp", label: "Control plane", kind: "plumbing", members: ["k8s"] },
+        { id: "node1", label: "Worker node 1", members: ["n1"], narrow: { label: "Node 1" } },
+        { id: "node2", label: "Worker node 2", members: ["n2"], narrow: { label: "Node 2" } },
+        { id: "node3", label: "Worker node 3", members: ["n3"], narrow: { label: "Node 3" } },
+      ],
+      nodes: [
+        { id: "you", x: 50, y: 180, kind: "spec", icon: "doc", label: "You", sub: "describe the app" },
+        { id: "k8s", x: 330, y: 180, kind: "controller", icon: "controller", label: "Orchestrator", sub: "watches and decides", badgeAt: [0, -54] },
+        { id: "n1", x: 180, y: 400, kind: "workload", icon: "pod", label: "Pods", sub: "your containers", queue: { kind: "workload", cols: 4, rows: 1 } },
+        { id: "n2", x: 330, y: 400, kind: "workload", icon: "pod", label: "Pods", sub: "your containers", queue: { kind: "workload", cols: 4, rows: 1 } },
+        { id: "n3", x: 480, y: 400, kind: "workload", icon: "pod", label: "Pods", sub: "your containers", queue: { kind: "workload", cols: 4, rows: 1 } },
+        { id: "users", x: 330, y: 590, kind: "extnet", icon: "user", label: "Users", sub: "requests" },
+      ],
+      wires: [
+        { id: "y-k", from: "you", to: "k8s", labelOffset: [0, -14] },
+        { id: "k-n1", from: "k8s", to: "n1", both: true },
+        { id: "k-n2", from: "k8s", to: "n2", both: true },
+        { id: "k-n3", from: "k8s", to: "n3", both: true },
+        { id: "u-n1", from: "users", to: "n1" },
+        { id: "u-n2", from: "users", to: "n2" },
+        { id: "u-n3", from: "users", to: "n3" },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "what you ask for" },
+        act: { kind: "controller", label: "Kubernetes acts: start, stop, replace" },
+        req: { kind: "extnet", label: "users' requests" },
+      },
+      legend: [{ kind: "workload", label: "a running copy of your app (a Pod)" }],
+      metrics: [
+        { id: "wanted", label: "Wanted", unit: "Pods", kind: "spec" },
+        { id: "running", label: "Running", unit: "Pods", kind: "actual" },
+        { id: "version", label: "Version" },
+        { id: "typed", label: "You typed" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { n1: pods(0), n2: pods(0), n3: pods(0) }, wires: { "u-n1": { hidden: true }, "u-n2": { hidden: true }, "u-n3": { hidden: true } } },
+      steps: [
+        { name: "Declare", title: "You describe the app, once",
+          body: ["You tell Kubernetes what you want: the app <code>web</code>, version 1.0, <b>3 copies</b>.", "This is the \"configure a few things in the first place\" part. Everything after it is Kubernetes' work."],
+          metrics: numbers(3, 0, "1.0", "1 file"), detail: DETAIL[0],
+          state: { focus: ["you", "k8s"], nodes: { users: { hidden: true } }, wires: { "y-k": { label: "3 × web:1.0" } }, flows: [{ wire: "y-k", packet: "spec", count: 2, period: 2.4 }] } },
+        { name: "Deploy", title: "Deploy: Kubernetes places and starts it",
+          body: ["Kubernetes picks a machine for each copy and starts it there. Each copy runs in a <b>Pod</b>.", "Users reach the app. You never named a machine."],
+          changes: [["+", "3 Pods, one per node"], ["~", "Running 0 → 3 Pods"]],
+          metrics: numbers(3, 3, "1.0", "nothing"), detail: DETAIL[1],
+          state: { nodes: { k8s: { badge: "deploy", badgeTone: "controller" }, n1: pods(1), n2: pods(1), n3: pods(1) },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false } },
+            flows: [{ wire: "k-n1", packet: "act", count: 1, period: 2.4 }, { wire: "k-n2", packet: "act", count: 1, period: 2.4, phase: 0.3 }, { wire: "k-n3", packet: "act", count: 1, period: 2.4, phase: 0.6 }, ...serve(["n1", "n2", "n3"])] } },
+        { name: "Scale up", title: "Scale up: more users, more copies",
+          body: ["Traffic doubles. An <b>autoscaler</b> (a part of Kubernetes you switch on) raises the wanted number from 3 to 6.", "Kubernetes starts three more Pods. Scaling a microservice is just adding containers."],
+          changes: [["~", "Wanted 3 → 6 Pods"], ["~", "Running 3 → 6 Pods"]],
+          metrics: numbers(6, 6, "1.0", "nothing"), detail: DETAIL[2],
+          state: { nodes: { k8s: { badge: "scale up", badgeTone: "controller" }, n1: pods(2), n2: pods(2), n3: pods(2) },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false } },
+            flows: [{ wire: "k-n1", packet: "act", count: 1, period: 2.4 }, { wire: "k-n2", packet: "act", count: 1, period: 2.4, phase: 0.3 }, { wire: "k-n3", packet: "act", count: 1, period: 2.4, phase: 0.6 }, ...serve(["n1", "n2", "n3"], 3)] } },
+        { name: "Scale down", title: "Scale down: quiet again, fewer copies",
+          body: ["Night comes, traffic drops. The wanted number goes back to 3, and Kubernetes removes three Pods.", "\"Up and down based on demand\": you pay for what the load needs, not for the peak all day."],
+          changes: [["~", "Wanted 6 → 3 Pods"], ["-", "3 Pods"]],
+          metrics: numbers(3, 3, "1.0", "nothing"), detail: DETAIL[3],
+          state: { nodes: { k8s: { badge: "scale down", badgeTone: "controller" }, n1: pods(1), n2: pods(1), n3: pods(1) },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false } },
+            flows: serve(["n1", "n2", "n3"]) } },
+        { name: "Node dies", tag: "problem", title: "Break it: a machine dies",
+          body: ["Node 3 loses power. The copy that ran there is gone.", "Two copies still answer, so most users notice nothing. But you asked for 3 and have 2."],
+          changes: [["!", "Node 3 is down"], ["~", "Running 3 → 2 Pods"]],
+          metrics: numbers(3, { value: 2, tone: "fail" }, "1.0", "nothing"), detail: DETAIL[4],
+          state: { groups: { node3: { tone: "fail", label: "Worker node 3 · down" } },
+            nodes: { n3: { tone: "fail", badge: "lost", queue: 1, queueText: "1 lost", queueKind: "fail" }, n1: pods(1), n2: pods(1) },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false, cut: true, tone: "fail" }, "k-n3": { cut: true, tone: "fail" } },
+            flows: serve(["n1", "n2"], 2) } },
+        { name: "Self-heal", tag: "fix", title: "Fix: Kubernetes replaces the lost copy",
+          body: ["Kubernetes compares: wanted 3, running 2. It starts a new Pod on a healthy node.", "This is <b>self-healing</b>. Nobody was woken up; no script ran. The dead machine can be repaired tomorrow."],
+          changes: [["+", "1 new Pod on node 1"], ["~", "Running 2 → 3 Pods"]],
+          metrics: numbers(3, 3, "1.0", "nothing"), detail: DETAIL[5],
+          state: { groups: { node3: { tone: "fail", label: "Worker node 3 · down" } },
+            nodes: { k8s: { badge: "replace", badgeTone: "controller" }, n3: { tone: "fail", queue: 0, queueText: "empty" }, n1: { ...pods(2), badge: "+1", badgeTone: "actual" }, n2: pods(1) },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: true }, "k-n3": { cut: true, tone: "fail" } },
+            flows: [{ wire: "k-n1", packet: "act", count: 1, period: 2.2 }, ...serve(["n1", "n2"], 2)] } },
+        { name: "Update", title: "Rolling update: a new version, no downtime",
+          body: ["Node 3 has been repaired. You change <b>one line</b>: version 2.0.", "Kubernetes starts a 2.0 Pod, waits until it is healthy, then stops a 1.0 Pod. Again, and again. Users are served the whole time: a <b>zero-downtime rolling update</b>."],
+          changes: [["~", "Version 1.0 → 2.0"], ["~", "3 old Pods replaced by 3 new ones, one at a time"]],
+          metrics: numbers(3, 3, "2.0", "1 line"), detail: DETAIL[6],
+          state: { nodes: { k8s: { badge: "old → new", badgeTone: "controller" }, n1: pods(1, "1 × 2.0"), n2: pods(1, "1 × 2.0"), n3: pods(1, "1 × 2.0") },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false }, "y-k": { label: "web:2.0" } },
+            flows: [{ wire: "y-k", packet: "spec", count: 1, period: 2.6 }, { wire: "k-n1", packet: "act", count: 1, period: 2.4 }, { wire: "k-n2", packet: "act", count: 1, period: 2.4, phase: 0.3 }, { wire: "k-n3", packet: "act", count: 1, period: 2.4, phase: 0.6 }, ...serve(["n1", "n2", "n3"])] } },
+        { name: "Bad version", tag: "problem", title: "Break it: version 3.0 cannot start",
+          body: ["You roll out 3.0. Its image is broken: the first new Pod never becomes healthy.", "Because the update goes one Pod at a time and waits for health, it <b>stops there</b>. The three 2.0 Pods keep serving. The damage is one Pod that never took traffic."],
+          changes: [["!", "1 Pod on 3.0: cannot start"], ["~", "the rollout is stuck, on purpose"]],
+          metrics: numbers(3, 3, { value: "3.0 ✗", tone: "fail" }, "1 line"), detail: DETAIL[7],
+          state: { nodes: { k8s: { badge: "rollout waits", badgeTone: "fail" }, n1: pods(1, "1 × 2.0"), n2: pods(1, "1 × 2.0"), n3: { queue: 2, queueText: "1 × 2.0 · 1 broken", badge: "3.0 fails", badgeTone: "fail" } },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false }, "y-k": { label: "web:3.0" } },
+            flows: serve(["n1", "n2", "n3"]) } },
+        { name: "Rollback", tag: "fix", title: "Fix: roll back with one command",
+          body: ["Kubernetes remembers the previous version of your description. <code>kubectl rollout undo</code> returns to it: the broken Pod is removed, 2.0 stays.", "Now you can fix 3.0 in peace."],
+          changes: [["-", "the broken 3.0 Pod"], ["~", "Version 3.0 → 2.0"]],
+          metrics: numbers(3, 3, "2.0", "1 command"), detail: DETAIL[8],
+          state: { nodes: { k8s: { badge: "roll back", badgeTone: "controller" }, n1: pods(1, "1 × 2.0"), n2: pods(1, "1 × 2.0"), n3: pods(1, "1 × 2.0") },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false }, "y-k": { label: "undo" } },
+            flows: [{ wire: "y-k", packet: "spec", count: 1, period: 2.6 }, { wire: "k-n3", packet: "act", count: 1, period: 2.4 }, ...serve(["n1", "n2", "n3"])] } },
+        { name: "Any cloud", tag: "idea", title: "The same description runs anywhere",
+          body: ["Nothing you wrote names a cloud, a machine type or a disk. Hand the same file to a cluster on another cloud, or in your own server room, and you get the same app.", "Kubernetes sits <b>between</b> your apps and the infrastructure, the way an operating system sits between programs and hardware."],
+          changes: [["~", "the cluster is somewhere else; your file is unchanged"]],
+          metrics: numbers(3, 3, "2.0", "nothing"), detail: DETAIL[9],
+          state: { groups: { cluster: { label: "Cluster · on another cloud", lit: true } },
+            nodes: { n1: pods(1, "1 × 2.0"), n2: pods(1, "1 × 2.0"), n3: pods(1, "1 × 2.0") },
+            wires: { "u-n1": { hidden: false }, "u-n2": { hidden: false }, "u-n3": { hidden: false }, "y-k": { label: "the same file" } },
+            flows: [{ wire: "y-k", packet: "spec", count: 1, period: 2.6 }, ...serve(["n1", "n2", "n3"])] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 01-01-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "01-01");
+
+  /* ── 7. versions: a "👁 See it" explainer (figure kind "ladder") ──
+     newest = 37 and the three maintained minors: kubernetes.io/releases, read on 2026-11-25. yours = 29: the book's version. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("version-formula"), {
+      says: `Only the <b>newest three</b> minor versions get fixes. Subtract your version from the newest to see how far behind you are; three steps is about a year.`,
+      readAloud: [
+        [{ say: "the oldest maintained version", key: "oldest" }, "equals", { say: "the newest minor version", key: "newest" }, "minus two"],
+        [{ say: "the number of releases you are behind", key: "behind" }, "equals", { say: "the newest", key: "newest" }, "minus", { say: "yours", key: "yours" }],
+      ],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("plumbing", "newest"), name: "newest minor", say: "newest", key: "newest", means: "The middle number of the latest release: v1.<b>37</b>.3.", example: "37" },
+        { symbol: P("actual", "oldest maintained"), name: "support floor", say: "oldest maintained", key: "oldest", means: "The lowest minor that still gets security and bug fixes.", example: "37 − 2 = 35" },
+        { symbol: P("workload", "yours"), name: "your version", say: "yours", key: "yours", means: "The minor of the cluster (or the book, or the tutorial) you are looking at.", example: "29, the book's" },
+        { symbol: P("spec", "releases behind"), name: "the gap", say: "releases behind", key: "behind", means: "How many minor releases came out after yours.", example: "37 − 29 = 8" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> ignore the leading "1." (it has not changed since 2015) and the patch number at the end. Compare the middle numbers.`,
+      parts: [
+        { key: "newest", fig: "newest", means: "Moves up by one about every four months.", depends: "the calendar" },
+        { key: "oldest", fig: "oldest", means: "Below this line: no more fixes.", depends: "the newest version only" },
+        { key: "yours", fig: "yours", means: "Stays where it is until someone upgrades.", depends: "you" },
+        { key: "behind", fig: "behind years ok", means: "Your distance from the front.", depends: "the calendar, and how long you waited" },
+      ],
+      buildTitle: "How the rule is built",
+      buildSteps: [
+        { math: `${P("plumbing", "newest")} = 37`, caption: "Today's newest minor version.", step: 0, key: "newest" },
+        { math: `${P("actual", "oldest maintained")} = 37 − 2 = 35`, caption: "Three are maintained: 37, 36, 35.", step: 1, key: "oldest" },
+        { math: `${P("workload", "yours")} = 29`, caption: "The book's version.", step: 2, key: "yours" },
+        { math: `${P("spec", "releases behind")} = 37 − 29 = 8`, caption: "Eight releases came after it.", step: 3, key: "behind" },
+        { math: `8 ÷ 3 per year ≈ 2.7 years`, caption: "About three releases a year.", step: 4 },
+        { math: `29 ≥ 35 ?  no`, caption: "Below the floor: no longer maintained.", step: 5 },
+      ],
+      figure: { kind: "ladder", label: "From the newest and your own minor version to the oldest maintained version, the releases you are behind, roughly how many years that is, and whether your version is still maintained", digits: 0,
+        data: () => ({ newest: 37, yours: 29 }),
+        rows: [
+          { key: "newest", label: "newest minor", kind: "plumbing", unit: "v", calc: (d) => d.newest, full: (d) => d.newest + 3 },
+          { key: "oldest", label: "oldest maint.", kind: "actual", unit: "v", calc: (d) => d.newest - 2, how: (d, v, t) => `${t(d.newest)} − 2` },
+          { key: "yours", label: "yours", kind: "workload", unit: "v", calc: (d) => d.yours },
+          { key: "behind", label: "behind", kind: "spec", total: true, calc: (d) => d.newest - d.yours, full: () => 10, how: (d, v, t) => `${t(d.newest)} − ${t(d.yours)}` },
+          { key: "years", label: "≈ years", kind: "spec", digits: 1, calc: (d, v) => v.behind / 3, full: () => 10 / 3, how: (d, v, t) => `${t(v.behind)} ÷ 3 a year` },
+          { key: "ok", label: "maintained?", kind: "actual", calc: (d, v) => (d.yours >= v.oldest ? 1 : 0), full: () => 1, format: (value) => (value >= 0.5 ? "yes" : "no"),
+            how: (d, v, t) => `${t(d.yours)} ${d.yours >= v.oldest ? "≥" : "&lt;"} ${t(v.oldest)}` },
+        ],
+        results: [{ token: "behind", label: "releases behind", kind: "spec" }, { token: "ok", label: "maintained?", kind: "actual" }] },
+      steps: [
+        { stage: "newest", title: "Newest", html: `The newest minor version is 1.<b>{newest}</b>.` },
+        { stage: "oldest", title: "Floor", html: `{newest} − 2 = <b class="s-actual">{oldest}</b>: versions 1.{oldest} and up are maintained.` },
+        { stage: "yours", title: "Yours", html: `You are looking at 1.<b class="s-workload">{yours}</b>.` },
+        { stage: "behind", title: "Behind", html: `{newest} − {yours} = <b class="s-spec">{behind}</b> releases came out since.` },
+        { stage: "years", title: "In years", html: `At three releases a year, that is about <b>{years}</b> years.` },
+        { stage: "ok", title: "Maintained?", html: `Is 1.{yours} at or above the floor 1.{oldest}? <b>{ok.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "Your kind cluster: 1.37", set: { yours: 37 }, step: 5, html: `Behind <b>{behind}</b>. Maintained: <b>{ok.text}</b>. A fresh kind cluster starts at the front.` },
+        { label: "A cluster on 1.35", set: { yours: 35 }, step: 5, html: `Behind {behind}, exactly on the floor ({oldest}). Maintained: <b>{ok.text}</b>, but it is the next one to drop out.` },
+        { label: "A cluster on 1.34", set: { yours: 34 }, step: 5, html: `One below the floor of {oldest}. Maintained: <b>{ok.text}</b>. No more security fixes: time to upgrade.` },
+        { label: "1.38 is released; you stay on 1.35", set: { newest: 38, yours: 35 }, step: 5, html: `The floor moves up to <b>{oldest}</b> (before: {oldest.before}). Your 1.35 did not change, yet it is now out: maintained <b>{ok.text}</b>. Standing still means falling behind.` },
+        { label: "A two-year-old book (6 releases)", set: { yours: 31 }, step: 5, html: `Behind <b>{behind}</b> releases, about {years} years. Maintained: <b>{ok.text}</b>. This is the Preface's "dangerously out of date".` },
+      ],
+      whatIfReset: "Back to the book: 1.29 against today's 1.37",
+      whatIfHint: "Pick one. The bars and the result change. The start: the book's version against today's.",
+      why: [
+        `<b>Why only three?</b> Every maintained version needs people to back-port fixes and test them. Three versions is about one year of support, which the project can sustain.`,
+        `<b>Why does it matter to you?</b> A cluster below the floor gets no security fixes, and tools (kubectl, charts, cloud services) stop supporting it. Upgrading about once or twice a year is part of running Kubernetes.`,
+      ],
+      again: [
+        { href: "#history", label: "Section 3", note: "the timeline from 1.0 to today." },
+        { href: "01-06-kubectl-kubeconfig.html#skew", label: "01-06 kubectl", note: "the related rule for the kubectl version." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

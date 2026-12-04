@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-01 · Pods: the unit of scheduling</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The pause container is gray (plumbing): it is the runtime's own helper, not your workload. */
+    #anatomy + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); }
+    .units .box { min-width: 150px; }
+    .units .box.no { border-style: dashed; opacity: .75; }
+    .units .box.no b { text-decoration: line-through; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .ns td:nth-child(1), .ns td:nth-child(2) { white-space: nowrap; font-weight: 700; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 01 · ~40 min</span>
+  <h1>Pods: the unit of scheduling</h1>
+  <p class="lede">Kubernetes never runs a bare container. It runs <b>Pods</b>. A Pod is a small shared environment (one IP address, one hostname, shared volumes)
+    with one or more containers inside. It is scheduled as one, started as one, scaled as one and replaced as one.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods, containers</span>
+    <span class="chip c-spec">desired state: the YAML you write</span>
+    <span class="chip c-actual">actual state: started, Ready</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: controllers</span>
+    <span class="chip c-plumbing">plumbing: API server, kubelet, runtime, the pause container, volumes</span>
+    <span class="chip c-podnet">the Pod's IP and its localhost</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 2 (the part about Pods) and the theory half of chapter 4, "Working with Pods".
+    Multi-container patterns, the Pod's YAML, and the lifecycle with restart policies are the next three lessons.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="anatomy">1. See it: what a Pod is</h2>
+  <p>Every platform has a smallest thing it can place on a machine. Kubernetes' smallest thing is not the container: it is the Pod.</p>
+  <div class="card" data-anim>
+    <div class="flow units">
+      <div class="box c-plumbing a" style="--i:0"><b>Virtual machine</b><small>the atomic unit in the VMware world</small></div>
+      <div class="box c-plumbing a" style="--i:1"><b>Container</b><small>the atomic unit in the Docker world</small></div>
+      <div class="box c-workload a" style="--i:2"><b>Pod</b><small>the atomic unit in Kubernetes</small></div>
+    </div>
+    <div class="anatomy">
+      <div class="an-box c-workload a" style="--i:3">
+        <b>Pod</b>
+        <p>A shared execution environment. Kubernetes schedules, starts, counts and replaces <b>this</b>, never a single container.</p>
+        <div class="an-row">
+          <div class="an-box c-podnet a" style="--i:4"><b>One network stack</b><p>one IP, one <code>localhost</code>, one set of ports</p></div>
+          <div class="an-box c-plumbing a" style="--i:5"><b>Volumes</b><p>directories any container of the Pod can mount</p></div>
+          <div class="an-box c-plumbing a" style="--i:6"><b>One hostname, shared memory</b><p>the Pod's name; IPC between the containers</p></div>
+        </div>
+        <div class="an-row">
+          <div class="an-box c-workload a" style="--i:7"><b>Container: your app</b><p>own image, own filesystem, own processes</p></div>
+          <div class="an-box c-workload a" style="--i:8"><b>Container: a helper</b><p>optional. Most Pods have exactly one container</p></div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>"Pod" or "container"?</h4><p>Most Pods run <b>one</b> container. That is why people say "Pod" and "container" as if they were the same thing.
+      They are not: the Pod is the wrapper Kubernetes manages, the container is what runs inside it.</p></div>
+    <div class="card"><h4>Yes, everything</h4><p>Kubernetes runs containers, VMs, WebAssembly apps and more. All of them are wrapped in Pods.
+      Deploy an app = deploy a Pod. Stop it = delete its Pod. Scale it = add or remove Pods. Update it = new Pods.</p></div>
+    <div class="card"><h4>Words</h4><p>A <b>node</b> is a host: a physical server, a virtual machine or a cloud instance. <b>Pods</b> wrap containers and run on nodes.
+      The glossary's one-liner for a Pod: the smallest unit of scheduling, a shared execution environment.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="pod-flow">2. See it: a Pod is built, breaks, and is replaced</h2>
+  <p>One Pod with two containers, on one worker node. Watch what is created first, what the two containers share, and what happens when the Pod is lost.</p>
+  <div class="card">
+    <div id="pod-scene"></div>
+    <p class="muted small"><b>The book; here.</b> This is the Pod of the book's Figures 2.9 and 4.2: a main app on port 8080 and a helper on port 5005, sharing an IP and a volume.
+      The book draws the Pod IP as <code>10.0.10.15</code>; here it is <code>10.244.1.7</code>, the kind of address a kind cluster hands out (each node owns one <code>10.244.N.0/24</code> block).
+      The pause container, the CRI calls and the order of the steps are added here: the book does not show how the sharing is built.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The sandbox comes first</h4><p>Before any of your code runs, the runtime starts one tiny container that does nothing: <b>pause</b>.
+      It exists only to hold the Pod's network, IPC and hostname. Your containers <b>join</b> it. That is all "sharing" means.</p></div>
+    <div class="card"><h4>One IP, many ports</h4><p>The IP belongs to the Pod, not to a container. Two containers are told apart by their <b>port</b>:
+      <code>10.244.1.7:8080</code> and <code>10.244.1.7:5005</code>. Between themselves they use <code>localhost</code>.</p></div>
+    <div class="card"><h4>All or nothing</h4><p>All containers of a Pod land on the <b>same node</b>, and the Pod is <b>Ready</b> only when every container is.
+      One of two started is not half a Pod. It is a Pod that is not ready (<a href="#pod-6">step 6</a>).</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>A web server and the small program that fetches its content must share files and talk over localhost.
+      With plain containers on many hosts, nothing guarantees they land on the same machine, share a network, start together and die together.
+      You glued that together by hand, per host.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>The book gives four reasons. Pods are an <b>abstraction layer</b> (Kubernetes manages Pods and need not care what is inside),
+      they enable <b>resource sharing</b>, they <b>add features</b> to whatever runs inside, and they give the scheduler <b>one thing to place</b>.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Everywhere. A Deployment makes Pods. A Job makes Pods. The control plane of your lab cluster is four Pods.
+      Every <code>kubectl get pods</code>, every log line, every restart count you will ever read is about a Pod.</p></div>
+  </div>
+
+  <h3 id="abstraction">One wrapper for four kinds of workload</h3>
+  <p>Because the Pod hides what is inside, very different workloads run side by side on one cluster and use the same declarative API.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Workload</th><th>How it runs on Kubernetes</th><th>Needs extra software?</th></tr>
+      <tr><td>Containers</td><td>standard Pods, standard controllers (Deployment, Job…), a standard runtime (containerd)</td><td>no</td></tr>
+      <tr><td>WebAssembly apps</td><td>standard Pods and controllers; the runtime gets a Wasm shim (the WebAssembly module)</td><td>a runtime plug-in on the nodes</td></tr>
+      <tr><td>Serverless functions</td><td>standard Pods, started and scaled (also to zero) on demand</td><td>yes: <b>Knative</b> extends the API with custom resources and its own controllers</td></tr>
+      <tr><td>Virtual machines</td><td>in a <b>VirtualMachineInstance (VMI)</b>: a modified, Pod-like object with its own controllers</td><td>yes: <b>KubeVirt</b> extends the API the same way</td></tr>
+    </table>
+  </div>
+  <p class="muted small">This is the book's Figure 4.1: four workloads, each wrapped, each managed by a controller, on one cluster.
+    Why VMs need their own wrapper: a VM is built to be <b>mutable and immortal</b> (you restart it, reconfigure it, migrate it). A Pod is the opposite (<a href="#mortal">section 6</a>).
+    "Extends the API" = adds new kinds of objects (custom resources, defined by CRDs) plus the controllers that act on them.</p>
+
+  <h3 id="augment">What the wrapper adds to your app</h3>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>The Pod gives you</th><th>Meaning</th><th>Taught in</th></tr>
+      <tr><td>Resource sharing</td><td>containers of one Pod share network, volumes, hostname, memory (IPC)</td><td>this lesson, <a href="#namespaces">section 4</a></td></tr>
+      <tr><td>Advanced scheduling</td><td>rules about which node may run the Pod</td><td><a href="#scheduling">section 5</a>, then lesson <a href="../07-beyond-the-book/07-06-scheduling.html">07-06</a></td></tr>
+      <tr><td>Health probes</td><td>the kubelet asks the app "are you alive? are you ready?"</td><td>lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html">07-01</a></td></tr>
+      <tr><td>Restart policies</td><td>what the kubelet does when a container exits</td><td>lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a></td></tr>
+      <tr><td>Security policies</td><td>run as non-root, drop Linux capabilities, read-only filesystem</td><td>lesson <a href="../05-api-and-security/05-08-pod-security.html">05-08</a></td></tr>
+      <tr><td>Termination control</td><td>a grace period and a hook before the containers are killed</td><td>lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html#shutdown">07-01</a></td></tr>
+      <tr><td>Volumes</td><td>storage that outlives a container, or even the Pod</td><td>lessons <a href="../04-state-and-config/04-01-storage-theory.html">04-01</a> and <a href="../04-state-and-config/04-02-storage-hands-on.html">04-02</a></td></tr>
+    </table>
+  </div>
+  <div class="callout why">
+    <strong>Is all that heavy?</strong>
+    No. The wrapper costs one pause container per Pod: a process that only sleeps, plus a few kernel namespaces.
+    The Pod <b>object</b> has many fields (over 1,000 lines if you list them all, see the manifests lesson), but almost all are optional with sane defaults.
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="namespaces">4. What exactly is shared: kernel namespaces</h2>
+  <p>A container is a process that the Linux kernel shows a private view of the system. Each part of that view is a <b>namespace</b>.
+    Containers of one Pod are simply given the <b>same</b> namespace for some parts, and their own for others.</p>
+  <div class="table-scroll">
+    <table class="fields ns">
+      <tr><th>Namespace</th><th>In one Pod</th><th>What that means for you</th></tr>
+      <tr><td>net</td><td><span class="s-actual">shared</span></td><td>One IP, one routing table, one <code>localhost</code>, one port space. Two containers cannot both listen on 8080.</td></tr>
+      <tr><td>ipc</td><td><span class="s-actual">shared</span></td><td>Shared memory segments and semaphores work between the containers.</td></tr>
+      <tr><td>uts</td><td><span class="s-actual">shared</span></td><td>One hostname for all containers: the Pod's name.</td></tr>
+      <tr><td>mnt</td><td><span class="s-spec">own, plus shared volumes</span></td><td>Every container sees its own image's filesystem. Only the Pod's <b>volumes</b> are shared, and only where a container mounts them.</td></tr>
+      <tr><td>pid</td><td><span class="s-spec">own by default</span></td><td>Each container sees only its own processes, and its app is PID 1. <code>shareProcessNamespace: true</code> in the Pod spec gives one process tree for the whole Pod.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book lists all five as shared: "shared filesystem and volumes (mnt)", "shared process tree (pid)".
+    Two of those need care. Containers of a Pod do <b>not</b> see each other's filesystem: they share volumes, nothing else. And the process tree is shared
+    <b>only if you ask</b>: <code>shareProcessNamespace</code> defaults to <code>false</code>. Network, IPC and hostname are always shared. You check all of this yourself in <a href="#hands-on">section 7</a>.</div>
+
+  <h3 id="ready-rule">When is the Pod ready?</h3>
+  <p>Starting a Pod is atomic. Kubernetes marks the Pod <b>Ready</b>, and sends it traffic, only when <b>all</b> its containers are ready.</p>
+  <div class="formula wrap rule" id="ready-formula">
+    <span class="eq">READY column = <span class="s-actual" data-sym="r">ready containers</span> / <span class="s-workload" data-sym="n">containers in the Pod</span></span>
+    <span class="eq"><span class="s-actual" data-sym="ok">Pod is Ready</span> when <span class="s-actual" data-sym="r">ready</span> = <span class="s-workload" data-sym="n">containers</span></span>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do two containers in a Pod talk?</h4><p>Over <code>localhost</code>: they are in the same network namespace. Or through files in a shared volume. Or through shared memory.
+      Everyone <b>outside</b> the Pod uses the Pod's IP and the container's port.</p></div>
+    <div class="card"><h4>Why not put my whole app in one Pod?</h4><p>Because the Pod is the unit of <b>scaling</b>. To handle more load you add Pods; you never add containers to a running Pod.
+      A web server and a database in one Pod would scale together, restart together and move together. Put them in separate Pods and connect them over the network.</p></div>
+    <div class="card"><h4>When is one Pod with two containers right?</h4><p>Only when the parts are <b>tightly coupled</b> and must share memory, volumes or the network stack.
+      "They should run on the same node" alone is not a reason: that is a job for scheduling rules. The patterns are the next lesson.</p></div>
+    <div class="card"><h4>Where does a Pod run?</h4><p>On exactly one node, for its whole life. A Pod is never moved. If its node goes away, the Pod is gone, and something must create a new one.</p></div>
+  </div>
+
+  <h3 id="scaling">Pods are the unit of scaling</h3>
+  <div class="card">
+    <div class="flow units">
+      <div class="box c-workload"><b>web-fe</b><small>1 Pod</small></div>
+      <span class="arrow">→ scale up →</span>
+      <div class="box c-workload"><b>web-fe</b><small>Pod 1</small></div>
+      <div class="box c-workload"><b>web-fe</b><small>Pod 2</small></div>
+      <div class="box c-workload"><b>web-fe</b><small>Pod 3</small></div>
+    </div>
+    <div class="flow units">
+      <div class="box c-plumbing no"><b>one Pod, three web-fe containers</b><small>not how you scale: one node, one IP, three programs fighting for the same port</small></div>
+    </div>
+    <p class="muted small">The book's Figure 2.10, redrawn: the <code>web-fe</code> microservice scales by adding whole Pods. Scaling down deletes Pods.</p>
+  </div>
+
+  <h3 id="scheduling">The scheduler places Pods, with rules you can add</h3>
+  <p>Kubernetes guarantees that all containers of a Pod go to the same node: you cannot share memory, a network stack and volumes across machines.
+    Which node that is, you can steer. The book lists four tools; each gets its full lesson in Module 07.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Tool</th><th>In one line</th></tr>
+      <tr><td>nodeSelector</td><td>A list of labels. The Pod runs only on a node that has all of them. The simplest tool.</td></tr>
+      <tr><td>Affinity and anti-affinity</td><td>A stronger nodeSelector. Affinity attracts, anti-affinity repels. Hard rules must hold, soft rules are wishes. They can match labels of <b>nodes</b>, or of <b>Pods</b> already running there.</td></tr>
+      <tr><td>Topology spread constraints</td><td>Spread the copies of an app over zones, nodes or any domain you define, for availability or to be near data or clients.</td></tr>
+      <tr><td>Resource requests and limits</td><td>How much CPU and memory the Pod needs (request) and may use at most (limit). The scheduler only picks nodes with enough unrequested room.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="mortal">6. Mortal and immutable</h3>
+  <div class="pair">
+    <div class="card comp c-workload">
+      <h4>Mortal <code>created → runs → ends</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A Pod is created, lives, and dies. A Pod that has completed or failed is never brought back to life.</dd>
+        <dt>Why built</dt><dd>Repairing a machine in place is slow and special every time. Making a fresh copy from the same spec is the same fast step every time.</dd>
+        <dt>How</dt><dd>When a Pod is lost, a controller creates a <b>new</b> Pod from the same template. It looks the same, but it has a new ID (UID) and a new IP.</dd>
+        <dt>So</dt><dd>Design apps to be loosely coupled: nothing may depend on one particular Pod, its name's random ending, or its IP. Services give a stable address (Module 03).</dd>
+        <dt>Not for</dt><dd>Keeping state inside. What must survive goes into a volume that outlives the Pod.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-spec">
+      <h4>Immutable <code>replace, never change</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>You do not change a Pod once it runs. No logging in to patch it, no editing its config in place.</dd>
+        <dt>Why built</dt><dd>A server that people fix by hand slowly becomes unique, and nobody can rebuild it. If every change is a new Pod from a file, the file is always the truth.</dd>
+        <dt>How</dt><dd>"Update a Pod" always means: create a new Pod with the change, delete the old one. Controllers do this for you, a few Pods at a time.</dd>
+        <dt>Where</dt><dd>It is what makes rollbacks and Git-driven workflows (GitOps) work: the desired state lives in version control, not in someone's shell history.</dd>
+        <dt>Not for</dt><dd>People used to patching live servers: this is the big change of habit. Lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a> shows what Kubernetes blocks, and the few fields it lets you change today.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book says a completed or failed Pod "gets deleted". The containers stop, but the Pod <b>object</b> stays in the API
+    (phase Succeeded or Failed) until its controller, you, or the garbage collector deletes it. That is why you can still read the logs of a finished Pod. Details in lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a>.</div>
+
+  <div class="callout">
+    <strong>What a Pod is NOT</strong>
+    Not a virtual machine: the containers share the node's kernel. Not a place to log in and fix things. Not a stable identity: its IP and name change when it is replaced.
+    Not self-healing on its own: a Pod you create directly is not recreated when its node dies; that takes a controller (the Deployments lessons).
+    And not a box to pack unrelated programs into: one Pod = one tightly coupled unit.
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: see the sharing with your own eyes</h2>
+  <div class="book-vs"><b>The book; here</b> The book's Pod theory has no commands; its hands-on starts with <code>pod.yml</code> (lesson <a href="02-03-pod-manifests.html">02-03</a>).
+    Here you run a small two-container Pod right away to <b>see</b> what is shared. The file is this course's, not the book's. Images: <code>nginx:1.28-alpine</code> (a web server)
+    and <code>busybox:1.28.4</code> (a tiny toolbox; the tag the book uses in chapter 4).</div>
+
+  <p class="code-label">shared-pod.yaml (this course's file; every field is explained in lesson <a href="02-03-pod-manifests.html">02-03</a>)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: shared
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: web                       <span class="cm"># container 1: serves the files in the volume on port 80</span>
+    <span class="k">image</span>: nginx:1.28-alpine
+    <span class="k">ports</span>:
+    - <span class="k">containerPort</span>: 80
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html
+      <span class="k">mountPath</span>: /usr/share/nginx/html
+  - <span class="k">name</span>: helper                    <span class="cm"># container 2: writes the time into the volume every 5 s</span>
+    <span class="k">image</span>: busybox:1.28.4
+    <span class="k">command</span>: ['sh', '-c', 'while true; do date &gt; /work/index.html; sleep 5; done']
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html
+      <span class="k">mountPath</span>: /work
+  <span class="k">volumes</span>:
+  - <span class="k">name</span>: html                      <span class="cm"># one volume, mounted by both containers</span>
+    <span class="k">emptyDir</span>: {}</pre>
+
+  <h3>One Pod, one IP, two containers</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f shared-pod.yaml
+<span class="out">pod/shared created</span>
+<span class="pr">$ </span>kubectl get pod shared -o wide
+<span class="out">NAME     READY   STATUS    RESTARTS   AGE   IP           NODE             NOMINATED NODE   READINESS GATES
+shared   2/2     Running   0          20s   10.244.1.7   k8s-lab-worker   &lt;none&gt;           &lt;none&gt;</span></pre>
+  <p class="muted small">Example output. Your IP and node will differ; the first run takes longer while the node pulls the two images.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apply -f &lt;file&gt;</td><td>sends the file to the API server; creates the object, or updates it if it exists</td><td>none: you must name a file</td><td>"created" means stored, not running yet.</td></tr>
+      <tr><td>get pod shared</td><td>one row for the Pod named <code>shared</code></td><td>all Pods of the Namespace</td><td></td></tr>
+      <tr><td>-o wide</td><td>adds IP and NODE</td><td>off</td><td>One IP and one node for the whole Pod: there is no per-container row.</td></tr>
+      <tr><td>READY 2/2</td><td>ready containers / containers in the Pod</td><td></td><td>The rule of <a href="#ready-rule">section 4</a>.</td></tr>
+    </table>
+  </div>
+
+  <h3>Prove what is shared</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl exec shared -c helper -- wget -qO- localhost:80        <span class="cm"># network: helper reaches web on localhost</span>
+<span class="out">Wed Nov 25 10:14:05 UTC 2026</span>                                      <span class="cm"># volume: web serves the file helper wrote</span>
+<span class="pr">$ </span>kubectl exec shared -c web -- hostname
+<span class="out">shared</span>
+<span class="pr">$ </span>kubectl exec shared -c helper -- hostname                      <span class="cm"># hostname: the same in both = the Pod's name</span>
+<span class="out">shared</span>
+<span class="pr">$ </span>kubectl exec shared -c helper -- ps                            <span class="cm"># processes: NOT shared. No nginx in this list</span>
+<span class="out">PID   USER     TIME  COMMAND
+    1 root      0:00 sh -c while true; do date &gt; /work/index.html; sleep 5; done
+   19 root      0:00 sleep 5
+   20 root      0:00 ps</span>
+<span class="pr">$ </span>kubectl exec shared -c helper -- ls /usr/share/nginx           <span class="cm"># filesystem: NOT shared. That path is in web's image</span>
+<span class="out">ls: /usr/share/nginx: No such file or directory
+command terminated with exit code 1</span></pre>
+  <p class="muted small">Example output. <code>kubectl exec &lt;pod&gt; -c &lt;container&gt; -- &lt;command&gt;</code> runs a command inside one container of the Pod; lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a> takes it apart flag by flag.</p>
+
+  <h3>Find the pause container on the node</h3>
+  <p><code>kubectl</code> never shows the sandbox. The runtime does. A kind node is a container, so you step into it with <code>podman exec</code> and ask containerd through <code>crictl</code>.</p>
+  <pre class="code"><span class="pr">$ </span>podman exec k8s-lab-worker crictl pods --name shared           <span class="cm"># the node from the NODE column; docker exec … with Docker</span>
+<span class="out">POD ID          CREATED         STATE   NAME     NAMESPACE   ATTEMPT   RUNTIME
+4c1d0a9e7b2f3   2 minutes ago   Ready   shared   default     0         (default)</span>
+<span class="pr">$ </span>podman exec k8s-lab-worker crictl ps --pod 4c1d0a9e7b2f3
+<span class="out">CONTAINER       IMAGE           CREATED         STATE     NAME     ATTEMPT   POD ID          POD
+9f3e2b7a61c04   8c811b4aec35f   2 minutes ago   Running   helper   0         4c1d0a9e7b2f3   shared
+b82a5d1c33e9f   4a86014ec6994   2 minutes ago   Running   web      0         4c1d0a9e7b2f3   shared</span>
+<span class="pr">$ </span>podman exec k8s-lab-worker sh -c 'ps -eo pid,args | grep -E "/pause|nginx: master|sleep 5" | grep -v grep'
+<span class="out">   2101 /pause
+   2148 nginx: master process nginx -g daemon off;
+   2203 sleep 5</span>
+<span class="pr">$ </span>podman exec k8s-lab-worker sh -c 'for p in 2101 2148 2203; do readlink /proc/$p/ns/net /proc/$p/ns/ipc /proc/$p/ns/uts /proc/$p/ns/pid /proc/$p/ns/mnt | tr "\n" " "; echo; done'
+<span class="out">net:[4026533121] ipc:[4026533059] uts:[4026533058] pid:[4026533060] mnt:[4026533057]
+net:[4026533121] ipc:[4026533059] uts:[4026533058] pid:[4026533189] mnt:[4026533187]
+net:[4026533121] ipc:[4026533059] uts:[4026533058] pid:[4026533193] mnt:[4026533191]</span></pre>
+  <p class="muted small">Example output: the ids, PIDs and namespace numbers on your node are different. Use the PIDs your <code>ps</code> line printed. Other Pods' pause processes show up too: pick the one just before your nginx.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>crictl pods</td><td>lists Pod <b>sandboxes</b> as the runtime sees them</td><td><code>--name</code> filters by Pod name. One row per Pod = one pause container.</td></tr>
+      <tr><td>crictl ps --pod &lt;id&gt;</td><td>lists the containers that live in that sandbox</td><td>Two rows. The pause container is not listed here: it <b>is</b> the sandbox.</td></tr>
+      <tr><td>/proc/&lt;pid&gt;/ns/&lt;name&gt;</td><td>a link that names the namespace a process is in</td><td>Same number = same namespace.</td></tr>
+      <tr><td>the three lines</td><td>pause, nginx, sleep</td><td><b>net, ipc, uts: identical</b> in all three. <b>pid, mnt: different</b>. The table of section 4, measured.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. Two containers, one port (the scene's step 7)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f clash-pod.yaml          <span class="cm"># a Pod "clash" with TWO nginx containers, web and web2. Both listen on 80</span>
+<span class="pr">$ </span>kubectl get pod clash --watch
+<span class="out">NAME    READY   STATUS             RESTARTS      AGE
+clash   1/2     Error              1 (4s ago)    11s
+clash   1/2     CrashLoopBackOff   1 (2s ago)    13s</span>
+<span class="pr">$ </span>kubectl logs clash -c web2
+<span class="out">…
+nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)
+nginx: [emerg] still could not bind()</span></pre>
+    One network namespace = one port 80. The first nginx has it; the second cannot bind, exits, and the kubelet restarts it with a growing pause in between (<code>CrashLoopBackOff</code>, lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a>).
+    The Pod shows <b>1/2</b>: not Ready, although one container is perfectly fine. <b>Fix:</b> a Pod's containers and ports cannot be edited in place, so replace it:
+    <code>kubectl delete pod clash</code>, give <code>web2</code> its own port in the file (the lab shows how), <code>kubectl apply -f clash-pod.yaml</code> → <code>2/2 Running</code>.
+    <span class="muted small">Example output, shortened. <code>--watch</code> keeps printing a new line at every change; leave it with Ctrl-C.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. A Pod is mortal (the scene's step 9)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl get pod shared -o jsonpath='{.metadata.uid}{"  "}{.status.podIP}{"\n"}'
+<span class="out">6f1c0b52-9d1e-4c57-a1b3-8e2f4a7c90e2  10.244.1.7</span>
+<span class="pr">$ </span>kubectl delete pod shared
+<span class="out">pod "shared" deleted</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">No resources found in default namespace.</span>            <span class="cm"># nobody brings it back: no controller owns it</span>
+<span class="pr">$ </span>kubectl apply -f shared-pod.yaml
+<span class="pr">$ </span>kubectl get pod shared -o jsonpath='{.metadata.uid}{"  "}{.status.podIP}{"\n"}'
+<span class="out">c2a94e17-3b60-4f8d-9a55-1d7e0c6b2f48  10.244.1.8</span></pre>
+    Same file, same name, but a <b>new UID and a new IP</b>: a different Pod. The old <code>emptyDir</code> is gone with the old Pod.
+    <b>Fix</b> (for real apps): never create Pods by hand. A Deployment recreates them for you, and a Service hides the changing IPs.
+    <span class="muted small">Example output. The delete waits up to 30 s for the containers to stop. Clean up: <code>kubectl delete pod shared clash</code>.</span>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: what is inside a Pod, what is shared, and what happens when it is lost. Screenshot it or print it.
+    Each number is a step of <a href="#pod-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>The <b>Pod</b> is Kubernetes' atomic unit (VMware: the VM; Docker: the container). Every workload is wrapped in one: containers, Wasm, and with Knative or KubeVirt also serverless functions and VMs.</li>
+      <li>A Pod is a <b>shared execution environment</b>: one IP and port space, one localhost, IPC, one hostname, shared volumes. Filesystems are per container; the process tree is per container unless you ask.</li>
+      <li>The sharing is built by the <b>pause</b> container (the sandbox): it holds the namespaces, your containers join them.</li>
+      <li>All containers of a Pod run on <b>one node</b>. The Pod is <b>Ready</b> only when all of them are: READY <code>2/2</code>.</li>
+      <li>Pods are the unit of <b>scaling</b>: more load = more Pods, never more containers in a Pod.</li>
+      <li>Pods are <b>mortal</b> (a replacement has a new UID and IP) and <b>immutable</b> (update = replace). Keep state in volumes; keep the truth in files.</li>
+      <li>Pods add features to what they wrap: scheduling rules, probes, restart policies, security settings, termination control, volumes. You almost always create them through a <b>controller</b>: Deployments, Jobs, DaemonSets (one Pod on every node) and others.</li>
+      <li>Several containers in one Pod only for <b>tight coupling</b>: helpers that must share the app's network and volumes. The two patterns, <b>init containers</b> and <b>sidecars</b>, are the next lesson (<a href="02-02-multi-container-pods.html#patterns">02-02</a>).</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-01_pod_theory/</code></strong>
+    You complete <code>shared-pod.yaml</code> (the second container and the shared volume), run it on your kind cluster, and prove with <code>kubectl exec</code> and <code>crictl</code> what the two containers share.
+    Then you break it (two containers on one port) and fix it, and watch a deleted Pod come back with a new UID and IP. <code>check.py</code> reads the live cluster and prints ✓ for each part.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 2 (pages 21–24) and chapter 4: "Working with Pods", Pod theory (pages 36–47)</strong>
+    This lesson covers: Pods as the atomic unit, Pods and containers, Pod anatomy, Pod scheduling, Pods as the unit of scaling, mortal and immutable Pods (chapter 2);
+    Pods as an abstraction layer, how Pods augment workloads, resource sharing and namespaces, the scheduling features in overview, and the theory summary (chapter 4).
+    The rest of chapter 4 is the next three lessons. The Pod network (page 44) is taught with Services in lesson <a href="../03-networking/03-01-service-theory.html">03-01</a>; the firewall for it, NetworkPolicy, in lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>.
+    Added here, beyond the book: the pause container and how sharing is built, which namespaces are really shared by default, the port-clash failure, and all of section 7.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 2 and ch 4 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/">kubernetes.io: Pods</a> ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/share-process-namespace/">kubernetes.io: Share Process Namespace between Containers in a Pod</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">kubernetes.io: Pod Lifecycle</a> (Ready condition, phases) ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/cri/">kubernetes.io: Container Runtime Interface</a> ·
+      <a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/crictl/">kubernetes.io: Debugging Kubernetes nodes with crictl</a> ·
+      <a href="https://knative.dev/docs/">knative.dev</a> · <a href="https://kubevirt.io/user-guide/">kubevirt.io</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../01-big-picture/01-06-kubectl-kubeconfig.html"><small>◀ Back</small>01-06 · kubectl, kubeconfig and contexts</a>
+    <a class="next" href="02-02-multi-container-pods.html"><small>Next ▶</small>02-02 · Multi-container Pods</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 2. a Pod is built, breaks, and is replaced: a stepped system scene (K8sLab.scene) ──
+     The Pod of the book's Figures 2.9 / 4.2 (app on 8080, helper on 5005, one IP, one volume). IPs are kind-style examples. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const IP1 = "10.244.1.7", IP1B = "10.244.1.8", IP2 = "10.244.2.4";
+    const nums = (started, ip, ready, uid) => ({ started, ip, ready, uid });
+
+    const DETAIL = [
+      `${S("sys", "The Pod object, read by the kubelet on worker 1")}
+${S("spec", `metadata.name: web          uid: 6f1c…
+spec.nodeName: worker-1`)}       ${S("sys", "← ONE node for the whole Pod")}
+${S("spec", `spec.containers: app, helper
+spec.volumes:    content (emptyDir)`)}
+status.phase:    Pending`,
+      `${S("sys", "kubelet → containerd  (CRI)")}
+  ${S("wl", "RunPodSandbox   web")}
+
+${S("sys", "containerd")}
+  start  registry.k8s.io/pause   ${S("sys", "a process that only sleeps")}
+  new    ${S("pod", "net namespace")}  → CNI plugin: eth0 = ${S("pod", IP1)}
+  new    ipc namespace
+  new    uts namespace  → hostname "web"`,
+      `${S("sys", "kubelet, on the node's disk")}
+  mkdir  /var/lib/kubelet/pods/6f1c…/volumes/
+           kubernetes.io~empty-dir/content
+
+${S("sys", "An emptyDir: an empty directory that belongs to the Pod.")}
+${S("sys", "Created with the Pod, deleted with the Pod.")}`,
+      `${S("sys", "kubelet → containerd  (CRI)")}
+  ${S("wl", "PullImage · CreateContainer · StartContainer   app")}
+
+${S("sys", "the app container")}
+  ${S("ok", "joins")}   net, ipc, uts of the sandbox
+  ${S("spec", "own")}     mnt (its image's files) + the volume, own pid
+  listens on :8080  →  reachable at ${S("pod", IP1 + ":8080")}`,
+      `${S("sys", "the helper container")}
+  ${S("ok", "joins")}   the same net, ipc, uts
+  listens on :5005  →  ${S("pod", IP1 + ":5005")}
+
+${S("sys", "inside the Pod")}
+  helper$ curl ${S("pod", "localhost:8080")}        ${S("ok", "✓ the app answers")}
+  helper$ ls /content                  ${S("ok", "✓ the same files the app sees")}`,
+      `${S("sys", "$ kubectl get pod web -o wide")}
+NAME   READY   STATUS    RESTARTS   IP           NODE
+web    ${S("ok", "2/2")}     ${S("ok", "Running")}   0          ${S("pod", IP1)}   worker-1
+
+${S("sys", "kubelet → API server")}
+${S("ok", `  status.phase: Running
+  conditions: ContainersReady=True, Ready=True`)}`,
+      `${S("sys", "$ kubectl get pod web")}
+NAME   READY   STATUS             RESTARTS
+web    ${S("bad", "1/2")}     ${S("bad", "CrashLoopBackOff")}   3
+
+${S("sys", "$ kubectl logs web -c helper")}
+${S("bad", "listen tcp :8080: bind: address already in use")}
+
+${S("sys", "One net namespace = one port 8080. The app already has it.")}`,
+      `${S("sys", "ports cannot be changed on a live Pod: replace it")}
+$ kubectl delete pod web
+$ kubectl apply -f web.yaml        ${S("sys", "# helper back on :5005")}
+
+NAME   READY   STATUS    RESTARTS   IP
+web    ${S("ok", "2/2")}     ${S("ok", "Running")}   0          ${S("pod", IP1B)}
+${S("sys", "a new Pod: new UID, and a new IP")}`,
+      `${S("sys", "$ kubectl get nodes")}
+worker-1   ${S("bad", "NotReady")}
+worker-2   Ready
+
+${S("sys", "gone with the node")}
+  ${S("bad", "the sandbox and its IP " + IP1B)}
+  ${S("bad", "both containers")}
+  ${S("bad", "the emptyDir and every file in it")}
+${S("sys", "A Pod you created by hand is not recreated.")}`,
+      `${S("ctl", "A controller (here: a ReplicaSet, owned by a Deployment)")}
+  wants:  1 Pod      sees:  0 healthy
+  does:   ${S("spec", "creates a NEW Pod object")}
+
+NAME        READY   STATUS    IP           NODE
+web-x7k2p   ${S("ok", "2/2")}     ${S("ok", "Running")}   ${S("pod", IP2)}   worker-2
+${S("sys", "new name ending, new UID, new IP, empty emptyDir")}`,
+    ];
+
+    K8sLab.scene($("pod-scene"), {
+      id: "pod", label: "A Pod on worker 1: the kubelet and containerd build a pause container, a volume, an app container and a helper container. A controller and a second worker replace the Pod when it is lost",
+      size: { w: 624, h: 660 }, narrow: { layout: "column", gap: 92 },
+      groups: [
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["ctl", "api"], narrow: { label: "Control plane" } },
+        { id: "w1", label: "Worker 1", members: ["kubelet", "rt", "podf"] },
+        { id: "podf", label: "Pod web", kind: "workload", members: ["pause", "vol", "app", "helper"] },
+        { id: "w2", label: "Worker 2", members: ["k2", "pod2"] },
+      ],
+      nodes: [
+        { id: "ctl", x: 60, y: 110, kind: "controller", icon: "controller", label: "Controller", sub: "owns Pods", labelAt: "above" },
+        { id: "api", x: 180, y: 110, kind: "plumbing", icon: "apiserver", label: "API server", sub: "the Pod object", labelAt: "above" },
+        { id: "kubelet", x: 132, y: 330, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "node agent", labelAt: "left" },
+        { id: "rt", x: 132, y: 460, kind: "plumbing", icon: "runtime", label: "Runtime", sub: "containerd", labelAt: "left" },
+        { id: "pause", x: 410, y: 320, kind: "plumbing", icon: "container", label: "pause", sub: "the sandbox", labelAt: "above", badgeAt: [84, -6] },
+        { id: "vol", x: 410, y: 600, kind: "plumbing", icon: "volume", shape: "cylinder", label: "volume", sub: "emptyDir" },
+        { id: "app", x: 326, y: 460, kind: "workload", icon: "container", label: "app", sub: "container", labelAt: "left" },
+        { id: "helper", x: 494, y: 460, kind: "workload", icon: "container", label: "helper", sub: "container", labelAt: "right" },
+        { id: "k2", x: 452, y: 110, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "+ containerd" },
+        { id: "pod2", x: 560, y: 110, kind: "workload", icon: "pod", label: "new Pod", sub: "same spec" },
+      ],
+      wires: [
+        { id: "api-ctl", from: "api", to: "ctl", both: true },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "api-k2", from: "api", to: "k2", both: true },
+        { id: "kubelet-rt", from: "kubelet", to: "rt", labelOffset: [22, 0], labelAnchor: "start" },
+        { id: "rt-pause", from: "rt", to: "pause" },
+        { id: "pause-app", from: "pause", to: "app", dashed: true, arrow: false, labelOffset: [-26, 0] },
+        { id: "pause-helper", from: "pause", to: "helper", dashed: true, arrow: false, labelOffset: [26, 0] },
+        { id: "app-helper", from: "app", to: "helper", both: true, labelOffset: [0, -13], narrow: { labelOffset: [14, 14], labelAnchor: "start" } },
+        { id: "app-vol", from: "app", to: "vol", both: true },
+        { id: "helper-vol", from: "helper", to: "vol", both: true },
+        { id: "k2-pod2", from: "k2", to: "pod2" },
+      ],
+      packets: {
+        watch: { kind: "controller", label: "watch event: wakes a control loop" },
+        spec: { kind: "spec", label: "an object is written (desired state)" },
+        cri: { kind: "workload", label: "container work: sandbox, image, start" },
+        local: { kind: "podnet", label: "traffic inside the Pod: localhost" },
+        file: { kind: "plumbing", label: "files in the shared volume" },
+        status: { kind: "actual", label: "status: what really happened" },
+      },
+      metrics: [
+        { id: "started", label: "Started" },
+        { id: "ready", label: "Pod Ready", kind: "actual" },
+        { id: "ip", label: "Pod IP", kind: "podnet" },
+        { id: "uid", label: "Pod UID" },
+      ],
+      detailTitle: "What is sent and what you would see", detailClass: "wire",
+      state: { nodes: { pod2: { hidden: true }, pause: { hidden: true }, vol: { hidden: true }, app: { hidden: true }, helper: { hidden: true } },
+        wires: { "pause-app": { hidden: true }, "pause-helper": { hidden: true } } },
+      steps: [
+        { name: "Bound", title: "The whole Pod gets one node",
+          body: ["The scheduler picked a node <b>once, for the whole Pod</b>. Containers are never placed one by one.", "The kubelet on worker 1 watches the API server and sees a Pod whose <code>spec.nodeName</code> is its own node.", "Nothing exists on the node yet. The Pod is <b>Pending</b>."],
+          metrics: nums("0/2", "–", "no", "6f1c…"), detail: DETAIL[0],
+          state: { focus: ["api", "kubelet"], nodes: { kubelet: { badge: "1 Pod is mine", badgeTone: "controller" } },
+            flows: [{ wire: "api-kubelet", packet: "watch", count: 2, period: 2.4 }] } },
+        { name: "Sandbox", title: "First the sandbox: the pause container",
+          body: ["The kubelet asks containerd for a <b>Pod sandbox</b>. containerd starts one tiny container, <b>pause</b>, that only sleeps.", "With it come three new kernel namespaces: <b>network</b>, <b>IPC</b>, <b>hostname</b>. The network plugin (CNI) puts an interface into the network namespace: the Pod now has its IP.", "None of your code runs yet. The Pod's identity exists before its containers do."],
+          tip: { label: "Why a whole container for this?", html: "A namespace lives only while some process is in it. pause is that process: your app can crash and restart, and the Pod keeps its IP." },
+          changes: [["+", "pause container (the sandbox)"], ["+", "net, ipc, uts namespaces"], ["~", `Pod IP – → ${IP1}`]],
+          metrics: nums("0/2", IP1, "no", "6f1c…"), detail: DETAIL[1],
+          state: { focus: ["kubelet", "rt", "pause"], nodes: { pause: { hidden: false, badge: IP1, badgeTone: "podnet" } }, wires: { "kubelet-rt": { label: "CRI" } },
+            flows: [{ wire: "kubelet-rt", packet: "cri", count: 2, period: 1.8 }, { wire: "rt-pause", packet: "cri", count: 2, period: 1.8, phase: 0.5 }] } },
+        { name: "Volume", title: "Then the Pod's volumes",
+          body: ["The Pod asks for one volume, an <code>emptyDir</code>: an empty directory on the node that belongs to the Pod.", "The kubelet prepares every volume <b>before</b> it starts an app container, so the files are there when the app looks for them.", "A volume belongs to the Pod, not to a container."],
+          changes: [["+", "volume <code>content</code> (emptyDir), empty"]],
+          metrics: nums("0/2", IP1, "no", "6f1c…"), detail: DETAIL[2],
+          state: { focus: ["kubelet", "vol", "pause"], nodes: { pause: { hidden: false, badge: IP1, badgeTone: "podnet" }, vol: { hidden: false, badge: "empty", badgeTone: "plumbing" } } } },
+        { name: "App", title: "The app container joins the sandbox",
+          body: ["containerd pulls the image and starts the first container. It does <b>not</b> get a network of its own: it is placed into the sandbox's network, IPC and hostname namespaces.", "It keeps its <b>own</b> filesystem (from its image) and its own process tree. It mounts the volume.", "It listens on port 8080. From anywhere in the cluster that is <code>" + IP1 + ":8080</code>."],
+          changes: [["+", "container <code>app</code>, listening on :8080"], ["~", "Started 0/2 → 1/2"]],
+          metrics: nums("1/2", IP1, "no", "6f1c…"), detail: DETAIL[3],
+          state: { focus: ["rt", "pause", "app", "vol"], nodes: { pause: { hidden: false, badge: IP1, badgeTone: "podnet" }, vol: { hidden: false }, app: { hidden: false, badge: ":8080", badgeTone: "podnet" } },
+            wires: { "pause-app": { hidden: false, label: "joins" } },
+            flows: [{ path: ["rt-pause", "pause-app"], packet: "cri", count: 2, period: 2.4 }, { wire: "app-vol", packet: "file", count: 1, period: 2.4 }] } },
+        { name: "Helper", title: "The helper joins the same sandbox",
+          body: ["The second container is placed into the <b>same</b> namespaces. Same IP. Same <code>localhost</code>. Same hostname.", "So the helper reaches the app at <code>localhost:8080</code>, and the app sees every file the helper writes into the volume.", "The helper listens on 5005: <code>" + IP1 + ":5005</code>. Two containers, one address, two ports."],
+          tip: "One container started, one not: the Pod is <b>not</b> ready. READY shows 1/2 until the second one is up.",
+          changes: [["+", "container <code>helper</code>, listening on :5005"], ["~", "Started 1/2 → 2/2"]],
+          metrics: nums("2/2", IP1, "no", "6f1c…"), detail: DETAIL[4],
+          state: { focus: ["pause", "app", "helper", "vol"], nodes: { pause: { hidden: false, badge: IP1, badgeTone: "podnet" }, vol: { hidden: false }, app: { hidden: false, badge: ":8080", badgeTone: "podnet" }, helper: { hidden: false, badge: ":5005", badgeTone: "podnet" } },
+            wires: { "pause-app": { hidden: false }, "pause-helper": { hidden: false, label: "joins" }, "app-helper": { label: "localhost" } },
+            flows: [{ path: ["rt-pause", "pause-helper"], packet: "cri", count: 1, period: 2.6 }, { wire: "-app-helper", packet: "local", count: 2, period: 2 }, { wire: "helper-vol", packet: "file", count: 1, period: 2.4 }, { wire: "-app-vol", packet: "file", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Ready", tag: "idea", title: "Ready: all containers, or nothing",
+          body: ["Both containers run and pass their checks. Only now does the kubelet report the Pod as <b>Ready</b>.", "Starting a Pod is <b>atomic</b>: it serves requests when all its containers are up, never with half of them.", "The kubelet keeps watching. From here on, the Pod is one unit: one row in <code>kubectl get pods</code>, one IP, one node."],
+          changes: [["~", "Pod Ready no → yes"], ["~", "phase Pending → Running"]],
+          metrics: nums("2/2", IP1, "yes", "6f1c…"), detail: DETAIL[5],
+          state: { groups: { podf: { lit: true, label: "Pod web · Ready 2/2" } },
+            nodes: { pause: { hidden: false, badge: IP1, badgeTone: "podnet" }, vol: { hidden: false }, app: { hidden: false, badge: "Running", badgeTone: "actual" }, helper: { hidden: false, badge: "Running", badgeTone: "actual" } },
+            wires: { "pause-app": { hidden: false }, "pause-helper": { hidden: false }, "app-helper": { label: "localhost" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }, { wire: "app-helper", packet: "local", count: 1, period: 2.4 }, { wire: "-app-helper", packet: "local", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Port clash", tag: "problem", title: "Break it: two containers, one port",
+          body: ["Imagine the helper is configured to listen on <b>8080</b> as well.", "The containers share one network namespace, so there is only <b>one</b> port 8080 in this Pod, and the app already holds it. The helper fails to bind, exits, is restarted by the kubelet, and fails again.", "The app is fine. The Pod is still <b>not Ready</b>: 1/2."],
+          tip: { label: "How to see it", html: "<code>kubectl get pod</code>: READY <code>1/2</code>, STATUS <code>CrashLoopBackOff</code>. <code>kubectl logs &lt;pod&gt; -c helper</code> shows the bind error." },
+          changes: [["!", "helper: <code>address already in use</code>"], ["~", "Started 2/2 → 1/2"], ["~", "Pod Ready yes → no"]],
+          metrics: nums({ value: "1/2", tone: "fail" }, IP1, { value: "no", tone: "fail" }, "6f1c…"), detail: DETAIL[6],
+          state: { focus: ["pause", "app", "helper", "kubelet"], groups: { podf: { tone: "fail", label: "Pod web · not Ready 1/2" } },
+            nodes: { pause: { hidden: false, badge: IP1, badgeTone: "podnet" }, vol: { hidden: false }, app: { hidden: false, badge: ":8080", badgeTone: "podnet" }, helper: { hidden: false, tone: "fail", badge: ":8080 taken", badgeTone: "fail" }, kubelet: { badge: "restarts helper", badgeTone: "controller" } },
+            wires: { "pause-app": { hidden: false }, "pause-helper": { hidden: false, tone: "fail" }, "app-helper": { label: "same port space", tone: "fail" } },
+            flows: [{ path: ["rt-pause", "pause-helper"], packet: "cri", count: 1, period: 2.2 }] } },
+        { name: "Own ports", tag: "fix", title: "Fix: one port per container, in a new Pod",
+          body: ["Give the helper its own port again (5005).", "You cannot edit the containers of a live Pod, so the fix is a <b>replacement</b>: delete the Pod, apply the corrected file.", "Look at the numbers: the new Pod has a <b>new UID and a new IP</b>. Same name, different Pod."],
+          changes: [["~", "helper :8080 → :5005"], ["~", "Pod Ready no → yes"], ["~", `Pod IP ${IP1} → ${IP1B}`], ["~", "Pod UID 6f1c… → c2a9…"]],
+          metrics: nums("2/2", IP1B, "yes", "c2a9…"), detail: DETAIL[7],
+          state: { groups: { podf: { lit: true, label: "Pod web · a new Pod" } },
+            nodes: { pause: { hidden: false, badge: IP1B, badgeTone: "podnet" }, vol: { hidden: false }, app: { hidden: false, badge: ":8080", badgeTone: "podnet" }, helper: { hidden: false, badge: ":5005", badgeTone: "podnet" } },
+            wires: { "pause-app": { hidden: false }, "pause-helper": { hidden: false }, "app-helper": { label: "localhost" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }, { wire: "-app-helper", packet: "local", count: 2, period: 2 }] } },
+        { name: "Node dies", tag: "problem", title: "Break it: the node is lost, and the Pod with it",
+          body: ["Worker 1 loses power. The sandbox, both containers, the Pod's IP and the <code>emptyDir</code> were all <b>on that node</b>. They are gone.", "A Pod is never moved or repaired. And a Pod that you created yourself has nobody who would make a new one: the cluster now runs zero copies of your app.", "Pods are <b>mortal</b>."],
+          tip: { label: "Good to know", html: "The Pod object lingers in the API for a while (the control plane cannot ask a dead kubelet). It is not running anywhere." },
+          changes: [["!", "worker 1 is down"], ["-", `Pod <code>web</code>, its IP ${IP1B}, its emptyDir`], ["~", "Pod Ready yes → no"]],
+          metrics: nums({ value: "0/2", tone: "fail" }, "–", { value: "no", tone: "fail" }, "c2a9…"), detail: DETAIL[8],
+          state: { focus: ["api", "kubelet", "rt", "pause", "app", "helper", "vol"], groups: { w1: { tone: "fail", label: "Worker 1 · down" }, podf: { tone: "fail", label: "Pod web · lost" } },
+            nodes: { kubelet: { tone: "fail", badge: "silent", badgeTone: "fail" }, pause: { hidden: false }, vol: { hidden: false }, app: { hidden: false }, helper: { hidden: false } },
+            wires: { "api-kubelet": { cut: true, tone: "fail" }, "pause-app": { hidden: false }, "pause-helper": { hidden: false } } } },
+        { name: "Replaced", tag: "fix", title: "Fix: a controller makes a new Pod somewhere else",
+          body: ["If a <b>controller</b> owns the Pod (a Deployment, for example), it sees one Pod too few and creates a <b>new Pod object</b> from the same template.", "The scheduler binds it to worker 2. There the same steps run again: sandbox, volume, containers, Ready.", "It is not the old Pod. New name ending, new UID, new IP, an empty <code>emptyDir</code>. Clients find it through a Service; data that must survive belongs in a persistent volume."],
+          changes: [["+", "a new Pod on worker 2"], ["~", `Pod IP – → ${IP2}`], ["~", "Pod UID c2a9… → 9be4…"], ["~", "Pod Ready no → yes"]],
+          metrics: nums("2/2", IP2, "yes", "9be4…"), detail: DETAIL[9],
+          state: { focus: ["ctl", "api", "k2", "pod2"], groups: { w2: { lit: true } },
+            nodes: { ctl: { badge: "wants 1, sees 0", badgeTone: "controller" }, pod2: { hidden: false, badge: IP2, badgeTone: "podnet" } },
+            cycle: 7, flows: [{ wire: "api-ctl", packet: "watch", once: true, period: 1.2 }, { wire: "-api-ctl", packet: "spec", once: true, delay: 1.4, period: 1.2 }, { wire: "api-k2", packet: "watch", once: true, delay: 2.8, period: 1.4 }, { wire: "k2-pod2", packet: "cri", once: true, delay: 4.3, period: 1 }, { wire: "-api-k2", packet: "status", once: true, delay: 5.4, period: 1.4 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 02-01-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-01");
+
+  /* ── 4. READY n/m: a "👁 See it" explainer (K8sLab.explain, figure kind "ladder") ──
+     n = containers in the Pod, r = how many of them are ready. The start is the scene's step 5: 1 of 2. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("ready-formula"), {
+      says: `A Pod counts as Ready only when <b>every one</b> of its containers is ready. One missing container makes the whole Pod not ready.`,
+      readAloud: [
+        ["The READY column shows", { say: "the ready containers", key: "r" }, "out of", { say: "all containers in the Pod", key: "n" }],
+        [{ say: "The Pod is Ready", key: "ok" }, "when", { say: "ready", key: "r" }, "equals", { say: "containers", key: "n" }],
+      ],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("workload", "containers"), name: "containers in the Pod", say: "containers", key: "n", means: "The app containers listed under <code>spec.containers</code>.", example: "2" },
+        { symbol: P("actual", "ready"), name: "ready containers", say: "ready", key: "r", means: "Containers that are running and pass their readiness check (no check defined = ready as soon as it runs).", example: "1" },
+        { symbol: "READY", name: "the kubectl column", say: "ready out of containers", means: "<code>kubectl get pods</code> prints the two numbers with a slash.", example: "1/2" },
+        { symbol: P("actual", "Pod is Ready"), name: "the Pod's Ready condition", say: "the Pod is Ready", key: "ok", means: "True or False, for the Pod as a whole. Services send traffic only to Ready Pods.", example: "False" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the slash is not a fraction of usefulness. <code>1/2</code> does not mean "half working". It means "not ready".`,
+      parts: [
+        { key: "n", fig: "n", means: "Fixed when the Pod is created.", depends: "your Pod spec" },
+        { key: "r", fig: "r", means: "Changes while the Pod runs: containers start, crash, come back.", depends: "each container's state and readiness check" },
+        { key: "ok", fig: "ok", means: "The one answer the rest of the cluster cares about.", depends: "ready = containers" },
+      ],
+      buildTitle: "How the rule is built",
+      buildSteps: [
+        { math: `${P("workload", "containers")} = 2`, caption: "The Pod of the scene: an app and a helper.", step: 0, key: "n" },
+        { math: `${P("actual", "ready")} = 1`, caption: "The app is up. The helper has not started yet.", step: 1, key: "r" },
+        { math: `missing = 2 − 1 = 1`, caption: "One container is not ready.", step: 2 },
+        { math: `${P("actual", "Pod is Ready")} = (1 = 2) = no`, caption: "Not all of them: the Pod is not Ready, and gets no traffic.", step: 3, key: "ok" },
+      ],
+      figure: { kind: "ladder", label: "From the number of containers in a Pod and the number that are ready to the READY column and the Pod's Ready condition", digits: 0,
+        data: () => ({ n: 2, r: 1 }),
+        rows: [
+          { key: "n", label: "containers", kind: "workload", unit: "c", calc: (d) => d.n, full: (d) => Math.max(3, d.n) },
+          { key: "r", label: "ready", kind: "actual", unit: "c", calc: (d) => d.r, format: (value) => `${Math.round(value)}` },
+          { key: "miss", label: "not ready", kind: "plumbing", unit: "c", calc: (d) => d.n - d.r, how: (d, v, t) => `${t(d.n)} − ${t(d.r)}` },
+          { key: "ok", label: "Pod is Ready?", kind: "actual", total: true, calc: (d) => (d.r >= d.n ? 1 : 0), full: () => 1, format: (value) => (value >= 0.5 ? "yes" : "no"),
+            how: (d, v, t) => `${t(d.r)} ${d.r >= d.n ? "=" : "&lt;"} ${t(d.n)}` },
+        ],
+        results: [{ token: "r", label: "ready", kind: "actual" }, { token: "miss", label: "not ready", kind: "plumbing" }] },
+      steps: [
+        { stage: "n", title: "Containers", html: `The Pod has <b>{n}</b> containers.` },
+        { stage: "r", title: "Ready", html: `<b class="s-actual">{r}</b> of them is ready right now.` },
+        { stage: "miss", title: "Not ready", html: `{n} − {r} = <b>{miss}</b> not ready. kubectl prints READY <code>{r}/{n}</code>.` },
+        { stage: "ok", title: "Pod Ready?", html: `Is {r} equal to {n}? <b>{ok.text}</b>. Only a "yes" lets a Service send requests to this Pod.` },
+      ],
+      whatIf: [
+        { label: "The helper starts too", set: { r: 2 }, step: 3, html: `Ready rises to {r} (before: {r.before}). Not ready: <b>{miss}</b>. Pod is Ready: <b>{ok.text}</b>. The scene's step 6.` },
+        { label: "3 containers, 2 ready", set: { n: 3, r: 2 }, step: 3, html: `READY <code>{r}/{n}</code>. Two out of three sounds good; the Pod is still Ready: <b>{ok.text}</b>.` },
+        { label: "The usual Pod: 1 container", set: { n: 1, r: 1 }, step: 3, html: `READY <code>{r}/{n}</code>, Pod is Ready: <b>{ok.text}</b>. With one container, "the Pod is ready" and "the container is ready" say the same thing.` },
+        { label: "Both crash", set: { n: 2, r: 0 }, step: 3, html: `READY <code>{r}/{n}</code>, not ready: <b>{miss}</b>. Pod is Ready: <b>{ok.text}</b>. The Pod object still exists, and still holds its IP.` },
+      ],
+      whatIfReset: "Back to 1 of 2",
+      whatIfHint: "Pick one. The bars and the answer change. The start is the scene's step 5: the app runs, the helper does not yet.",
+      why: [
+        `<b>Why all or nothing?</b> The containers of a Pod are one tightly coupled unit. A web server without the helper that fetches its content would serve stale pages or errors.`,
+        `<b>Why does it matter?</b> Readiness is what Services and rolling updates look at. A Pod that is 1/2 gets no traffic and holds a rollout back.`,
+      ],
+      again: [
+        { href: "#pod-6", label: "Scene, step 6", note: "both containers up: Ready." },
+        { href: "#pod-7", label: "Scene, step 7", note: "one container crashes: 1/2." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

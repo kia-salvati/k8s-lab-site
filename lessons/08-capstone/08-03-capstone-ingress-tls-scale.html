@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08-03 · Ingress/Gateway, TLS and autoscaling</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. Pods: blue. Objects you write (Gateway, routes, Certificate, HPA, PDB): orange. Ready, trusted, 200: green.
+       Controllers that act (cert-manager, the HPA): purple. External traffic and the proxy: pink. Red only where something is wrong. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="08-01-capstone-design.html">08-01 Design</a>
+  <a href="08-02-capstone-kind.html">08-02 Build on kind</a>
+  <a href="08-03-capstone-ingress-tls-scale.html">08-03 TLS + scale</a>
+  <a href="08-04-capstone-cloud.html">08-04 Cloud</a>
+  <a href="08-05-capstone-pwa.html">08-05 PWA + wrap-up</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 08 · Lesson 03 · ~90 min</span>
+  <h1>Ingress/Gateway, TLS and autoscaling</h1>
+  <p class="lede">The app of <a href="08-02-capstone-kind.html">08-02</a> runs, but only you can reach it, through a tunnel. This lesson gives prod its <b>edge</b>: one Gateway with two host names, HTTPS with a certificate that cert-manager issues and renews, an autoscaler that adds API Pods under load, disruption budgets for node drains, and a rolling update that you prove loses <b>zero</b> requests.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: the web and api Pods</span>
+    <span class="chip c-spec">desired state: Gateway, HTTPRoutes, Certificate, HPA, PDBs</span>
+    <span class="chip c-actual">actual state: Programmed, issued, trusted, 200</span>
+    <span class="chip c-controller">controllers: cert-manager, the HPA</span>
+    <span class="chip c-extnet">external traffic: clients and the Gateway's proxy</span>
+    <span class="chip c-fail">failure: plain text, overload, an outage during a drain</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 8 (Ingress) for the way in, and goes beyond it: the book's Ingress examples are plain HTTP and it says only that Ingress supports HTTP and HTTPS. Here the HTTPS half is done in full, on Gateway API (the successor, <a href="../03-networking/03-05-gateway-api.html">03-05</a>), with the same thing as an Ingress <code>spec.tls</code> in section 4. Autoscaling deepens <a href="../07-beyond-the-book/07-03-autoscaling.html">07-03</a>, disruption budgets <a href="../07-beyond-the-book/07-13-node-maintenance.html#pdb">07-13</a>.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="edge-flow">1. See it: a door, a lock, more hands, and no gap</h2>
+  <div class="card">
+    <div id="edge-scene"></div>
+    <p class="muted small">Namespace <code>links-prod</code>, two API Pods to start with. On kind the Gateway's proxy is a container next to the cluster, started by cloud-provider-kind; on a cloud it is the provider's load balancer. Watch the tiles "TLS" and "Failed req".</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>The Gateway is the lock's owner</h4><p>The certificate belongs to the Gateway, not to the apps. Pods keep speaking plain HTTP on 8080; TLS ends at the proxy.</p></div>
+    <div class="card"><h4>Certificates are objects too</h4><p>You do not copy key files around. You write a <code>Certificate</code>; a controller turns it into a Secret and renews it before it expires.</p></div>
+    <div class="card"><h4>Three kinds of "more than one"</h4><p>The HPA decides <b>how many</b> Pods. The PDB decides how many may be <b>taken away</b> on purpose. The rollout strategy decides how many may be <b>missing</b> during an update.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>An API key in a plain HTTP header can be read by anyone on the path. Browsers refuse service workers, and warn on logins, without HTTPS. And certificates expire: a hand-made one is an outage with a date on it.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>cert-manager (a CNCF project) turns "get a certificate, install it, renew it every 60 to 90 days" into a control loop like any other. The HPA and PDB exist for the same reason: decisions a human would make too late, made by a controller.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every public service: a Gateway or Ingress with TLS from cert-manager and Let's Encrypt is the default setup of most clusters. HPA plus PDB is the standard pair on any Deployment that matters.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="gateway">3. The way in: one Gateway, three routes</h2>
+  <p class="code-label">gateway.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: Gateway
+<span class="k">metadata</span>: { name: links }
+<span class="k">spec</span>:
+  <span class="k">gatewayClassName</span>: cloud-provider-kind
+  <span class="k">listeners</span>:
+  - <span class="k">name</span>: http
+    <span class="k">protocol</span>: HTTP
+    <span class="k">port</span>: 80
+    <span class="k">allowedRoutes</span>: { namespaces: { from: Same } }
+  - <span class="k">name</span>: https
+    <span class="k">protocol</span>: HTTPS
+    <span class="k">port</span>: 443
+    <span class="k">tls</span>:
+      <span class="k">mode</span>: Terminate
+      <span class="k">certificateRefs</span>: [{ kind: Secret, name: links-tls }]
+    <span class="k">allowedRoutes</span>: { namespaces: { from: Same } }
+---
+<span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: HTTPRoute
+<span class="k">metadata</span>: { name: api }
+<span class="k">spec</span>:
+  <span class="k">parentRefs</span>: [{ name: links, sectionName: https }]
+  <span class="k">hostnames</span>: ["go.links.test"]
+  <span class="k">rules</span>:
+  - <span class="k">backendRefs</span>: [{ name: api, port: 80 }]
+---
+<span class="k">apiVersion</span>: gateway.networking.k8s.io/v1
+<span class="k">kind</span>: HTTPRoute
+<span class="k">metadata</span>: { name: https-redirect }
+<span class="k">spec</span>:
+  <span class="k">parentRefs</span>: [{ name: links, sectionName: http }]
+  <span class="k">rules</span>:
+  - <span class="k">filters</span>:
+    - <span class="k">type</span>: RequestRedirect
+      <span class="k">requestRedirect</span>: { scheme: https, statusCode: 301 }</pre>
+  <p class="muted small">The third route, <code>web</code>, is the twin of <code>api</code> with <code>hostnames: ["app.links.test"]</code> and <code>backendRefs: [{ name: web, port: 80 }]</code>.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>gatewayClassName</td><td>which controller builds this Gateway</td><td>none: required</td><td>The one line that differs per platform. kind: <code>cloud-provider-kind</code>. A wrong name: the Gateway stays without <code>Accepted</code> and without an address (<a href="../03-networking/03-05-gateway-api.html#gatewayclass">03-05</a>).</td></tr>
+      <tr><td>listeners[].protocol HTTPS + tls.mode</td><td><code>Terminate</code>: the proxy decrypts and forwards plain HTTP</td><td><code>Terminate</code></td><td><code>Passthrough</code> would hand the encrypted stream to the Pod (a TLSRoute, not an HTTPRoute).</td></tr>
+      <tr><td>tls.certificateRefs</td><td>the Secret with <code>tls.crt</code> and <code>tls.key</code></td><td>none: required for HTTPS</td><td>A Secret that does not exist yet: the listener reports <code>ResolvedRefs: False</code>, reason <code>InvalidCertificateRef</code>, and port 443 does not serve. A Secret in another Namespace needs a ReferenceGrant (<a href="../03-networking/03-05-gateway-api.html#referencegrant">03-05</a>).</td></tr>
+      <tr><td>allowedRoutes.namespaces.from</td><td>who may attach routes</td><td><code>Same</code></td><td>Written out on purpose: no other Namespace can hang a route on your host names.</td></tr>
+      <tr><td>parentRefs[].sectionName</td><td>attach to one listener by name</td><td>all listeners</td><td>Without it the app would also be served on port 80, in plain text, next to the redirect.</td></tr>
+      <tr><td>hostnames</td><td>the <code>Host</code> header (and TLS server name) this route answers for</td><td>any</td><td>Two routes, two hosts, one address. A host no route names: 404 from the proxy.</td></tr>
+      <tr><td>backendRefs[].port</td><td>the <b>Service's</b> port</td><td>none: required</td><td>8080 here: <code>ResolvedRefs: False</code>. The Service maps 80 → the Pods' 8080.</td></tr>
+      <tr><td>filters: RequestRedirect</td><td>answers instead of forwarding: <code>301</code> to the same URL with <code>https</code></td><td>no filter</td><td>A rule with a redirect filter has no <code>backendRefs</code>.</td></tr>
+    </table>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="ingress-tls">4. The same lock on an Ingress: <code>spec.tls</code></h2>
+  <div class="book-vs"><b>The book; here</b> The book: "Ingress only supports HTTP and HTTPS", and its <code>ig-all.yml</code> uses only the HTTP half (<a href="../03-networking/03-04-ingress-hands-on.html#inspect">03-04</a>). Here is the HTTPS half it leaves out. You will still meet it everywhere: Ingress is frozen, not gone.</div>
+  <pre class="code"><span class="k">apiVersion</span>: networking.k8s.io/v1
+<span class="k">kind</span>: Ingress
+<span class="k">metadata</span>: { name: links }
+<span class="k">spec</span>:
+  <span class="k">ingressClassName</span>: cloud-provider-kind
+  <span class="k">tls</span>:                               <span class="cm"># the HTTPS half</span>
+  - <span class="k">hosts</span>: [app.links.test, go.links.test]
+    <span class="k">secretName</span>: links-tls
+  <span class="k">rules</span>:
+  - <span class="k">host</span>: go.links.test
+    <span class="k">http</span>:
+      <span class="k">paths</span>:
+      - { path: /, pathType: Prefix, backend: { service: { name: api, port: { number: 80 } } } }
+  - <span class="k">host</span>: app.links.test
+    <span class="k">http</span>:
+      <span class="k">paths</span>:
+      - { path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 80 } } } }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks / good to know</th></tr>
+      <tr><td>spec.tls[]</td><td>a list: one entry per certificate</td><td>none = HTTP only</td><td>The Ingress API has exactly one TLS port, 443, and assumes TLS ends at the Ingress controller.</td></tr>
+      <tr><td>tls[].hosts</td><td>the host names this certificate is used for (picked by the TLS server name the client sends)</td><td>all hosts, if the controller allows it</td><td>They must match hosts in <code>rules</code>, and be named in the certificate. No match: the controller serves its own default (usually self-signed) certificate.</td></tr>
+      <tr><td>tls[].secretName</td><td>a Secret of type <code>kubernetes.io/tls</code> with the keys <code>tls.crt</code> and <code>tls.key</code>, <b>in the Ingress's Namespace</b></td><td>none</td><td>The same Secret that <code>certificateRefs</code> names on the Gateway. Missing or wrong keys: default certificate, or the host is not served on 443.</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>What Ingress cannot say</h4><p>Redirect HTTP to HTTPS, pick TLS versions, pass TLS through, serve other ports: all of that is controller-specific annotations on Ingress, and plain fields on Gateway API. That gap is why Gateway API exists (<a href="../03-networking/03-05-gateway-api.html#why">03-05</a>).</p></div>
+    <div class="card"><h4>cert-manager works with both</h4><p>For an Ingress: the annotation <code>cert-manager.io/issuer: links-ca</code> on the Ingress makes cert-manager create the Certificate from <code>spec.tls</code> by itself. For a Gateway the same annotation works once Gateway API support is switched on in cert-manager. This lesson writes the Certificate by hand, so you see every link of the chain.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="tls">5. TLS with cert-manager</h2>
+  <div class="grid">
+    <div class="card comp c-controller">
+      <h4>cert-manager</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A controller plus CRDs: <code>Issuer</code> / <code>ClusterIssuer</code> ("who signs") and <code>Certificate</code> ("what I want signed").</dd>
+        <dt>Why built</dt><dd>Certificates expire. Renewal by hand is forgotten. A reconcile loop does not forget.</dd>
+        <dt>Where</dt><dd>Its own Namespace <code>cert-manager</code>: three Deployments (controller, webhook, cainjector).</dd>
+        <dt>How</dt><dd>For each Certificate it makes a private key, has the Issuer sign a request, writes key and certificate into a Secret, and does it again before <code>renewBefore</code>.</dd>
+        <dt>Not for</dt><dd>Serving TLS (the Gateway does), mutual TLS between Pods (a mesh does), or making a private CA trusted by the world.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Which issuer when</h4>
+      <ul>
+        <li><b><code>selfSigned</code></b>: the certificate signs itself. Only to make the root of a private CA.</li>
+        <li><b><code>ca</code></b>: signs with a CA key pair held in a Secret. For labs, and for names inside a company. <b>This lesson.</b> Clients must be given the CA certificate.</li>
+        <li><b><code>acme</code></b>: gets certificates from a public CA such as Let's Encrypt, which every browser already trusts. Needs a real domain that the CA can check. <a href="#acme">Below.</a></li>
+        <li>Others: Vault, Venafi, cloud CAs.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="code-label">tls.yaml: a private CA, then the certificate the Gateway serves</p>
+  <pre class="code"><span class="k">apiVersion</span>: cert-manager.io/v1
+<span class="k">kind</span>: Issuer
+<span class="k">metadata</span>: { name: selfsigned }
+<span class="k">spec</span>: { selfSigned: {} }
+---
+<span class="k">apiVersion</span>: cert-manager.io/v1
+<span class="k">kind</span>: Certificate
+<span class="k">metadata</span>: { name: links-ca }
+<span class="k">spec</span>:
+  <span class="k">isCA</span>: true
+  <span class="k">commonName</span>: links-lab-ca
+  <span class="k">secretName</span>: links-ca
+  <span class="k">duration</span>: 8760h
+  <span class="k">privateKey</span>: { algorithm: ECDSA, size: 256 }
+  <span class="k">issuerRef</span>: { name: selfsigned, kind: Issuer }
+---
+<span class="k">apiVersion</span>: cert-manager.io/v1
+<span class="k">kind</span>: Issuer
+<span class="k">metadata</span>: { name: links-ca }
+<span class="k">spec</span>: { ca: { secretName: links-ca } }
+---
+<span class="k">apiVersion</span>: cert-manager.io/v1
+<span class="k">kind</span>: Certificate
+<span class="k">metadata</span>: { name: links-tls }
+<span class="k">spec</span>:
+  <span class="k">secretName</span>: links-tls
+  <span class="k">dnsNames</span>: [app.links.test, go.links.test]
+  <span class="k">duration</span>: 2160h              <span class="cm"># 90 days</span>
+  <span class="k">renewBefore</span>: 720h           <span class="cm"># renew 30 days before the end</span>
+  <span class="k">privateKey</span>: { algorithm: ECDSA, size: 256 }
+  <span class="k">issuerRef</span>: { name: links-ca, kind: Issuer }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>What breaks / good to know</th></tr>
+      <tr><td>Issuer vs ClusterIssuer</td><td>an Issuer signs for its own Namespace; a ClusterIssuer for all</td><td>A <code>ca</code> Issuer reads its Secret from its own Namespace (a ClusterIssuer: from cert-manager's). Here everything is in <code>links-prod</code>.</td></tr>
+      <tr><td>isCA: true</td><td>marks the certificate as allowed to sign others</td><td>Without it clients reject everything it signs.</td></tr>
+      <tr><td>secretName</td><td>where key and certificate are written: <code>tls.key</code>, <code>tls.crt</code>, and <code>ca.crt</code> (the signer's certificate)</td><td>The Secret is created by cert-manager. Never put it in Git or in a generator: it is output, not input.</td></tr>
+      <tr><td>dnsNames</td><td>the names in the certificate (its Subject Alternative Names)</td><td>A host that is served but not listed: every client refuses it. Clients ignore <code>commonName</code> for this.</td></tr>
+      <tr><td>duration / renewBefore</td><td>how long it is valid; how long before the end cert-manager replaces it</td><td>Defaults: 90 days, and renewal after two thirds of the lifetime. The Secret's content changes on renewal; the Gateway's proxy picks it up without a restart.</td></tr>
+      <tr><td>issuerRef</td><td>who signs. <code>kind</code> defaults to <code>Issuer</code></td><td>An issuer that does not exist: the Certificate stays <code>Ready: False</code>; <code>kubectl describe certificate</code> and its <code>CertificateRequest</code> say why.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="trust">The chain of trust: what the client checks</h3>
+  <div class="formula wrap rule" id="trust-rule">
+    <span class="eq">trusted = <span class="s-spec" data-sym="name">the certificate names this host</span> AND <span class="s-plumbing" data-sym="time">today is inside its validity</span> AND <span class="s-controller" data-sym="chain">it is signed by a CA</span> <span class="s-actual" data-sym="store">that the client already trusts</span></span>
+  </div>
+  <p class="muted small">The server proves it holds the private key. Everything else is checked by the <b>client</b>, against a list of CA certificates it had before the connection: the system's trust store, or the file you give <code>curl --cacert</code>. Your lab CA is in nobody's store, so you hand it over yourself.</p>
+
+  <h3 id="acme">Real domains: ACME and Let's Encrypt</h3>
+  <p>With a domain you own, a public CA can check that you control it, and sign a certificate that every browser trusts. The protocol is <b>ACME</b>; the best-known free CA that speaks it is Let's Encrypt.</p>
+  <pre class="code"><span class="k">apiVersion</span>: cert-manager.io/v1
+<span class="k">kind</span>: ClusterIssuer
+<span class="k">metadata</span>: { name: letsencrypt-staging }
+<span class="k">spec</span>:
+  <span class="k">acme</span>:
+    <span class="k">server</span>: https://acme-staging-v02.api.letsencrypt.org/directory   <span class="cm"># staging first: untrusted test certificates, generous limits</span>
+    <span class="k">email</span>: you@example.com                                           <span class="cm"># the address of your ACME account</span>
+    <span class="k">privateKeySecretRef</span>: { name: letsencrypt-staging-account-key }   <span class="cm"># your ACME account key</span>
+    <span class="k">solvers</span>:
+    - <span class="k">http01</span>:
+        <span class="k">gatewayHTTPRoute</span>:
+          <span class="k">parentRefs</span>: [{ name: links, namespace: links-prod, kind: Gateway }]</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Challenge</th><th>How the CA checks you</th><th>Needs</th><th>Good to know</th></tr>
+      <tr><td>HTTP-01</td><td>The CA fetches <code>http://&lt;your host&gt;/.well-known/acme-challenge/&lt;token&gt;</code>. cert-manager adds a temporary HTTPRoute (or Ingress) and a small solver Pod that answers it.</td><td>The host name resolves to your Gateway's public address, and port 80 is reachable from the internet.</td><td>No wildcard certificates. The temporary route is more specific than the redirect route, so it wins. With default-deny NetworkPolicies the solver Pod needs an ingress rule.</td></tr>
+      <tr><td>DNS-01</td><td>The CA looks up a TXT record <code>_acme-challenge.&lt;your host&gt;</code>. cert-manager creates it through your DNS provider's API.</td><td>API credentials for the DNS zone, in a Secret.</td><td>Works for wildcards and for clusters that are not reachable from outside.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">On kind there is no public address and <code>.test</code> names do not exist in public DNS, so ACME cannot work here: that is why the lab uses a CA issuer. On a real cluster you change exactly one thing in <code>links-tls</code>: <code>issuerRef</code> (and the host names to your domain). Use the staging server until it works; the production server has rate limits, and failed attempts count. For the Gateway solver, cert-manager's Gateway API support must be switched on (its Helm value <code>config.gatewayAPI.enabled=true</code>, read in its docs on 2026-12-02).</p>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hpa">6. More hands: the HPA, and who owns <code>replicas</code></h2>
+  <p class="code-label">hpa.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: autoscaling/v2
+<span class="k">kind</span>: HorizontalPodAutoscaler
+<span class="k">metadata</span>: { name: api }
+<span class="k">spec</span>:
+  <span class="k">scaleTargetRef</span>: { apiVersion: apps/v1, kind: Deployment, name: api }
+  <span class="k">minReplicas</span>: 2
+  <span class="k">maxReplicas</span>: 6
+  <span class="k">metrics</span>:
+  - <span class="k">type</span>: Resource
+    <span class="k">resource</span>: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+  <span class="k">behavior</span>:
+    <span class="k">scaleDown</span>: { stabilizationWindowSeconds: 120 }</pre>
+  <div class="grid">
+    <div class="card"><h4>The numbers</h4><p><b>60 %</b> of the request of 200m = 120m per Pod on average. Two Pods at 180 %: desired = ceil(2 × 180 ÷ 60) = <b>6</b>, capped by <code>maxReplicas</code>. The formula, the tolerance and the scale-up limits are in <a href="../07-beyond-the-book/07-03-autoscaling.html#hpa">07-03</a>.</p></div>
+    <div class="card"><h4>min 2, max 6: why</h4><p><b>2</b>: the design's "never one replica". <b>6</b>: what the quota of <code>links-prod</code> and the capacity sum of <a href="08-01-capstone-design.html#capacity">08-01</a> were sized for. A maximum the quota cannot hold is a maximum you do not have.</p></div>
+    <div class="card"><h4>Two owners of one field</h4><p>The prod overlay says <code>replicas: 2</code>. The HPA writes <code>replicas: 5</code>. The next <code>kubectl apply -k</code> writes 2 again, in the middle of a traffic peak. One of them must let go: this lesson's kustomization <b>removes</b> <code>spec.replicas</code> from the rendered <code>api</code> Deployment.</p></div>
+  </div>
+  <p class="code-label">kustomization.yaml of this lesson: the prod overlay of <a href="08-02-capstone-kind.html">08-02</a>, plus the edge</p>
+  <pre class="code"><span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">namespace</span>: links-prod
+<span class="k">resources</span>:
+- ../08-02_capstone_kind/overlays/prod      <span class="cm"># an overlay on top of an overlay</span>
+- tls.yaml
+- gateway.yaml
+- hpa.yaml
+- pdb.yaml
+<span class="k">images</span>:
+- { name: shlinkio/shlink, newTag: 5.1.8 }  <span class="cm"># one version back, for the rollout in section 8</span>
+<span class="k">patches</span>:
+- <span class="k">target</span>: { kind: Deployment, name: api }
+  <span class="k">patch</span>: |-
+    - op: remove
+      path: /spec/replicas                  <span class="cm"># the HPA owns it now</span></pre>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="pdb">7. Disruption budgets</h2>
+  <p class="code-label">pdb.yaml</p>
+  <pre class="code"><span class="k">apiVersion</span>: policy/v1
+<span class="k">kind</span>: PodDisruptionBudget
+<span class="k">metadata</span>: { name: api }
+<span class="k">spec</span>:
+  <span class="k">minAvailable</span>: 1
+  <span class="k">selector</span>: { matchLabels: { app: api } }
+---
+<span class="k">apiVersion</span>: policy/v1
+<span class="k">kind</span>: PodDisruptionBudget
+<span class="k">metadata</span>: { name: web }
+<span class="k">spec</span>:
+  <span class="k">maxUnavailable</span>: 1
+  <span class="k">selector</span>: { matchLabels: { app: web } }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>What breaks / good to know</th></tr>
+      <tr><td>minAvailable / maxUnavailable</td><td>exactly one of them: how many selected Pods must stay healthy, or how many may be gone, during <b>voluntary</b> disruptions</td><td>A number or a percentage. <code>minAvailable: 1</code> stays right when the HPA grows the tier; <code>maxUnavailable: 1</code> lets a drain take only one at a time, however many there are.</td></tr>
+      <tr><td>selector</td><td>the Pods the budget counts</td><td>The same label the Deployment selects by. A selector that matches nothing protects nothing, silently.</td></tr>
+      <tr><td>status.disruptionsAllowed</td><td>how many evictions the budget allows right now</td><td><b>0</b> = <code>kubectl drain</code> waits. Permanently 0 (<code>minAvailable</code> = replica count, or a single replica) = a node that can never be drained.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">A budget is asked by the <b>Eviction API</b>: <code>kubectl drain</code>, the cluster autoscaler, a cloud's node upgrade. It does nothing against a node crash, <code>kubectl delete pod</code>, or a rolling update (<a href="../07-beyond-the-book/07-13-node-maintenance.html#eviction">07-13</a>). The database gets no budget: with one replica, any budget that protects it blocks every drain. Its real protection is a replicated database.</p>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="zero-downtime">8. A rolling update with proof</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>What keeps requests alive</th><th>Where it is set</th><th>Without it</th></tr>
+      <tr><td>A new Pod is started <b>before</b> an old one is stopped</td><td><code>maxSurge: 1</code>, <code>maxUnavailable: 0</code></td><td>Fewer Pods than wanted in the middle of the update.</td></tr>
+      <tr><td>The new Pod gets traffic only when it can answer</td><td>startup and readiness probes on <code>/rest/health</code></td><td>Requests land on a server that is still creating its tables: 502 or 503.</td></tr>
+      <tr><td>The old Pod keeps serving while the proxies learn it is leaving</td><td><code>preStop: sleep 5</code>, then SIGTERM, inside <code>terminationGracePeriodSeconds</code></td><td>A few requests are sent to a Pod that has just closed its socket: connection reset.</td></tr>
+      <tr><td>There is always a second Pod</td><td><code>minReplicas: 2</code></td><td>Any hiccup of the one Pod is visible to every user.</td></tr>
+    </table>
+  </div>
+  <p>The proof is not "the rollout finished". It is a client that sends requests the whole time and counts the answers. Section 10, step 8 does it: one terminal loops <code>curl</code> and writes every status code, the other changes the image tag. The count of anything other than <code>200</code> must be zero.</p>
+
+  <!-- ─────────────────────────────── 9 -->
+  <h2 id="questions">9. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does the proxy get the certificate?</h4><p>The Gateway controller watches the Secret named in <code>certificateRefs</code> and loads it into the proxy. When cert-manager renews, the Secret changes and the proxy follows. No Pod of yours ever sees the key.</p></div>
+    <div class="card"><h4>Why is traffic to the Pods not encrypted?</h4><p><code>Terminate</code> ends TLS at the edge. Inside the cluster it is plain HTTP on the Pod network, guarded by the NetworkPolicies. Encrypting that hop too is mutual TLS, the job of a service mesh (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#pod-mtls">05-06</a>).</p></div>
+    <div class="card"><h4>Where does the HPA get CPU numbers?</h4><p>From metrics-server through the Metrics API. kind has none until you install it; without it the HPA reports <code>FailedGetResourceMetric</code> and does nothing (<a href="../07-beyond-the-book/07-03-autoscaling.html#metrics-server">07-03</a>).</p></div>
+    <div class="card"><h4>HPA and PDB at once?</h4><p>Yes, they answer different questions. The HPA may shrink the tier to 2; the PDB then still allows one eviction. Use <code>minAvailable</code> as a number below the HPA's minimum, or <code>maxUnavailable</code>.</p></div>
+    <div class="card"><h4>Does a rolling update respect the PDB?</h4><p>No. A Deployment replaces its own Pods by its own <code>maxUnavailable</code>. The budget only governs evictions.</p></div>
+    <div class="card"><h4>Is one Gateway per app right?</h4><p>Here, yes: one app, one team. On a shared cluster the platform team owns one Gateway and each team attaches HTTPRoutes from its own Namespace (<a href="../03-networking/03-05-gateway-api.html#attach">03-05</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What this edge is NOT</strong>
+    Not trusted by browsers: a private CA gives a warning until you import <code>ca.crt</code>, and you should not import lab CAs into your everyday browser. Not a web application firewall, not rate limiting, not authentication: the Gateway routes and encrypts. Not node autoscaling: the HPA adds Pods; if the nodes are full they stay Pending until something adds nodes (<a href="../07-beyond-the-book/07-03-autoscaling.html#nodes">07-03</a>).
+  </div>
+
+  <!-- ─────────────────────────────── 10 -->
+  <h2 id="hands-on">10. Hands-on: the edge on kind</h2>
+  <p>RAM: prod runs 6 Pods at rest and up to 10 under load, plus cert-manager and metrics-server. Delete dev first (<a href="08-02-capstone-kind.html#cleanup">08-02, cleanup</a>).</p>
+  <h3>Steps 1 to 3: the three helpers</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl config current-context                       <span class="cm"># your lab cluster</span>
+<span class="cm"># 1. cloud-provider-kind in its own terminal (it gives the Gateway an address and installs the Gateway API CRDs)</span>
+<span class="pr">$ </span>kubectl get gatewayclass
+<span class="out">NAME                  CONTROLLER                            ACCEPTED   AGE
+cloud-provider-kind   kind.sigs.k8s.io/gateway-controller   True       2m</span>
+<span class="cm"># 2. cert-manager</span>
+<span class="pr">$ </span>kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+<span class="pr">$ </span>kubectl -n cert-manager rollout status deployment cert-manager-webhook
+<span class="cm"># 3. metrics-server, with the kind patch of lesson 07-03</span>
+<span class="pr">$ </span>kubectl top nodes                                    <span class="cm"># numbers, not "Metrics API not available"</span></pre>
+  <p class="muted small"><b>Check:</b> a GatewayClass that is Accepted, three Running Pods in <code>cert-manager</code>, and <code>kubectl top</code> answers. The cert-manager version is the one its install page named on 2026-12-02; the controller string of the GatewayClass is example output.</p>
+
+  <h3>Step 4: apply prod with its edge</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -k .                                   <span class="cm"># this lesson's kustomization.yaml</span>
+<span class="pr">$ </span>kubectl -n links-prod get certificate,gateway,httproute,hpa,pdb
+<span class="out">NAME                                    READY   SECRET      AGE
+certificate.cert-manager.io/links-ca    True    links-ca    40s
+certificate.cert-manager.io/links-tls   True    links-tls   40s
+
+NAME                                      CLASS                 ADDRESS      PROGRAMMED   AGE
+gateway.gateway.networking.k8s.io/links   cloud-provider-kind   10.89.0.5    True         40s
+
+NAME                                                 HOSTNAMES            AGE
+httproute.gateway.networking.k8s.io/api              ["go.links.test"]    40s
+httproute.gateway.networking.k8s.io/https-redirect                        40s
+httproute.gateway.networking.k8s.io/web              ["app.links.test"]   40s
+
+NAME                                      REFERENCE        TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/api   Deployment/api   cpu: 4%/60%   2         6         2          40s
+
+NAME                             MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+poddisruptionbudget.policy/api   1               N/A               1                     40s
+poddisruptionbudget.policy/web   N/A             1                 1                     40s</span></pre>
+  <p class="muted small"><b>Check:</b> both Certificates <code>READY True</code>, the Gateway <code>PROGRAMMED True</code> with an address, the HPA shows a percentage (not <code>&lt;unknown&gt;</code>), both budgets allow 1 disruption. Example output.</p>
+
+  <h3>Step 5: HTTPS, verified against your CA</h3>
+  <pre class="code"><span class="pr">$ </span>IP=$(kubectl -n links-prod get gateway links -o jsonpath='{.status.addresses[0].value}')
+<span class="pr">$ </span>kubectl -n links-prod get secret links-tls -o jsonpath='{.data.ca\.crt}' | base64 -d &gt; ca.crt
+<span class="pr">$ </span>curl -s --cacert ca.crt --resolve go.links.test:443:$IP https://go.links.test/rest/health
+<span class="out">{"status":"pass","version":"5.1.8", …}</span>
+<span class="pr">$ </span>curl -s --resolve go.links.test:443:$IP https://go.links.test/rest/health          <span class="cm"># without the CA</span>
+<span class="out">curl: (60) SSL certificate problem: unable to get local issuer certificate</span>
+<span class="pr">$ </span>curl -sI --resolve go.links.test:80:$IP http://go.links.test/rest/health | head -2
+<span class="out">HTTP/1.1 301 Moved Permanently
+location: https://go.links.test/rest/health</span>
+<span class="pr">$ </span>openssl s_client -connect $IP:443 -servername app.links.test -CAfile ca.crt &lt;/dev/null 2&gt;/dev/null | grep -E 'subject=|issuer=|Verify return'
+<span class="out">subject=
+issuer=CN = links-lab-ca
+Verify return code: 0 (ok)</span></pre>
+  <p class="muted small"><b>Check:</b> with <code>--cacert</code> it passes, without it curl refuses, port 80 redirects. <code>--resolve</code> does what a DNS record would do, for one command; the <code>/etc/hosts</code> way is in <a href="../03-networking/03-04-ingress-hands-on.html#dns">03-04</a>. With rootless podman and cloud-provider-kind's port mapping, use <code>127.0.0.1</code> and the mapped port instead of <code>$IP</code> and 443 (<code>podman ps --filter name=kindccm</code>). Example output.</p>
+
+  <h3>Step 6: load, and the HPA</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl -n links-prod get hpa api -w &amp;
+<span class="pr">$ </span>seq 1 30000 | xargs -P 30 -I{} curl -s -o /dev/null --cacert ca.crt --resolve go.links.test:443:$IP https://go.links.test/rest/health
+<span class="out">NAME   REFERENCE        TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+api    Deployment/api   cpu: 4%/60%     2         6         2          6m
+api    Deployment/api   cpu: 182%/60%   2         6         2          7m
+api    Deployment/api   cpu: 182%/60%   2         6         4          7m
+api    Deployment/api   cpu: 95%/60%    2         6         6          8m
+api    Deployment/api   cpu: 58%/60%    2         6         6          9m
+api    Deployment/api   cpu: 5%/60%     2         6         6          11m
+api    Deployment/api   cpu: 5%/60%     2         6         2          13m</span></pre>
+  <p class="muted small"><b>Check:</b> REPLICAS climbs (at most doubling per step), stops at 6, and returns to 2 about two minutes after the load ends. <code>kubectl -n links-prod describe resourcequota budget</code> at the peak: <code>requests.cpu 1550m / 2</code>. Example output; your percentages depend on your machine.</p>
+
+  <h3>Step 7: a drain, and the budget</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl -n links-prod get pods -o wide                       <span class="cm"># pick the worker that does NOT run db-0</span>
+<span class="pr">$ </span>kubectl drain k8s-lab-worker --ignore-daemonsets --delete-emptydir-data
+<span class="out">evicting pod links-prod/api-6d5c8f7b9-kq2xw
+evicting pod links-prod/web-5c9f6d7b84-x8f9z
+pod/web-5c9f6d7b84-x8f9z evicted
+pod/api-6d5c8f7b9-kq2xw evicted
+node/k8s-lab-worker drained</span>
+<span class="pr">$ </span>kubectl uncordon k8s-lab-worker</pre>
+  <p class="muted small"><b>Check:</b> run the curl loop of step 8 during the drain: only <code>200</code>. Why not the node of <code>db-0</code>: on kind its volume is a directory on that node (<a href="../04-state-and-config/04-02-storage-hands-on.html#classes">04-02</a>), so the database could not start anywhere else and would wait, Pending, for the uncordon. On a cloud the disk follows the Pod within its zone. Example output.</p>
+
+  <h3>Step 8: the rollout, with proof</h3>
+  <pre class="code"><span class="cm"># terminal 1: one request every 0.2 s, every status code into a file</span>
+<span class="pr">$ </span>while true; do curl -s -o /dev/null -w '%{http_code}\n' --cacert ca.crt --resolve go.links.test:443:$IP \
+    https://go.links.test/rest/health; sleep 0.2; done | tee codes.txt
+<span class="cm"># terminal 2: change newTag 5.1.8 → 5.1.9 in kustomization.yaml, then</span>
+<span class="pr">$ </span>kubectl apply -k . &amp;&amp; kubectl -n links-prod rollout status deployment api
+<span class="out">Waiting for deployment "api" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "api" rollout to finish: 1 old replicas are pending termination...
+deployment "api" successfully rolled out</span>
+<span class="cm"># terminal 1: Ctrl+C, then count</span>
+<span class="pr">$ </span>sort codes.txt | uniq -c
+<span class="out">    214 200</span></pre>
+  <p class="muted small"><b>Check:</b> one line, <code>200</code>. Any <code>000</code> (no connection), <code>502</code> or <code>503</code> is a lost request: find which row of the table in section 8 is missing. Example output.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The certificate does not name the host (scene step 2 is the plain-HTTP case; this is its cousin)</strong>
+    Remove <code>go.links.test</code> from <code>dnsNames</code> in <code>tls.yaml</code>, apply, wait for the Certificate to be Ready again.
+    <pre class="code"><span class="pr">$ </span>curl -s --cacert ca.crt --resolve go.links.test:443:$IP https://go.links.test/rest/health
+<span class="out">curl: (60) SSL: no alternative certificate subject name matches target host name 'go.links.test'</span></pre>
+    The CA is right, the name is not. <b>Fix:</b> put the name back. cert-manager issues a new certificate at once, because the spec changed. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. The HPA without metrics</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl -n kube-system scale deployment metrics-server --replicas=0
+<span class="pr">$ </span>kubectl -n links-prod get hpa api
+<span class="out">NAME   REFERENCE        TARGETS              MINPODS   MAXPODS   REPLICAS
+api    Deployment/api   cpu: &lt;unknown&gt;/60%   2         6         2</span>
+<span class="pr">$ </span>kubectl -n links-prod describe hpa api | grep -A2 ScalingActive
+<span class="out">  ScalingActive  False  FailedGetResourceMetric  the HPA was unable to compute the replica count: failed to get cpu utilization …</span></pre>
+    The HPA keeps the current count and does nothing, under any load. Nothing else complains. <b>Fix:</b> scale metrics-server back to 1. An autoscaler you never tested under load is a guess. <span class="muted small">Example output, shortened. The lab's <code>broken</code> fixture is this state plus C.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A budget that blocks every drain</strong>
+    Set <code>minAvailable: 2</code> on the <code>api</code> budget while 2 replicas run, apply, drain a worker.
+    <pre class="code"><span class="pr">$ </span>kubectl -n links-prod get pdb api
+<span class="out">NAME   MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+api    2               N/A               0                     30m</span>
+<span class="pr">$ </span>kubectl drain k8s-lab-worker --ignore-daemonsets --delete-emptydir-data
+<span class="out">error when evicting pods/"api-6d5c8f7b9-kq2xw" -n "links-prod" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.</span></pre>
+    It retries every 5 seconds, forever. On a managed cluster this is the node upgrade that hangs for an hour and is then forced. <b>Fix:</b> Ctrl+C, <code>kubectl uncordon</code>, set <code>minAvailable: 1</code> back. Rule: a budget must always leave at least one disruption allowed. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>D. A rollout that drops requests</strong>
+    In a scratch copy of <code>base/api.yaml</code> set <code>maxUnavailable: 1</code> and <code>maxSurge: 0</code>, and delete the <code>lifecycle</code> block. Run step 8 again with another tag change. <code>sort codes.txt | uniq -c</code> now shows a few lines that are not 200. <b>Fix:</b> put the three settings back. You have now seen what each one buys.
+  </div>
+
+  <h3 id="cleanup">Cleanup</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -k .                                  <span class="cm"># the app, its edge, and Namespace links-prod with the claim</span>
+<span class="pr">$ </span>kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+<span class="pr">$ </span>rm ca.crt codes.txt</pre>
+  <p class="muted small">Deleting the Namespace deletes the PVC in it, and with kind's <code>Delete</code> reclaim policy the data. Keep everything if you go on to <a href="08-05-capstone-pwa.html">08-05</a>, which adds one more route to this Gateway. Stop cloud-provider-kind with Ctrl+C when no Gateway is left.</p>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The edge on one page: who terminates TLS, who issues the certificate, who changes the number of Pods and who limits their removal. Each number is a step of <a href="#edge-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>One Gateway, an HTTPS listener with <code>certificateRefs</code> → a TLS Secret, one HTTPRoute per host on <code>sectionName: https</code>, and a redirect route on port 80.</li>
+      <li>On an Ingress the same lock is <code>spec.tls</code>: <code>hosts</code> + <code>secretName</code> (type <code>kubernetes.io/tls</code>, keys <code>tls.crt</code> / <code>tls.key</code>, same Namespace), port 443 only.</li>
+      <li>cert-manager: Issuer (who signs) + Certificate (what) → Secret, renewed before it expires. Lab: selfSigned → CA → leaf. Real domain: ACME with HTTP-01 or DNS-01.</li>
+      <li>The client checks: name in the certificate, validity, signed by a CA it already trusts. A private CA must be handed to the client (<code>--cacert</code>).</li>
+      <li>HPA <code>api</code>: 2 … 6 at 60 % of the CPU request. It needs metrics-server, and it must be the only owner of <code>spec.replicas</code>.</li>
+      <li>PDB: limits evictions (drains), not crashes or rollouts. Always leave one disruption allowed. No budget for a single replica.</li>
+      <li>Zero downtime = surge before stop + readiness + preStop sleep + ≥ 2 replicas, proven by counting status codes during the rollout.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/08-03_capstone_ingress_tls_scale/</code></strong>
+    One kustomization that stacks on lab 08-02's prod overlay, with gaps in <code>tls.yaml</code> (the second DNS name, the issuer), <code>gateway.yaml</code> (the certificate Secret, the API's host name, the Service port), <code>hpa.yaml</code> (maximum and target) and <code>pdb.yaml</code> (the selector).
+    You install cert-manager and metrics-server, apply, verify HTTPS against your own CA, put load on the API until the HPA reaches 6, drain a node under traffic and roll the API from 5.1.8 to 5.1.9 while counting status codes.
+    <code>check.py</code> runs the 27 app checks on <code>links-prod</code> and 21 more on the Gateway, the routes, the Certificate and its Secret, the HPA and both budgets.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book; here</strong>
+    The book's chapter 8 builds host- and path-based routing over plain HTTP with an Ingress and the NGINX Ingress controller, and states that "Ingress only supports HTTP and HTTPS" without configuring HTTPS. The book: an Ingress with ingress-nginx (retired in March 2026); here: Gateway API on cloud-provider-kind, with the Ingress <code>spec.tls</code> form shown next to it.
+    Added beyond the book: TLS termination, cert-manager with a private CA, ACME, the HPA under real load (the book names autoscalers in chapter 6 only), PodDisruptionBudgets and a measured zero-downtime rollout (the book's chapter 6 rollout does not measure).
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, chapter 8 (page 117: Ingress supports only HTTP and HTTPS) and chapter 6 ·
+      <a href="https://kubernetes.io/docs/concepts/services-networking/ingress/#tls">kubernetes.io: Ingress · TLS</a> ("The Ingress resource only supports a single TLS port, 443, and assumes TLS termination at the ingress point"; the Secret "must contain keys named <code>tls.crt</code> and <code>tls.key</code>"; "hosts in the <code>tls</code> section need to explicitly match the <code>host</code> in the <code>rules</code> section") ·
+      <a href="https://gateway-api.sigs.k8s.io/guides/tls/">Gateway API: TLS</a> · <a href="https://gateway-api.sigs.k8s.io/guides/http-redirect-rewrite/">Gateway API: HTTP redirects</a> ·
+      <a href="https://cert-manager.io/docs/installation/kubectl/">cert-manager: kubectl apply install</a> (v1.21.3; the three components) ·
+      <a href="https://cert-manager.io/docs/configuration/ca/">cert-manager: CA issuer</a> · <a href="https://cert-manager.io/docs/configuration/selfsigned/">SelfSigned issuer</a> · <a href="https://cert-manager.io/docs/usage/certificate/">Certificate resource</a> ·
+      <a href="https://cert-manager.io/docs/usage/gateway/">cert-manager: Gateway API</a> (the annotations; <code>config.gatewayAPI.enabled</code>; the listener must have <code>tls.mode: Terminate</code> and a <code>certificateRefs</code> name) ·
+      <a href="https://cert-manager.io/docs/configuration/acme/">cert-manager: ACME</a> (HTTP-01, DNS-01, the Gateway HTTPRoute solver) · <a href="https://letsencrypt.org/docs/staging-environment/">Let's Encrypt: staging environment</a> ·
+      <a href="https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/">kubernetes.io: Horizontal Pod Autoscaling</a> ·
+      <a href="https://kubernetes.io/docs/tasks/run-application/configure-pdb/">kubernetes.io: Specifying a Disruption Budget</a>.
+      Not run on a cluster yet: all outputs are example output. Not verified: that cloud-provider-kind's Gateway serves an HTTPS listener and the redirect filter as written (its README claims Gateway API conformance).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="08-02-capstone-kind.html"><small>◀ Back</small>08-02 · Build it on kind end to end</a>
+    <a class="next" href="08-04-capstone-cloud.html"><small>Next ▶</small>08-04 · Ship it to a managed cloud cluster</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="08-03-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: the way in, TLS, the autoscaler, the budget, the rollout (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const bad = (value) => ({ value, tone: "fail" });
+    const okB = (badge) => ({ badge, badgeTone: "actual" });
+    const failB = (badge) => ({ tone: "fail", badge, badgeTone: "fail" });
+    const nums = (tls, pods, cpu, err) => ({ tls, pods, cpu, err });
+    const quiet = (label) => ({ label, narrow: { label: "" } });
+    const req = (wire, phase, count) => ({ wire, packet: "req", count: count || 1, period: 2.4, phase: phase || 0 });
+    const no = (wire, phase) => ({ wire, packet: "no", count: 1, period: 2.4, phase: phase || 0 });
+    const hide = (...ids) => Object.fromEntries(ids.map((id) => [id, { hidden: true }]));
+    const traffic = [req("u-lb"), req("lb-web", 0.4), req("lb-api", 0.6)];
+    const DETAIL = [
+      `${S("sys", "$ kubectl -n links-prod get gateway,httproute")}
+gateway/links   cloud-provider-kind   10.89.0.5   ${S("ok", "PROGRAMMED True")}
+httproute/web   ["app.links.test"]
+httproute/api   ["go.links.test"]
+${S("sys", "$ curl --resolve go.links.test:80:10.89.0.5 http://go.links.test/rest/health")}   ${S("ok", "200")}`,
+      `${S("sys", "what anyone on the path can read:")}
+POST /rest/v3/short-urls HTTP/1.1
+Host: go.links.test
+${S("bad", "X-Api-Key: 3f9c…")}            ${S("sys", "# the admin key, in plain text")}
+${S("sys", "and anyone on the path can answer in the server's place")}`,
+      `${S("spec", "Issuer selfsigned")} → ${S("spec", "Certificate links-ca")} (isCA) → ${S("spec", "Issuer links-ca")}
+${S("spec", "Certificate links-tls")}   dnsNames: app.links.test, go.links.test
+${S("sys", "$ kubectl -n links-prod get certificate")}
+links-ca    ${S("ok", "True")}   links-ca
+links-tls   ${S("ok", "True")}   links-tls      ${S("sys", "# a Secret: tls.crt, tls.key, ca.crt")}`,
+      `listeners: - name: https, port: 443, tls.certificateRefs: ${S("spec", "links-tls")}
+${S("sys", "$ curl --cacert ca.crt --resolve go.links.test:443:10.89.0.5 https://go.links.test/rest/health")}
+${S("ok", '{"status":"pass", …}')}
+${S("sys", "$ curl -I http://go.links.test/…")}      ${S("ok", "301 → https://go.links.test/…")}`,
+      `${S("sys", "$ kubectl -n links-prod top pods -l app=api")}
+api-6d5c8f7b9-kq2xw   ${S("bad", "362m")}   301Mi      ${S("sys", "# request: 200m")}
+api-6d5c8f7b9-9hd5r   ${S("bad", "358m")}   296Mi
+${S("sys", "2 Pods at 180 % of their request: answers get slow, some time out")}`,
+      `${S("sys", "$ kubectl -n links-prod get hpa api -w")}
+api   Deployment/api   cpu: ${S("bad", "182%")}/60%   2   6   2
+api   Deployment/api   cpu: 182%/60%   2   6   ${S("ok", "4")}      ${S("sys", "# at most double per step")}
+api   Deployment/api   cpu: 95%/60%    2   6   ${S("ok", "6")}      ${S("sys", "# ceil(2 × 182 ÷ 60) = 7, capped at 6")}
+api   Deployment/api   cpu: ${S("ok", "58%")}/60%    2   6   6`,
+      `${S("sys", "night: the HPA is back at 2. Both Pods happen to run on k8s-lab-worker")}
+${S("sys", "$ kubectl drain k8s-lab-worker --ignore-daemonsets")}
+pod/api-6d5c8f7b9-kq2xw evicted
+pod/api-6d5c8f7b9-9hd5r evicted          ${S("bad", "# both, at the same moment")}
+${S("bad", "503")}   ${S("sys", "until a new Pod has started: about 20 s")}`,
+      `${S("spec", "PodDisruptionBudget api")}   minAvailable: 1
+pod/api-6d5c8f7b9-kq2xw evicted
+${S("sys", "error when evicting pods/\"api-6d5c8f7b9-9hd5r\" (will retry after 5s):")}
+${S("sys", "Cannot evict pod as it would violate the pod's disruption budget.")}
+${S("ok", "… the replacement is Ready on worker2 → the second eviction passes")}`,
+      `${S("sys", "images: shlinkio/shlink 5.1.8 → 5.1.9, kubectl apply -k .")}
++1 new Pod → Ready → -1 old Pod (preStop sleep 5, then SIGTERM) → repeat
+${S("sys", "$ sort codes.txt | uniq -c")}
+    ${S("ok", "214 200")}                 ${S("sys", "# every request during the rollout was answered")}`,
+    ];
+    K8sLab.scene($("edge-scene"), {
+      id: "edge", label: "A client and the Gateway's proxy outside the cluster. Inside: cert-manager, and Namespace links-prod with the Gateway and its routes, the TLS Secret, the web and api Pods, the HorizontalPodAutoscaler and the PodDisruptionBudget",
+      size: { w: 640, h: 520 }, narrow: { layout: "column", gap: 96 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cm", "ns"] },
+        { id: "ns", label: "Namespace links-prod", members: ["gwo", "sec", "web", "api", "hpa", "pdb"], narrow: { label: "ns links-prod" } },
+      ],
+      nodes: [
+        { id: "user", x: 80, y: 46, kind: "extnet", icon: "client", label: "Client", sub: "browser, curl", labelAt: "right" },
+        { id: "lb", x: 330, y: 46, kind: "extnet", icon: "lb", label: "Gateway proxy", sub: "one address, 80 + 443", labelAt: "right" },
+        { id: "cm", x: 80, y: 330, kind: "controller", icon: "controller", label: "cert-manager" },
+        { id: "gwo", x: 245, y: 250, kind: "spec", icon: "ingress", label: "Gateway + routes", sub: "2 hosts" },
+        { id: "sec", x: 245, y: 410, kind: "spec", icon: "secret", label: "Secret links-tls", sub: "certificate + key" },
+        { id: "web", x: 395, y: 250, kind: "workload", icon: "pod", label: "web", sub: "2 Pods" },
+        { id: "api", x: 395, y: 410, kind: "workload", icon: "pod", label: "api", queue: { kind: "workload", cols: 6, rows: 1 } },
+        { id: "hpa", x: 545, y: 410, kind: "controller", icon: "loop", label: "HPA api", sub: "2 … 6, CPU 60 %" },
+        { id: "pdb", x: 545, y: 250, kind: "spec", icon: "shield", label: "PDB api", sub: "minAvailable: 1" },
+      ],
+      wires: [
+        { id: "u-lb", from: "user", to: "lb", labelOffset: [0, -14] },
+        { id: "gwo-lb", from: "gwo", to: "lb", dashed: true, labelAt: 0.5, labelOffset: [-44, 0] },
+        { id: "lb-web", from: "lb", to: "web" },
+        { id: "lb-api", from: "lb", to: "api", via: [[470, 120], [470, 330]], narrow: {} },
+        { id: "cm-sec", from: "cm", to: "sec", labelOffset: [0, 16] },
+        { id: "sec-gwo", from: "sec", to: "gwo", dashed: true, labelAt: 0.5, labelOffset: [-46, 0] },
+        { id: "hpa-api", from: "hpa", to: "api", labelOffset: [0, -12] },
+        { id: "pdb-api", from: "pdb", to: "api", dashed: true },
+      ],
+      packets: {
+        req: { kind: "extnet", label: "a request" },
+        cert: { kind: "controller", label: "issue / scale: a controller acts" },
+        no: { kind: "fail", label: "readable, slow or failed" },
+      },
+      legend: [{ kind: "workload", label: "api Pods" }],
+      metrics: [
+        { id: "tls", label: "TLS" },
+        { id: "pods", label: "api Pods" },
+        { id: "cpu", label: "CPU / request" },
+        { id: "err", label: "Failed req" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { api: { queue: 2, queueText: "2 Pods" } } },
+      steps: [
+        { name: "Way in", title: "One Gateway, one address, two host names",
+          body: ["A <b>Gateway</b> asks for a load balancer; the controller starts a proxy and gives it an address.", "Two <b>HTTPRoutes</b> attach to it: <code>app.links.test</code> goes to Service <code>web</code>, <code>go.links.test</code> to Service <code>api</code>.", "It works. Over plain HTTP, on port 80."],
+          metrics: nums("off", 2, "4 %", 0), detail: DETAIL[0],
+          state: { focus: ["user", "lb", "gwo", "web", "api"], nodes: { ...hide("cm", "sec", "hpa", "pdb"), gwo: okB("Programmed"), api: { queue: 2, queueText: "2 Pods" } }, wires: { "gwo-lb": quiet("programs"), "u-lb": quiet("http :80") }, flows: traffic } },
+        { name: "Plain", tag: "problem", title: "Plain HTTP: the API key travels in the open",
+          body: ["Every request to the API carries the admin key in a header. On plain HTTP, every network between the client and the proxy can read it, and change the answer.", "Browsers also refuse service workers and warn on forms without HTTPS.", "A way in without TLS is not finished."],
+          changes: [["!", "<code>X-Api-Key</code> readable on the path"]],
+          metrics: nums(bad("off"), 2, "4 %", 0), detail: DETAIL[1],
+          state: { focus: ["user", "lb"], nodes: { ...hide("cm", "sec", "hpa", "pdb"), lb: failB("no TLS") }, wires: { "u-lb": { tone: "fail", ...quiet("plain text") } }, flows: [no("u-lb"), no("u-lb", 0.5)] } },
+        { name: "Issue", title: "cert-manager turns a Certificate object into a Secret",
+          body: ["You write what you want: a certificate for both host names, signed by your lab CA.", "<b>cert-manager</b> makes a private key, has the Issuer sign it, and writes key and certificate into the Secret <code>links-tls</code>.", "It will do the same again 30 days before the certificate expires, without being asked."],
+          changes: [["+", "2 Issuers, 2 Certificates"], ["+", "Secret <code>links-tls</code>"]],
+          metrics: nums("issued", 2, "4 %", 0), detail: DETAIL[2],
+          state: { focus: ["cm", "sec"], nodes: { ...hide("hpa", "pdb"), sec: okB("Ready · 90 days"), cm: { badge: "signs, renews" } }, wires: { "cm-sec": quiet("issues") }, flows: [{ wire: "cm-sec", packet: "cert", count: 1, period: 2.4 }] } },
+        { name: "HTTPS", tag: "fix", title: "Fix: an HTTPS listener that reads the Secret; port 80 redirects",
+          body: ["The Gateway gets a second listener: port 443, <code>certificateRefs: links-tls</code>. Both app routes move to it.", "A third route answers everything on port 80 with a 301 to <code>https</code>.", "TLS ends at the proxy. A client that knows your CA verifies the server; the key stays private."],
+          changes: [["+", "listener <code>https</code> :443"], ["+", "HTTPRoute <code>https-redirect</code>"], ["~", "TLS off → on"]],
+          metrics: nums("on", 2, "4 %", 0), detail: DETAIL[3],
+          state: { focus: ["user", "lb", "gwo", "sec", "web", "api"], nodes: { ...hide("hpa", "pdb"), lb: okB("TLS ends here"), sec: okB("Ready") }, wires: { "sec-gwo": quiet("certificateRefs"), "u-lb": quiet("https :443") }, flows: traffic } },
+        { name: "Load", tag: "problem", title: "A traffic peak: two Pods at 180 % of their request",
+          body: ["The link goes around a team chat. Requests arrive faster than two API Pods can answer.", "Each uses about 360m of CPU against a request of 200m. Answers slow down; the first clients time out.", "Somebody would have to notice, and scale by hand."],
+          changes: [["!", "CPU 4 % → 180 % of request"]],
+          metrics: nums("on", 2, bad("180 %"), bad(37)), detail: DETAIL[4],
+          state: { focus: ["user", "lb", "api"], nodes: { ...hide("hpa", "pdb"), api: { tone: "fail", badge: "overloaded", badgeTone: "fail", queue: 2, queueText: "2 Pods" } }, wires: { "lb-api": { tone: "fail" } }, flows: [req("u-lb", 0, 4), no("lb-api"), no("lb-api", 0.5)] } },
+        { name: "Scale", tag: "fix", title: "Fix: the HPA adds Pods until the average is back at 60 %",
+          body: ["The <b>HPA</b> reads the Pods' CPU from metrics-server every 15 s.", "180 against a target of 60 is three times too much: it wants 2 × 3 = 6 Pods, and gets there in two steps (2 → 4 → 6).", "The quota of the Namespace holds exactly this. When the peak is over it waits, then returns to 2."],
+          changes: [["+", "HPA <code>api</code>"], ["~", "api Pods 2 → 6"], ["~", "CPU 180 % → 58 %"]],
+          metrics: nums("on", 6, "58 %", 0), detail: DETAIL[5],
+          state: { focus: ["lb", "api", "hpa"], nodes: { ...hide("pdb"), api: { ...okB("6 Ready"), queue: 6, queueText: "6 Pods" }, hpa: okB("desired 6") }, wires: { "hpa-api": quiet("replicas") }, flows: [req("u-lb", 0, 3), req("lb-api", 0.3, 3), { wire: "hpa-api", packet: "cert", count: 1, period: 2.4 }] } },
+        { name: "Drain", tag: "problem", title: "A node drain takes both API Pods at once",
+          body: ["Night. The HPA is back at 2 Pods, and it happened to keep two on the same node.", "An upgrade drains that node. Nothing tells the drain that these two Pods are the whole API tier: it evicts both.", "For as long as a new Pod needs to start, every short link answers 503."],
+          changes: [["-", "2 of 2 <code>api</code> Pods evicted"], ["!", "503 for ~20 s"]],
+          metrics: nums("on", bad(0), "–", bad(96)), detail: DETAIL[6],
+          state: { focus: ["user", "lb", "api"], nodes: { ...hide("pdb"), api: { tone: "fail", badge: "0 Ready", badgeTone: "fail", queue: 0, queueText: "evicted" }, hpa: { badge: "min 2" } }, wires: { "lb-api": { tone: "fail", cut: true, ...quiet("503") } }, flows: [req("u-lb"), no("lb-api")] } },
+        { name: "Budget", tag: "fix", title: "Fix: a PodDisruptionBudget makes the drain wait",
+          body: ["<code>minAvailable: 1</code> for the <code>api</code> Pods.", "The drain evicts the first Pod. For the second, the API server answers \"would violate the budget\"; <code>kubectl drain</code> retries every 5 s.", "Meanwhile the Deployment starts a replacement on another node. When it is Ready, the second eviction passes. No request failed."],
+          changes: [["+", "PDB <code>api</code>, PDB <code>web</code>"], ["~", "evictions: both at once → one at a time"]],
+          metrics: nums("on", 2, "5 %", 0), detail: DETAIL[7],
+          state: { focus: ["lb", "api", "pdb"], nodes: { api: { ...okB("≥ 1 Ready, always"), queue: 2, queueText: "2 Pods" }, pdb: okB("1 disruption allowed") }, wires: { "pdb-api": quiet("guards") }, flows: traffic } },
+        { name: "Rollout", tag: "technique", title: "A new version under traffic, and a count that proves it",
+          body: ["Image 5.1.8 → 5.1.9. One new Pod starts (<code>maxSurge: 1</code>); no old one stops until it is Ready (<code>maxUnavailable: 0</code>).", "An old Pod that is told to stop keeps serving for 5 s (<code>preStop</code>), until every proxy has dropped its address.", "A client that sent a request every 0.2 s through the whole rollout counted 214 answers, all 200."],
+          changes: [["~", "<code>api</code> image 5.1.8 → 5.1.9"], ["~", "failed requests: 0"]],
+          metrics: nums("on", "2 + 1", "9 %", 0), detail: DETAIL[8],
+          state: { nodes: { api: { ...okB("old + new, ≥ 2 Ready"), queue: [{ n: 2, kind: "actual" }, { n: 1, kind: "workload", hollow: true }], queueText: "2 Ready + 1 starting" }, sec: okB("Ready"), pdb: { badge: "not asked" } }, flows: traffic } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "08-03");
+
+  /* ── 5. the chain of trust: a "👁 See it" explainer (figure kind "chain": the client's checks, in order) ── */
+  {
+    const P = (kind, text) => `<span class="s-${kind}">${text}</span>`;
+    const nameFail = (d) => (d.skip ? "" : d.inCert ? "" : `no alternative certificate subject name matches target host name '${d.host}'`);
+    const timeFail = (d) => (d.skip ? "" : d.fresh ? "" : "certificate has expired");
+    const chainFail = (d) => (d.skip ? "" : d.signer === "itself" ? "self-signed certificate" : d.known ? "" : "unable to get local issuer certificate");
+    const WHY = { name: "the certificate was issued for other names", time: "nobody renewed it", chain: "the client has no reason to believe this signer", ok: "name, time and signer all check out", skip: "nothing was checked: you are encrypted to whoever answered" };
+    K8sLab.explain($("trust-rule"), {
+      says: `Before a client sends anything secret it checks three things about the certificate the server showed. All three must pass. The server's certificate is public; what the server alone has is the matching private key.`,
+      readAloud: ["the connection is trusted when", { say: "the certificate names the host I asked for,", key: "name" }, "and", { say: "today is inside its validity,", key: "time" }, "and it is", { say: "signed by a CA", key: "chain" }, { say: "that I already trust", key: "store" }],
+      symbolsTitle: "Words",
+      symbols: [
+        { symbol: P("spec", "names"), name: "Subject Alternative Names", key: "name", means: "The <code>dnsNames</code> of the Certificate. The client compares them with the host in the URL.", example: "app.links.test, go.links.test" },
+        { symbol: P("plumbing", "validity"), name: "notBefore … notAfter", key: "time", means: "<code>duration</code> on the Certificate. cert-manager replaces it <code>renewBefore</code> the end.", example: "90 days" },
+        { symbol: P("controller", "signed by"), name: "the issuer", key: "chain", means: "The CA whose private key signed this certificate: the Issuer in <code>issuerRef</code>.", example: "links-lab-ca" },
+        { symbol: P("actual", "trust store"), name: "the client's list of CA certificates", key: "store", means: "Shipped with the operating system or browser; or one file you pass with <code>--cacert</code>.", example: "ca.crt" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the server cannot make itself trusted. Trust comes from a list the client had <b>before</b> the connection.`,
+      parts: [
+        { key: "name", fig: "name", means: "Is this certificate for this host?", depends: "<code>dnsNames</code>" },
+        { key: "time", fig: "time", means: "Is it still valid?", depends: "<code>duration</code>, and a working cert-manager" },
+        { key: "chain", fig: "chain", means: "Who vouches for it?", depends: "<code>issuerRef</code>" },
+        { key: "store", fig: "chain ok", means: "Do I know that signer?", depends: "the client: <code>--cacert</code>, or the system's store" },
+      ],
+      figureTitle: "What curl checks",
+      figure: { kind: "chain", label: "The client's three checks in order: the host name is in the certificate, the date is inside its validity, the signer is in the client's trust store; otherwise the handshake completes",
+        data: () => ({ host: "go.links.test", inCert: 1, fresh: 1, signer: "links-lab-ca", known: 1, skip: 0, flags: "--cacert ca.crt" }),
+        command: (d) => `curl ${d.flags} https://${d.host}/rest/health`.replace("  ", " "),
+        rows: [
+          { key: "name", label: "Does the certificate name the host?", kind: "spec", value: nameFail, show: (d) => (d.skip ? "not checked (-k)" : d.inCert ? `yes: ${d.host} is in its names` : `no: ${d.host} is not in its names`) },
+          { key: "time", label: "Is today inside its validity?", kind: "plumbing", value: timeFail, show: (d) => (d.skip ? "not checked (-k)" : d.fresh ? "yes" : "no: it ended yesterday") },
+          { key: "chain", label: "Is the signer in my trust store?", kind: "controller", value: chainFail,
+            show: (d) => (d.skip ? "not checked (-k)" : d.signer === "itself" ? "it signed itself: nobody vouches for it" : d.known ? `yes: signed by ${d.signer}, which I was given` : `no: signed by ${d.signer}, which I do not know`) },
+          { key: "ok", label: "The handshake completes", kind: "actual", value: (d) => (d.skip ? "encrypted, NOT verified" : "200 · encrypted and verified") },
+        ],
+        result: { key: "verdict", label: "curl says", kind: "actual", why: (d, row) => (d.skip ? WHY.skip : (row && WHY[row.key]) || WHY.ok) },
+        check: (d) => {
+          const key = nameFail(d) ? "name" : timeFail(d) ? "time" : chainFail(d) ? "chain" : null;
+          if (key) return { rows: [key], text: `curl: (60) ${nameFail(d) || timeFail(d) || chainFail(d)}`, why: WHY[key] };
+          return d.skip ? { rows: ["ok"], text: "200, but nothing was verified", why: WHY.skip } : null;
+        },
+        note: "Every failed check is the same curl exit code, 60. The text after it says which check." },
+      steps: [
+        { stage: "name", title: "Check 1: the name", html: `{name}.` },
+        { stage: "time", title: "Check 2: the dates", html: `{time}.` },
+        { stage: "chain", title: "Check 3: the signer", html: `{chain}.` },
+        { stage: "ok", title: "The result", html: `<b>{verdict}</b>: {verdict.why}.` },
+      ],
+      whatIf: [
+        { label: "Without --cacert", set: { known: 0, flags: "" }, step: 3, html: `Your lab CA is in no system store: <b>{verdict}</b>. The certificate is fine; the client was never introduced to its signer.` },
+        { label: "A host the certificate does not name", set: { host: "admin.links.test", inCert: 0 }, step: 3, html: `Right CA, wrong name: <b>{verdict}</b>. Add the name to <code>dnsNames</code>; cert-manager issues a new certificate at once.` },
+        { label: "cert-manager was down for 90 days", set: { fresh: 0 }, step: 3, html: `Nobody renewed it: <b>{verdict}</b>. This is the outage with a date on it. Watch the Certificate's <code>Ready</code> condition and its <code>notAfter</code>.` },
+        { label: "issuerRef: selfsigned for the leaf", set: { signer: "itself", known: 0 }, step: 3, html: `The certificate is its own root: <b>{verdict}</b>. A self-signed issuer is only for making the CA, never for the certificate you serve.` },
+        { label: "Let's Encrypt on a real domain", set: { host: "go.example.com", signer: "Let's Encrypt", known: 1, flags: "" }, step: 3, html: `No <code>--cacert</code> needed: the signer's root has been in every system's store for years. <b>{verdict}</b>. That is what a public CA sells, for free.` },
+        { label: "curl -k (--insecure)", set: { skip: 1, known: 0, flags: "-k" }, step: 3, html: `All three checks are skipped: <b>{verdict}</b>. Fine to look at a lab; never in a script that sends a key.` },
+      ],
+      whatIfReset: "Back to curl --cacert ca.crt",
+      whatIfHint: "Pick a situation. The first check that fails turns red; curl stops there.",
+      why: [
+        `The checks are the client's, because the client is the one being lied to. A server that could declare itself trusted would make the lock worthless.`,
+        `Short lifetimes (90 days) limit how long a stolen key is useful. They are only practical because renewal is automatic.`,
+      ],
+      again: [
+        { href: "../05-api-and-security/05-01-api-request-authn.html", label: "05-01 TLS and authentication", note: "the same checks, between kubectl and the API server" },
+        { href: "../04-state-and-config/04-04-secrets.html#types", label: "04-04 Secrets", note: "the type <code>kubernetes.io/tls</code>" },
+        { href: "../03-networking/03-05-gateway-api.html#gateway", label: "03-05 Gateway API", note: "listeners" },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

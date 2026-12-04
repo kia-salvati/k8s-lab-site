@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07-05 · DaemonSets: one Pod per node</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The DaemonSet you write: orange. Its controller: purple. Agent Pods: blue. Ready: green. Nodes and taints: gray. Red only where a node has no agent. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 170px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="07-01-probes-lifecycle.html">07-01 Probes</a>
+  <a href="07-02-resources-qos.html">07-02 Resources</a>
+  <a href="07-03-autoscaling.html">07-03 Autoscaling</a>
+  <a href="07-04-jobs-cronjobs.html">07-04 Jobs</a>
+  <a href="07-05-daemonsets.html">07-05 DaemonSets</a>
+  <a href="07-06-scheduling.html">07-06 Scheduling</a>
+  <a href="07-07-networkpolicy.html">07-07 NetworkPolicy</a>
+  <a href="07-08-helm.html">07-08 Helm</a>
+  <a href="07-09-kustomize.html">07-09 Kustomize</a>
+  <a href="07-10-observability.html">07-10 Observability</a>
+  <a href="07-11-debugging-playbook.html">07-11 Debugging</a>
+  <a href="07-12-gitops.html">07-12 GitOps</a>
+  <a href="07-13-node-maintenance.html">07-13 Maintenance</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 07 · Lesson 05 · ~40 min</span>
+  <h1>DaemonSets: one Pod per node</h1>
+  <p class="lede">A Deployment answers "how many copies?". A <b>DaemonSet</b> answers "on which nodes?": it runs exactly one copy of a Pod on every node, or on every node you select. Add a node and the Pod appears there; remove the node and it is gone.
+    It is how the software that serves the <b>node itself</b> is run: log collectors, monitoring agents, the network plugin.</p>
+
+  <div class="colorkey">
+    <span class="chip c-spec">desired state: the DaemonSet you write</span>
+    <span class="chip c-controller">controller: the DaemonSet controller</span>
+    <span class="chip c-workload">your workload: one agent Pod per node</span>
+    <span class="chip c-actual">actual state: Ready</span>
+    <span class="chip c-plumbing">plumbing: nodes, taints, kubelet</span>
+    <span class="chip c-fail">failure: a node without its agent</span>
+  </div>
+  <p class="muted small">Beyond the book. The book mentions DaemonSets as one of the higher-level controllers (page 25, met in <a href="../02-workloads/02-06-deployment-theory.html#family">02-06</a>) and once as the way to ship logs from every node (page 257, <a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#repudiation">05-06</a>); here in full.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="ds-flow">1. See it: the Pods follow the nodes</h2>
+  <div class="card">
+    <div id="ds-scene"></div>
+    <p class="muted small">The course cluster: one control-plane node and two workers. Step 5 adds a node, which a cloud's node autoscaler does by itself (lesson <a href="07-03-autoscaling.html">07-03</a>); a kind cluster only gets more nodes by being created again with a longer node list.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>No replica count</h4><p>A DaemonSet has no <code>replicas</code> field. The number of Pods is the number of eligible nodes. You cannot scale it, and an HPA cannot either.</p></div>
+    <div class="card"><h4>Exactly one per node</h4><p>Never two on one node, never zero on a node that qualifies. The controller creates a Pod <b>for a named node</b>, not "somewhere".</p></div>
+    <div class="card"><h4>Eligible = selected and tolerated</h4><p>A node gets a Pod if it matches the template's <code>nodeSelector</code> or node affinity (if any) and the Pod tolerates the node's taints.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem</h4><p>Some programs must run on every machine: something has to read each node's log files, export each node's metrics, set up each node's Pod network. A Deployment with "replicas = number of nodes" puts two on one node and none on another, and is wrong the moment a node is added.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Before it, node agents were installed on the machines with configuration management, outside Kubernetes. A DaemonSet brings them inside: same YAML, same rollouts, same logs and limits as every other workload, and new nodes are covered automatically.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>In every cluster, before you deploy anything: <code>kube-proxy</code> and the CNI plugin. Then log shippers (Fluent Bit, Vector), node-exporter, CSI node plugins (<a href="../04-state-and-config/04-01-storage-theory.html">04-01</a>), security agents, GPU device plugins.</p></div>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get daemonsets -n kube-system
+<span class="out">NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR            AGE
+kindnet      3         3         3       3            3           kubernetes.io/os=linux   12d
+kube-proxy   3         3         3       3            3           kubernetes.io/os=linux   12d</span></pre>
+  <p class="muted small">Example output from a kind cluster. <code>kube-proxy</code> programs each node's Service rules (<a href="../01-big-picture/01-02-architecture.html#kube-proxy">01-02</a>, <a href="../03-networking/03-01-service-theory.html#kube-proxy">03-01</a>); <code>kindnet</code> is kind's CNI plugin. Both show 3 of 3: they tolerate the control-plane node's taint. On a cloud cluster the CNI has another name (Cilium, Calico, the cloud's own).</p>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="compare">3. DaemonSet next to Deployment</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Deployment</th><th>DaemonSet</th></tr>
+      <tr><td>You say</td><td>how many Pods (<code>replicas</code>)</td><td>which nodes (all, or a <code>nodeSelector</code>)</td></tr>
+      <tr><td>Placement</td><td>the scheduler picks any node that fits</td><td>one Pod per eligible node, each pinned to its node</td></tr>
+      <tr><td>A node joins</td><td>nothing happens</td><td>it gets a Pod</td></tr>
+      <tr><td>A node is cordoned (<code>unschedulable</code>)</td><td>no new Pods go there</td><td>the daemon Pod still runs there, and is recreated there if deleted</td></tr>
+      <tr><td><code>kubectl drain</code></td><td>evicts its Pods</td><td>refuses until you add <code>--ignore-daemonsets</code>, then leaves them in place (<a href="07-13-node-maintenance.html">07-13</a>)</td></tr>
+      <tr><td>Rolling update default</td><td>surge first: <code>maxSurge 25%</code>, <code>maxUnavailable 25%</code></td><td>delete first: <code>maxUnavailable 1</code>, <code>maxSurge 0</code></td></tr>
+      <tr><td>History for rollback</td><td>old ReplicaSets</td><td>ControllerRevisions (as for StatefulSets, <a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>)</td></tr>
+      <tr><td>Serves</td><td>your users</td><td>the node and the Pods on it</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card comp c-spec">
+      <h4>A DaemonSet</h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A controller object (<code>apps/v1</code>) with a Pod template and no replica count.</dd>
+        <dt>Why built</dt><dd>Per-node software belongs to the node set, not to a number.</dd>
+        <dt>Where</dt><dd>Mostly in <code>kube-system</code> or an operations Namespace.</dd>
+        <dt>How</dt><dd>For every eligible node the controller creates a Pod carrying a node affinity for exactly that node. The normal scheduler binds it.</dd>
+        <dt>Not for</dt><dd>Your application. "One per node" is rarely what a web service wants: use a Deployment with spread constraints (<a href="07-06-scheduling.html">07-06</a>).</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Why these Pods look different</h4>
+      <p>A node agent has to see the node, so its template often breaks the isolation that app Pods keep: <code>hostPath</code> volumes (<code>/var/log</code>, <code>/proc</code>), <code>hostNetwork: true</code>, <code>hostPID</code>, sometimes <code>privileged</code>.</p>
+      <p>That makes a DaemonSet a prime target: it runs on <b>every</b> node with wide access. Where Pod Security Admission is enforced, such Pods only pass in a Namespace at the <code>privileged</code> level (<a href="../05-api-and-security/05-08-pod-security.html">05-08</a>), so keep app workloads out of that Namespace, and limit who may create DaemonSets (<a href="../05-api-and-security/05-02-rbac.html">05-02</a>).</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="manifest">4. A DaemonSet, field by field</h2>
+  <p class="code-label">ds.yml: a small log-reading agent on every node, control plane included</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: DaemonSet
+<span class="k">metadata</span>:
+  <span class="k">name</span>: node-agent
+<span class="k">spec</span>:
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>: { app: node-agent }
+  <span class="k">updateStrategy</span>:
+    <span class="k">type</span>: RollingUpdate
+    <span class="k">rollingUpdate</span>:
+      <span class="k">maxUnavailable</span>: 1
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>: { app: node-agent }
+    <span class="k">spec</span>:
+      <span class="k">tolerations</span>:
+      - <span class="k">key</span>: node-role.kubernetes.io/control-plane
+        <span class="k">operator</span>: Exists
+        <span class="k">effect</span>: NoSchedule
+      <span class="k">priorityClassName</span>: system-node-critical
+      <span class="k">terminationGracePeriodSeconds</span>: 10
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: agent
+        <span class="k">image</span>: busybox
+        <span class="k">command</span>: ["sh", "-c", "ls /var/log/pods | wc -l; sleep infinity"]
+        <span class="k">resources</span>:
+          <span class="k">requests</span>: { cpu: 20m, memory: 32Mi }
+          <span class="k">limits</span>: { memory: 64Mi }
+        <span class="k">volumeMounts</span>:
+        - { name: varlog, mountPath: /var/log, readOnly: true }
+      <span class="k">volumes</span>:
+      - <span class="k">name</span>: varlog
+        <span class="k">hostPath</span>: { path: /var/log }</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>spec.selector</td><td>which Pods belong to this DaemonSet</td><td>required</td><td>Must match the template's labels. Immutable after creation.</td></tr>
+      <tr><td>(no spec.replicas)</td><td>the count comes from the nodes</td><td></td><td><code>kubectl scale ds</code> does not exist.</td></tr>
+      <tr><td>spec.template</td><td>the Pod to run on each node</td><td>required</td><td><code>restartPolicy</code> must be <code>Always</code> (or left out).</td></tr>
+      <tr><td>template.spec.tolerations</td><td>which taints the Pod accepts</td><td>a set added automatically (section 5)</td><td>Without the control-plane toleration the control-plane node gets no Pod. <code>- operator: Exists</code> alone tolerates every taint: what kube-proxy and CNI plugins use.</td></tr>
+      <tr><td>template.spec.nodeSelector / affinity</td><td>limits the DaemonSet to matching nodes</td><td>all nodes</td><td>Label a node and it gets a Pod "promptly"; remove the label and its Pod is deleted.</td></tr>
+      <tr><td>template.spec.priorityClassName</td><td>how important the Pod is when a node is full (<a href="07-06-scheduling.html">07-06</a>)</td><td>none (priority 0)</td><td>A node agent that must run everywhere should outrank app Pods, or it can be left Pending on a full node. <code>system-node-critical</code> is built in; outside <code>kube-system</code> a quota decides who may use it.</td></tr>
+      <tr><td>resources.requests</td><td>reserved on <b>every</b> node</td><td>none</td><td>Keep them small and honest: 100m × 500 nodes is 50 CPUs. Too large and the Pod is Pending on busy nodes.</td></tr>
+      <tr><td>hostPath volume</td><td>mounts a directory of the node into the Pod</td><td></td><td>Read-only here. <code>/var/log/pods</code> is where the kubelet keeps container logs.</td></tr>
+      <tr><td>spec.updateStrategy</td><td>how template changes reach the nodes</td><td>RollingUpdate, maxUnavailable 1</td><td>Section 6.</td></tr>
+      <tr><td>spec.minReadySeconds</td><td>how long a new Pod must be Ready before it counts as available and the rollout moves on</td><td>0</td><td>A few seconds catch agents that start and crash.</td></tr>
+      <tr><td>spec.revisionHistoryLimit</td><td>old revisions kept for rollback</td><td>10</td><td></td></tr>
+    </table>
+  </div>
+  <p class="muted small">The <code>busybox</code> command only counts the Pod log directories it can see on its node: a stand-in for a real shipper such as Fluent Bit, so that the lab needs no new image.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="placement">5. How the Pods get to their nodes</h2>
+  <div class="formula wrap rule" id="ds-rule">
+    <span class="eq"><span class="s-actual" data-sym="desired">DESIRED</span> = <span class="s-plumbing" data-sym="nodes">nodes</span> that match the <span class="s-spec" data-sym="sel">nodeSelector</span> and whose taints the Pod <span class="s-spec" data-sym="tol">tolerates</span> &nbsp;·&nbsp; during an update at most <span class="s-spec" data-sym="unav">maxUnavailable</span> of them are without a Pod</span>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Controller + scheduler</h4><p>The DaemonSet controller creates one Pod per eligible node and writes into it a required node affinity on the field <code>metadata.name</code> = that node. The ordinary scheduler then has exactly one candidate and binds the Pod, checking resources and taints as for any Pod.</p></div>
+    <div class="card"><h4>If the node is full</h4><p>The Pod is Pending, like any other. With a high <code>priorityClassName</code> the scheduler preempts lower-priority Pods on that node to make room (<a href="07-06-scheduling.html">07-06</a>).</p></div>
+    <div class="card"><h4>Tolerations it gets for free</h4><p>A daemon must keep running on nodes in trouble. The controller adds the tolerations below to every daemon Pod, so node problems and a cordon do not remove it.</p></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Toleration added automatically</th><th>Effect</th><th>So that the daemon Pod…</th></tr>
+      <tr><td><code>node.kubernetes.io/not-ready</code> · <code>node.kubernetes.io/unreachable</code></td><td>NoExecute, no time limit</td><td>is not evicted from a failing node (ordinary Pods leave after 300 s)</td></tr>
+      <tr><td><code>node.kubernetes.io/disk-pressure</code> · <code>memory-pressure</code> · <code>pid-pressure</code></td><td>NoSchedule</td><td>can still be placed on a node under pressure</td></tr>
+      <tr><td><code>node.kubernetes.io/unschedulable</code></td><td>NoSchedule</td><td>runs on cordoned nodes</td></tr>
+      <tr><td><code>node.kubernetes.io/network-unavailable</code></td><td>NoSchedule</td><td>(only with <code>hostNetwork: true</code>) can start before the node has networking: this is how a CNI plugin can install itself</td></tr>
+    </table>
+  </div>
+  <p><b>Not in that list:</b> the control-plane taint <code>node-role.kubernetes.io/control-plane:NoSchedule</code> (lesson <a href="../01-big-picture/01-02-architecture.html#map">01-02</a>) and any taint you or your cloud put on nodes. Those need a toleration in your template.</p>
+  <pre class="code"><span class="k">tolerations</span>:
+- <span class="k">key</span>: node-role.kubernetes.io/control-plane   <span class="cm"># this one taint…</span>
+  <span class="k">operator</span>: Exists
+  <span class="k">effect</span>: NoSchedule
+---
+<span class="k">tolerations</span>:
+- <span class="k">operator</span>: Exists                              <span class="cm"># …or every taint there is, now and later</span>
+---
+<span class="k">nodeSelector</span>:                                    <span class="cm"># a subset: only nodes labeled disktype=ssd</span>
+  <span class="k">disktype</span>: ssd</pre>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="updates">6. Updating a DaemonSet</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>updateStrategy.type: RollingUpdate</td><td>a changed template is rolled out node by node, automatically</td><td>the default</td><td>Triggered by a change to <code>spec.template</code>, as for a Deployment.</td></tr>
+      <tr><td>updateStrategy.type: OnDelete</td><td>nothing happens until <b>you</b> delete a node's Pod; its replacement uses the new template</td><td></td><td>For agents where you decide the moment per node: storage, networking.</td></tr>
+      <tr><td>rollingUpdate.maxUnavailable</td><td>how many nodes may be without a ready daemon Pod at a time; a number or a percentage (rounded up)</td><td>1</td><td>On 500 nodes "1" is 500 waves. <code>10%</code> is ten waves.</td></tr>
+      <tr><td>rollingUpdate.maxSurge</td><td>how many nodes may run the old <b>and</b> the new Pod at the same time</td><td>0</td><td>With <code>maxSurge: 1</code> and <code>maxUnavailable: 0</code> the new Pod becomes Ready before the old one is removed: no gap. Not possible for agents that bind a host port or must be alone. One of the two must stay 0.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl set image daemonset/node-agent agent=busybox:1.36
+<span class="pr">$ </span>kubectl rollout status daemonset/node-agent
+<span class="out">Waiting for daemon set "node-agent" rollout to finish: 1 out of 3 new pods have been updated...
+Waiting for daemon set "node-agent" rollout to finish: 2 out of 3 new pods have been updated...
+Waiting for daemon set "node-agent" rollout to finish: 2 of 3 updated pods are available...
+daemon set "node-agent" successfully rolled out</span>
+<span class="pr">$ </span>kubectl rollout history daemonset/node-agent
+<span class="out">daemonset.apps/node-agent
+REVISION  CHANGE-CAUSE
+1         &lt;none&gt;
+2         &lt;none&gt;</span>
+<span class="pr">$ </span>kubectl rollout undo daemonset/node-agent</pre>
+  <p class="muted small">Example output. The same three <code>kubectl rollout</code> commands as for a Deployment (<a href="../02-workloads/02-08-rolling-updates.html">02-08</a>); <code>pause</code> and <code>resume</code> do not exist for DaemonSets. The default order is the opposite of a Deployment's: the old Pod is deleted <b>first</b>, so each node is without its agent for a moment.</p>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does a Pod talk to "the agent on my node"?</h4><p>Three usual ways. The agent uses a <code>hostPort</code> (or <code>hostNetwork</code>) and the Pod calls the node's IP, which it gets from the downward API (<code>status.hostIP</code>). Or a Service with <code>internalTrafficPolicy: Local</code>, which only routes to an endpoint on the caller's own node. Or no call at all: the agent pushes what it reads.</p></div>
+    <div class="card"><h4>Why is DESIRED smaller than my node count?</h4><p>Taints the template does not tolerate (the control plane, dedicated node pools), or a <code>nodeSelector</code> that some nodes do not match. Compare <code>kubectl get nodes</code> with <code>kubectl get pods -o wide</code>, then read the nodes' taints.</p></div>
+    <div class="card"><h4>Why is a daemon Pod Pending?</h4><p>Its node is full. Unlike a Deployment's Pod it cannot go elsewhere. Smaller requests, a higher priority class, or bigger nodes.</p></div>
+    <div class="card"><h4>DaemonSet or static Pod?</h4><p>Static Pods (<a href="../01-big-picture/01-02-architecture.html">01-02</a>) are started by one kubelet from a file and work without an API server: right for the control plane itself. Everything else that wants "one per node" is a DaemonSet: one object, visible and updatable through the API.</p></div>
+    <div class="card"><h4>DaemonSet or sidecar?</h4><p>One agent per node (DaemonSet) is cheaper and updated separately from apps. One per Pod (sidecar, <a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>) sees only its Pod and can be configured per app. Log collection is usually a DaemonSet; a mesh proxy is traditionally a sidecar.</p></div>
+    <div class="card"><h4>What about node autoscaling?</h4><p>Node autoscalers know that every new node will also carry the daemon Pods and subtract their requests when they decide whether a Pending Pod would fit (<a href="07-03-autoscaling.html">07-03</a>).</p></div>
+  </div>
+  <div class="callout">
+    <strong>What a DaemonSet is NOT</strong>
+    Not a way to scale an app with the cluster. Not guaranteed to be Ready before other Pods start on a new node (apps that need the agent must cope with a short wait). Not a bypass of taints: without tolerations it skips tainted nodes like anything else. And not harmless: one bad DaemonSet image breaks something on every node.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: an agent on every node</h2>
+  <pre class="code"><span class="pr">$ </span>kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints
+<span class="out">NAME                    TAINTS
+k8s-lab-control-plane   [map[effect:NoSchedule key:node-role.kubernetes.io/control-plane]]
+k8s-lab-worker          &lt;none&gt;
+k8s-lab-worker2         &lt;none&gt;</span>
+<span class="pr">$ </span>kubectl apply -f ds.yml
+<span class="out">daemonset.apps/node-agent created</span>
+<span class="pr">$ </span>kubectl get daemonset node-agent
+<span class="out">NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
+node-agent   3         3         3       3            3           &lt;none&gt;          20s</span>
+<span class="pr">$ </span>kubectl get pods -l app=node-agent -o wide
+<span class="out">NAME               READY   STATUS    RESTARTS   AGE   IP            NODE
+node-agent-7xq2k   1/1     Running   0          20s   10.244.0.5    k8s-lab-control-plane
+node-agent-m4t8z   1/1     Running   0          20s   10.244.1.12   k8s-lab-worker
+node-agent-x8f9z   1/1     Running   0          20s   10.244.2.9    k8s-lab-worker2</span>
+<span class="pr">$ </span>kubectl get pod node-agent-m4t8z -o jsonpath='{.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0]}{"\n"}{range .spec.tolerations[*]}{.key}{" "}{.effect}{"\n"}{end}'
+<span class="out">{"key":"metadata.name","operator":"In","values":["k8s-lab-worker"]}
+node-role.kubernetes.io/control-plane NoSchedule
+node.kubernetes.io/not-ready NoExecute
+node.kubernetes.io/unreachable NoExecute
+node.kubernetes.io/disk-pressure NoSchedule
+node.kubernetes.io/memory-pressure NoSchedule
+node.kubernetes.io/pid-pressure NoSchedule
+node.kubernetes.io/unschedulable NoSchedule</span>
+<span class="pr">$ </span>kubectl delete pod node-agent-m4t8z; kubectl get pods -l app=node-agent -o wide
+<span class="out">…
+node-agent-q7c2d   1/1     Running   0          3s    10.244.1.13   k8s-lab-worker</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>custom-columns=…TAINTS:.spec.taints</td><td>every node with its taints</td><td>Since Kubernetes 1.34 a FailedScheduling event no longer names the taint, so read it here.</td></tr>
+      <tr><td>DESIRED · CURRENT · READY</td><td>eligible nodes · nodes that have the Pod · nodes whose Pod is Ready</td><td>From <code>status.desiredNumberScheduled</code>, <code>currentNumberScheduled</code>, <code>numberReady</code>.</td></tr>
+      <tr><td>UP-TO-DATE · AVAILABLE</td><td>nodes running the newest template · Ready for <code>minReadySeconds</code></td><td>During a rollout UP-TO-DATE climbs node by node.</td></tr>
+      <tr><td>the affinity line</td><td>the node affinity the controller wrote into this Pod</td><td>You never write it yourself.</td></tr>
+      <tr><td>the toleration lines</td><td>yours first, then the automatic ones</td><td>No <code>tolerationSeconds</code> on not-ready and unreachable: never evicted for them.</td></tr>
+      <tr><td>delete pod …</td><td>the controller recreates it on the <b>same</b> node</td><td>A new name suffix, the same node: the node is the identity.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output. <code>ds.yml</code> is the manifest of section 4 and the lab's file.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. The node that got none</strong>
+    Remove the <code>tolerations</code> block from <code>ds.yml</code> and apply.
+    <pre class="code"><span class="pr">$ </span>kubectl get daemonset node-agent
+<span class="out">NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
+node-agent   2         2         2       2            2           &lt;none&gt;          4m</span></pre>
+    No error, no Pending Pod, no event: the control-plane node is simply not counted, and its Pod was deleted. Nothing collects that node's logs any more. <b>Fix:</b> put the toleration back; DESIRED returns to 3.
+  </div>
+  <div class="tryit">
+    <strong>B. A rollout that stops at the first node</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl set image daemonset/node-agent agent=busybox:no-such-tag
+<span class="pr">$ </span>kubectl get daemonset node-agent; kubectl get pods -l app=node-agent -o wide
+<span class="out">NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
+node-agent   3         3         2       1            2           &lt;none&gt;          9m
+NAME               READY   STATUS             RESTARTS   AGE   NODE
+node-agent-7xq2k   1/1     Running            0          9m    k8s-lab-control-plane
+node-agent-x8f9z   1/1     Running            0          9m    k8s-lab-worker2
+node-agent-k2m7c   0/1     ImagePullBackOff   0          40s   k8s-lab-worker</span></pre>
+    With <code>maxUnavailable: 1</code> the controller deleted one old Pod, and the new one cannot start. The rollout waits there forever: one node without its agent, the others safe on the old version.
+    <b>Fix:</b> <code>kubectl rollout undo daemonset/node-agent</code> (or set a correct image: a new rollout is not blocked by the broken one).
+  </div>
+  <div class="tryit">
+    <strong>C. Only some nodes</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl patch daemonset node-agent -p '{"spec":{"template":{"spec":{"nodeSelector":{"disktype":"ssd"}}}}}'
+<span class="pr">$ </span>kubectl get daemonset node-agent
+<span class="out">NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
+node-agent   0         0         0       0            0           disktype=ssd    12m</span>
+<span class="pr">$ </span>kubectl label node k8s-lab-worker2 disktype=ssd
+<span class="pr">$ </span>kubectl get daemonset node-agent
+<span class="out">node-agent   1         1         1       1            1           disktype=ssd    13m</span></pre>
+    No node had the label, so every Pod was removed. Labeling a node brings one back, only there. <b>Undo:</b> <code>kubectl label node k8s-lab-worker2 disktype-</code> and remove the <code>nodeSelector</code> again (<code>kubectl apply -f ds.yml</code>).
+  </div>
+  <div class="tryit">
+    <strong>D. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete daemonset node-agent; kubectl label node k8s-lab-worker2 disktype- 2&gt;/dev/null</pre>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: one object, one Pod per node, and the two things that decide which nodes count. Each number is a step of <a href="#ds-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A <b>DaemonSet</b> (<code>apps/v1</code>) runs one Pod on every eligible node. No <code>replicas</code>: the nodes are the count.</li>
+      <li>Eligible = matches the template's <code>nodeSelector</code> / affinity <b>and</b> its taints are tolerated. The control-plane taint needs a toleration you write.</li>
+      <li>The controller pins each Pod to its node with a node affinity; the normal scheduler binds it. A new node gets its Pod automatically.</li>
+      <li>Daemon Pods automatically tolerate not-ready, unreachable, the pressure taints and <code>unschedulable</code>: they stay on troubled and cordoned nodes.</li>
+      <li>Updates: <code>RollingUpdate</code> with <code>maxUnavailable: 1</code>, old Pod deleted first; <code>maxSurge</code> for new-first; <code>OnDelete</code> for by-hand. <code>kubectl rollout status / history / undo</code> work.</li>
+      <li>Use it for node agents: logs, metrics, CNI, CSI, kube-proxy. Small requests, a high priority class, a guarded Namespace.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/07-05_daemonsets/</code></strong>
+    You look at kind's own DaemonSets (<code>kube-proxy</code>, <code>kindnet</code>), fill in <code>ds.yml</code> so that the agent also runs on the control-plane node, read the affinity and tolerations the controller added, and roll out a new image.
+    Break-its: a missing toleration (DESIRED 2 of 3 nodes), a bad image that stops the rollout at the first node, a <code>nodeSelector</code> no node matches. <code>check.py</code> reads the nodes, the DaemonSet's status and its Pods.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book mentions; here in full</strong>
+    The book names DaemonSets as a higher-level controller next to Deployments and StatefulSets (chapter 2, page 25, and the chapter 4 summary, page 61) and uses one in a sentence of chapter 16: "A common way to do this is deploying an agent to all nodes via a DaemonSet. The agent collects logs (runtime, kubelet, application, etc) and ships them to a secure central location" (page 257). It teaches no DaemonSet.
+    Everything in this lesson is added on top of the book. The example agent here is the book's log collector, reduced to one busybox command.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 25, 61, 257 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/">kubernetes.io: DaemonSet</a> ("all (or some) Nodes run a copy of a Pod"; the selector cannot be mutated; <code>restartPolicy</code> Always; how daemon Pods are scheduled, the <code>metadata.name</code> node affinity; the table of automatically added tolerations; priority class advice; node labels changed: "promptly add Pods to newly matching nodes"; communicating with daemon Pods; alternatives) ·
+      <a href="https://kubernetes.io/docs/tasks/manage-daemon/update-daemon-set/">kubernetes.io: Perform a Rolling Update on a DaemonSet</a> (OnDelete and RollingUpdate; <code>maxUnavailable</code> default 1, <code>maxSurge</code> default 0, <code>minReadySeconds</code> default 0; the stuck-rollout cases) ·
+      <a href="https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/daemon-set-v1/">kubernetes.io: DaemonSet API reference</a> (<code>maxSurge</code> "can not be 0 if MaxUnavailable is 0", "rounding up"; <code>revisionHistoryLimit</code> 10; the status counters) ·
+      <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">kubernetes.io: Taints and Tolerations</a> ·
+      <a href="https://kubernetes.io/docs/tasks/manage-daemon/rollback-daemon-set/">kubernetes.io: Perform a Rollback on a DaemonSet</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="07-04-jobs-cronjobs.html"><small>◀ Back</small>07-04 · Jobs and CronJobs</a>
+    <a class="next" href="07-06-scheduling.html"><small>Next ▶</small>07-06 · Scheduling: nodeSelector, affinity, taints, topology spread</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="07-05-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: a DaemonSet, its controller, and one agent Pod per node (K8sLab.scene) ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (nodes, want, ready, upd) => ({ nodes, want, ready, upd });
+    const bad = (value) => ({ value, tone: "fail" });
+    const ok = (badge) => ({ badge, badgeTone: "actual" });
+    const V1 = ok("v1 · Ready"), V2 = ok("v2 · Ready");
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f ds.yml")}
+kind: ${S("spec", "DaemonSet")}
+metadata: { name: node-agent }
+spec:
+  selector: { matchLabels: { app: node-agent } }
+  template: { … one container that reads /var/log … }
+${S("sys", "# no replicas: the nodes are the count")}`,
+      `${S("sys", "$ kubectl get ds node-agent; kubectl get pods -l app=node-agent -o wide")}
+NAME         DESIRED   CURRENT   READY
+node-agent   ${S("spec", "2")}         2         ${S("ok", "2")}
+node-agent-m4t8z   1/1   Running   k8s-lab-worker
+node-agent-x8f9z   1/1   Running   k8s-lab-worker2
+${S("sys", "each Pod: nodeAffinity matchFields metadata.name In [its node]")}`,
+      `${S("sys", "$ kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints")}
+k8s-lab-control-plane   [map[effect:NoSchedule key:${S("bad", "node-role.kubernetes.io/control-plane")}]]
+k8s-lab-worker          &lt;none&gt;
+k8s-lab-worker2         &lt;none&gt;
+${S("sys", "3 nodes, DESIRED 2. No event, no Pending Pod: the tainted node is just not counted.")}`,
+      `spec.template.spec:
+  ${S("spec", "tolerations:")}
+  ${S("spec", "- key: node-role.kubernetes.io/control-plane")}
+  ${S("spec", "  operator: Exists")}
+  ${S("spec", "  effect: NoSchedule")}
+node-agent   ${S("ok", "3")}   3   ${S("ok", "3")}
+node-agent-7xq2k   1/1   Running   ${S("ok", "k8s-lab-control-plane")}`,
+      `${S("sys", "a node joins (a cloud's node autoscaler; on kind: a cluster created with one more worker)")}
+k8s-lab-worker3   Ready   &lt;none&gt;   30s
+node-agent   ${S("ok", "4")}   4   ${S("ok", "4")}
+node-agent-p9v4d   1/1   Running   ${S("ok", "k8s-lab-worker3")}
+${S("sys", "nobody applied anything")}`,
+      `${S("sys", "$ kubectl set image daemonset/node-agent agent=busybox:1.36")}
+${S("sys", "updateStrategy: RollingUpdate, maxUnavailable: 1, maxSurge: 0")}
+k8s-lab-worker    old Pod deleted → ${S("spec", "new Pod")} → Ready     ${S("sys", "# no agent for a few seconds")}
+k8s-lab-worker2   then this node, then the next …
+Waiting for daemon set "node-agent" rollout to finish: 1 out of 4 new pods have been updated...`,
+      `${S("sys", "$ kubectl set image daemonset/node-agent agent=busybox:no-such-tag")}
+NAME         DESIRED   CURRENT   READY   UP-TO-DATE
+node-agent   4         4         ${S("bad", "3")}       ${S("bad", "1")}
+node-agent-k2m7c   0/1   ${S("bad", "ImagePullBackOff")}   k8s-lab-worker
+${S("sys", "maxUnavailable: 1 is used up: the other nodes keep the old Pod; this node has none")}`,
+      `${S("sys", "$ kubectl rollout history daemonset/node-agent")}
+REVISION  CHANGE-CAUSE
+2         &lt;none&gt;
+3         &lt;none&gt;
+${S("sys", "$ kubectl rollout undo daemonset/node-agent")}
+daemonset.apps/node-agent rolled back
+node-agent   4   4   ${S("ok", "4")}   ${S("ok", "4")}`,
+      `spec.template.spec:
+  ${S("spec", "nodeSelector: { disktype: ssd }")}
+${S("sys", "$ kubectl label node k8s-lab-worker2 disktype=ssd")}
+NAME         DESIRED   CURRENT   READY   NODE SELECTOR
+node-agent   ${S("spec", "1")}         1         ${S("ok", "1")}       disktype=ssd
+${S("sys", "the Pods on the other nodes were deleted")}`,
+    ];
+    K8sLab.scene($("ds-scene"), {
+      id: "ds", label: "A user applies a DaemonSet; the DaemonSet controller on the control-plane node creates one agent Pod on the control-plane node, on worker 1, on worker 2 and on a node that joins later",
+      size: { w: 624, h: 540 }, narrow: { layout: "column", gap: 96, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["ds", "cp", "w1", "w2", "w3"] },
+        { id: "cp", label: "Control-plane node · tainted", kind: "plumbing", members: ["ctl", "a0"], narrow: { label: "Control plane · tainted" } },
+        { id: "w1", label: "Worker 1", members: ["a1"] },
+        { id: "w2", label: "Worker 2", members: ["a2"] },
+        { id: "w3", label: "New node", members: ["a3"] },
+      ],
+      nodes: [
+        { id: "user", x: 70, y: 44, kind: "plumbing", icon: "kubectl", label: "kubectl apply", sub: "ds.yml", labelAt: "right" },
+        { id: "ds", x: 70, y: 250, kind: "spec", icon: "doc", label: "DaemonSet", sub: "node-agent" },
+        { id: "ctl", x: 235, y: 250, kind: "controller", icon: "loop", label: "DS controller", sub: "one Pod per node", labelAt: "above" },
+        { id: "a0", x: 235, y: 450, kind: "workload", icon: "pod", label: "agent Pod", sub: "control-plane" },
+        { id: "a1", x: 395, y: 450, kind: "workload", icon: "pod", label: "agent Pod", sub: "k8s-lab-worker" },
+        { id: "a2", x: 550, y: 450, kind: "workload", icon: "pod", label: "agent Pod", sub: "k8s-lab-worker2" },
+        { id: "a3", x: 550, y: 250, kind: "workload", icon: "pod", label: "agent Pod", sub: "k8s-lab-worker3" },
+      ],
+      wires: [
+        { id: "u-ds", from: "user", to: "ds" },
+        { id: "ds-ctl", from: "ds", to: "ctl", both: true, labelOffset: [0, 14] },
+        { id: "ctl-a0", from: "ctl", to: "a0", labelAt: 0.45, labelOffset: [-44, 0] },
+        { id: "ctl-a1", from: "ctl", to: "a1", labelAt: 0.4, labelOffset: [30, -6] },
+        { id: "ctl-a2", from: "ctl", to: "a2", labelAt: 0.55, labelOffset: [30, -10] },
+        { id: "ctl-a3", from: "ctl", to: "a3", labelOffset: [0, -12] },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "the DaemonSet you apply" },
+        act: { kind: "controller", label: "the controller creating or replacing a Pod" },
+        no: { kind: "fail", label: "no Pod, or a Pod that cannot start" },
+      },
+      metrics: [
+        { id: "nodes", label: "Nodes" },
+        { id: "want", label: "Desired", kind: "spec" },
+        { id: "ready", label: "Ready", kind: "actual" },
+        { id: "upd", label: "Up to date" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { a0: { hidden: true }, a3: { hidden: true } } },
+      steps: [
+        { name: "Apply", title: "A DaemonSet has no replica count",
+          body: ["You apply the DaemonSet <code>node-agent</code>: a selector and a Pod template, as in a Deployment, but no <code>replicas</code>.", "The question it answers is not \"how many\" but \"on which nodes\".", "The DaemonSet controller, a loop in <code>kube-controller-manager</code>, sees the new object."],
+          changes: [["+", "DaemonSet <code>node-agent</code>"]],
+          metrics: nums(3, "–", 0, 0), detail: DETAIL[0],
+          state: { focus: ["user", "ds", "ctl"], nodes: { a1: { hidden: true }, a2: { hidden: true } }, wires: { "ds-ctl": { label: "watch", narrow: { label: "" } } },
+            flows: [{ wire: "u-ds", packet: "spec", once: true, period: 1.4 }, { wire: "ds-ctl", packet: "spec", once: true, delay: 1.4, period: 1.2 }], cycle: 5 } },
+        { name: "One each", title: "One Pod for every eligible node",
+          body: ["The controller lists the nodes and creates one Pod <b>per node</b>, each with a node affinity for exactly its node.", "The normal scheduler binds each Pod (one candidate), the kubelet starts it.", "Both workers get an agent. <code>kubectl get ds</code>: DESIRED 2."],
+          changes: [["+", "Pod on <code>k8s-lab-worker</code>"], ["+", "Pod on <code>k8s-lab-worker2</code>"]],
+          metrics: nums(3, 2, 2, 2), detail: DETAIL[1],
+          state: { focus: ["ctl", "a1", "a2"], nodes: { a1: V1, a2: V1 },
+            flows: [{ wire: "ctl-a1", packet: "act", once: true, period: 1.4 }, { wire: "ctl-a2", packet: "act", once: true, period: 1.6 }], cycle: 5 } },
+        { name: "Gap", tag: "problem", title: "Three nodes, two agents",
+          body: ["The control-plane node carries the taint <code>node-role.kubernetes.io/control-plane:NoSchedule</code>.", "The Pod template has no toleration for it, so the controller does not count that node. No Pod is created, nothing is Pending, no event is written.", "For a log or security agent this is a blind spot on the most important machine of the cluster."],
+          changes: [["!", "DESIRED 2 on a 3-node cluster"]],
+          metrics: nums(3, bad(2), 2, 2), detail: DETAIL[2],
+          state: { focus: ["ctl", "a0", "a1", "a2"], groups: { cp: { tone: "fail", label: "Control-plane node · no agent", narrow: { label: "Control plane · no agent" } } },
+            nodes: { a0: { hidden: false, tone: "fail", label: "no agent Pod", badge: "taint not tolerated", badgeTone: "fail" }, a1: V1, a2: V1 },
+            wires: { "ctl-a0": { tone: "fail", cut: true } },
+            flows: [{ wire: "ctl-a1", packet: "act", count: 1, period: 3 }, { wire: "ctl-a2", packet: "act", count: 1, period: 3, phase: 0.5 }] } },
+        { name: "Tolerate", tag: "fix", title: "Fix: a toleration in the template",
+          body: ["Add a toleration for the control-plane taint to <code>spec.template.spec.tolerations</code> and apply.", "Now three nodes are eligible: DESIRED 3, and a Pod appears on the control-plane node.", "System DaemonSets such as kube-proxy go further: <code>- operator: Exists</code> tolerates every taint."],
+          changes: [["+", "toleration for <code>node-role.kubernetes.io/control-plane</code>"], ["~", "DESIRED 2 → 3"]],
+          metrics: nums(3, 3, 3, 3), detail: DETAIL[3],
+          state: { focus: ["ds", "ctl", "a0", "a1", "a2"], nodes: { a0: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" }, a1: V1, a2: V1 },
+            flows: [{ wire: "ctl-a0", packet: "act", once: true, period: 1.4 }], cycle: 5 } },
+        { name: "New node", title: "A node joins: its Pod appears",
+          body: ["A fourth node registers with the cluster.", "The controller notices a node without a daemon Pod and creates one. DESIRED 4.", "This is the property no Deployment has: coverage follows the node list."],
+          changes: [["+", "node <code>k8s-lab-worker3</code>"], ["+", "its agent Pod, without any apply"]],
+          metrics: nums(4, 4, 4, 4), detail: DETAIL[4],
+          state: { nodes: { a0: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" }, a1: V1, a2: V1, a3: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" } },
+            flows: [{ wire: "ctl-a3", packet: "act", once: true, period: 1.4 }], cycle: 5 } },
+        { name: "Update", title: "A rolling update, node by node",
+          body: ["You change the image. The default strategy is <code>RollingUpdate</code> with <code>maxUnavailable: 1</code> and <code>maxSurge: 0</code>.", "On one node at a time the old Pod is deleted, then the new one is created and must become Ready before the next node is touched.", "So each node is without its agent for a few seconds. <code>maxSurge: 1</code> turns the order around."],
+          changes: [["~", "worker 1: v1 → v2"], ["~", "UP-TO-DATE 0 → 1 of 4, and counting"]],
+          metrics: nums(4, 4, 4, 1), detail: DETAIL[5],
+          state: { nodes: { a0: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" }, a1: V2, a2: { badge: "v1 · next" }, a3: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" } },
+            wires: { "ctl-a1": { label: "replace", narrow: { label: "" } } },
+            flows: [{ wire: "ctl-a1", packet: "act", count: 1, period: 2.4 }] } },
+        { name: "Bad image", tag: "problem", title: "Break it: the rollout stops at the first node",
+          body: ["The new image tag does not exist.", "The controller deleted worker 1's old Pod; the new one sits in <code>ImagePullBackOff</code>. The one allowed unavailable node is used up, so the rollout cannot move on.", "Good: the other nodes keep their working agent. Bad: worker 1 has none, until somebody acts."],
+          changes: [["!", "worker 1: no running agent"], ["!", "UP-TO-DATE 1, READY 3 of 4"]],
+          metrics: nums(4, 4, bad(3), 1), detail: DETAIL[6],
+          state: { groups: { w1: { tone: "fail", label: "Worker 1 · no agent" } },
+            nodes: { a0: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" }, a1: { tone: "fail", badge: "ImagePullBackOff", badgeTone: "fail" }, a2: V1, a3: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" } },
+            wires: { "ctl-a1": { tone: "fail", label: "stuck", narrow: { label: "" } } },
+            flows: [{ wire: "ctl-a1", packet: "no", count: 1, period: 2.4 }] } },
+        { name: "Undo", tag: "fix", title: "Fix: roll back",
+          body: ["<code>kubectl rollout undo daemonset/node-agent</code> puts the previous template back (a DaemonSet keeps its revisions as ControllerRevisions).", "The broken Pod is replaced by a working one.", "Setting a correct image works too: a new rollout is not blocked by the failed one."],
+          changes: [["~", "worker 1: a running agent again"], ["~", "READY 3 → 4"]],
+          metrics: nums(4, 4, 4, 4), detail: DETAIL[7],
+          state: { nodes: { a0: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" }, a1: V1, a2: V1, a3: { hidden: false, badge: "v1 · Ready", badgeTone: "actual" } },
+            flows: [{ wire: "ctl-a1", packet: "act", once: true, period: 1.4 }], cycle: 5 } },
+        { name: "Subset", tag: "technique", title: "Only some nodes: nodeSelector",
+          body: ["An agent only for nodes with SSDs: <code>nodeSelector: { disktype: ssd }</code> in the template.", "Only worker 2 has the label. DESIRED drops to 1 and the Pods on all other nodes are deleted.", "Label another node and it gets a Pod; remove the label and the Pod goes. The label is the switch."],
+          changes: [["+", "<code>nodeSelector: disktype=ssd</code>"], ["~", "DESIRED 4 → 1"]],
+          metrics: nums(4, 1, 1, 1), detail: DETAIL[8],
+          state: { focus: ["ds", "ctl", "a2"], nodes: { a0: { hidden: true }, a1: { hidden: true }, a3: { hidden: true }, a2: ok("disktype=ssd") },
+            groups: { w1: { hidden: false, dim: true }, w3: { hidden: false, dim: true }, cp: { dim: false } },
+            flows: [{ wire: "ctl-a2", packet: "act", count: 1, period: 3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "07-05");
+
+  /* ── 5. how many Pods, and how an update walks the nodes: a "👁 See it" explainer (figure kind "ladder") ── start = the scene's step 3 */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("ds-rule"), {
+      says: `A DaemonSet's Pod count is not written anywhere: it is the number of nodes that pass two tests, the node selector and the taints. During a rolling update at most <code>maxUnavailable</code> of those nodes are without a running Pod.`,
+      readAloud: [{ say: "desired", key: "desired" }, "is the number of", { say: "nodes", key: "nodes" }, "that match the", { say: "node selector", key: "sel" }, "and whose taints the Pod", { say: "tolerates;", key: "tol" }, "during an update at most", { say: "max unavailable", key: "unav" }, "of them are without a Pod"],
+      symbolsTitle: "Symbols and fields",
+      symbols: [
+        { symbol: P("plumbing", "nodes"), name: "all nodes of the cluster", key: "nodes", means: "Control plane and workers.", example: "3" },
+        { symbol: P("spec", "nodeSelector"), name: "labels a node must have", key: "sel", means: "In the Pod template. None = every node matches.", example: "disktype: ssd" },
+        { symbol: P("spec", "tolerations"), name: "taints the Pod accepts", key: "tol", means: "In the Pod template, plus the automatic ones.", example: "control-plane" },
+        { symbol: P("actual", "DESIRED"), name: "<code>status.desiredNumberScheduled</code>", key: "desired", means: "The first column of <code>kubectl get ds</code>.", example: "2" },
+        { symbol: P("spec", "maxUnavailable"), name: "update pace", key: "unav", means: "Nodes that may be without the Pod at one time. Default 1.", example: "1" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a node that fails either test is not "Pending": it is simply not counted.`,
+      parts: [
+        { key: "nodes", fig: "nodes", means: "Where we start.", depends: "the cluster" },
+        { key: "sel", fig: "match", means: "First test.", depends: "node labels and the template's nodeSelector" },
+        { key: "tol", fig: "tainted", means: "Second test.", depends: "node taints and the template's tolerations" },
+        { key: "desired", fig: "desired", means: "What is left.", depends: "both tests" },
+        { key: "unav", fig: "down waves", means: "How the update walks.", depends: "updateStrategy.rollingUpdate" },
+      ],
+      figure: { kind: "ladder", label: "From the number of nodes, the nodes matching the selector and the nodes with an untolerated taint to the desired number of daemon Pods, the nodes without a Pod at one time during an update, and the number of update waves", digits: 0,
+        data: () => ({ nodes: 3, match: 3, tainted: 1, unav: 1, surge: 0 }),
+        rows: [
+          { key: "nodes", label: "nodes", kind: "plumbing", unit: "n", calc: (d) => d.nodes },
+          { key: "match", label: "match selector", kind: "spec", unit: "n", calc: (d) => d.match },
+          { key: "tainted", label: "untolerated", kind: "fail", unit: "n", calc: (d) => d.tainted, how: () => "of those: a taint without a toleration" },
+          { key: "desired", label: "DESIRED", kind: "actual", unit: "n", total: true, calc: (d) => d.match - d.tainted, how: (d, v, t) => `${t(d.match)} − ${t(d.tainted)}`, format: (value) => `${value} Pod${value === 1 ? "" : "s"}` },
+          { key: "down", label: "no Pod at once", kind: "fail", unit: "n", calc: (d, v) => (d.surge > 0 ? 0 : Math.min(d.unav, v.desired)), how: (d) => (d.surge > 0 ? "maxSurge: new Pod first" : "maxUnavailable"), format: (value) => `${value} node${value === 1 ? "" : "s"}` },
+          { key: "waves", label: "update waves", kind: "controller", calc: (d, v) => Math.ceil(v.desired / Math.max(1, d.surge > 0 ? d.surge : d.unav)), full: () => 100, how: (d, v, t) => `ceil(${t(v.desired)} ÷ ${t(d.surge > 0 ? d.surge : d.unav)})` },
+        ],
+        results: [{ token: "desired", label: "DESIRED", kind: "actual" }, { token: "down", label: "without a Pod at a time", kind: "fail" }, { token: "waves", label: "update waves", kind: "controller" }] },
+      steps: [
+        { stage: "nodes", title: "All nodes", html: `The cluster has <b>{nodes}</b> nodes.` },
+        { stage: "match", title: "The selector", html: `<b>{match}</b> of them match the template's node selector.` },
+        { stage: "tainted", title: "The taints", html: `<b>{tainted}</b> of those carry a taint the Pod does not tolerate.` },
+        { stage: "desired", title: "DESIRED", html: `{match} − {tainted} = <b>{desired.text}</b>.` },
+        { stage: "down", title: "During an update", html: `At any moment <b>{down.text}</b> may be without a running daemon Pod.` },
+        { stage: "waves", title: "How long", html: `The rollout needs <b>{waves}</b> wave(s), each waiting for its new Pods to be Ready.` },
+      ],
+      whatIf: [
+        { label: "Add the control-plane toleration", set: { tainted: 0 }, step: 3, html: `No node fails the taint test: <b>{desired.text}</b> (before: {desired.text.before}).` },
+        { label: "A 4th node joins (toleration set)", set: { nodes: 4, match: 4, tainted: 0 }, step: 3, html: `One more eligible node: <b>{desired.text}</b>, without touching the DaemonSet.` },
+        { label: "nodeSelector that 1 worker matches", set: { match: 1, tainted: 0 }, step: 3, html: `Only labeled nodes count: <b>{desired.text}</b>. The others lose their Pod.` },
+        { label: "A selector nobody matches", set: { match: 0, tainted: 0 }, step: 3, html: `<b>{desired.text}</b>. A typo in a label removes the agent from the whole cluster, without any error.` },
+        { label: "100 nodes, maxUnavailable 1", set: { nodes: 100, match: 100, tainted: 0 }, step: 5, html: `{desired.text}, one node at a time: <b>{waves} waves</b>. At 30 s each that is 50 minutes.` },
+        { label: "100 nodes, maxUnavailable 10%", set: { nodes: 100, match: 100, tainted: 0, unav: 10 }, step: 5, html: `10 % of 100 = 10 nodes at a time: <b>{waves} waves</b>, and up to <b>{down.text}</b> without their agent at once.` },
+        { label: "100 nodes, maxSurge 1 (maxUnavailable 0)", set: { nodes: 100, match: 100, tainted: 0, unav: 0, surge: 1 }, step: 5, html: `New Pod first, then the old one goes: <b>{down.text}</b> without an agent, <b>{waves} waves</b>. Only for agents that can run twice on a node.` },
+      ],
+      whatIfReset: "Back to 3 nodes, 1 tainted",
+      whatIfHint: "Change the nodes, the two tests or the update pace.",
+      why: [
+        `<b>Why delete first by default?</b> Many node agents cannot run twice on one node: they bind a host port, hold a lock on a device, or manage the node's network. So the safe default is one at a time, never two.`,
+        `<b>Why is an ineligible node silent?</b> "This node should not have it" is a valid wish (a nodeSelector is exactly that). The controller cannot tell a wish from a forgotten toleration.`,
+      ],
+      again: [
+        { href: "#ds-3", label: "Scene, step 3", note: "the untolerated taint." },
+        { href: "#ds-6", label: "Scene, step 6", note: "one wave of the update." },
+        { href: "../02-workloads/02-08-rolling-updates.html#math", label: "02-08: rollout math", note: "the same two knobs on a Deployment, with other defaults." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

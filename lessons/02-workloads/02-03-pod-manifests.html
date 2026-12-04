@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-03 · Pod manifests: write, apply, get, describe, logs</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. The registry is gray (plumbing): it is where images are fetched from. */
+    #manifest + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .cols td:first-child { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 03 · ~50 min</span>
+  <h1>Pod manifests: write, apply, get, describe, logs</h1>
+  <p class="lede">You describe a Pod in a small YAML file, a <b>manifest</b>, and hand it to the API server. This lesson reads the book's <code>pod.yml</code> field by field,
+    follows it until the Pod runs, and then looks at the result with the four commands you will use every day: <code>get</code>, <code>describe</code>, <code>logs</code>, <code>delete</code>.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods, containers, images</span>
+    <span class="chip c-spec">desired state: the YAML you write, the spec</span>
+    <span class="chip c-actual">actual state: status, Running, Ready</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: the scheduler</span>
+    <span class="chip c-plumbing">plumbing: API server, etcd, kubelet, runtime, registry</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 4, "Working with Pods": "Deploying Pods" (the nine steps), "Pod manifest files", "Deploying Pods from a manifest file",
+    "Introspecting Pods" (<code>kubectl get</code>, <code>describe</code>, <code>logs</code>), the <code>kubectl explain</code> examples, and "Clean up".</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="manifest">1. See it: the shape of a manifest</h2>
+  <p>Every Kubernetes object you write has the same four top-level fields. Learn them once.</p>
+  <div class="card" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-spec a" style="--i:0">
+        <b>pod.yml</b>
+        <p>A manifest: a YAML file that describes one or more objects, posted to the API server.</p>
+        <div class="an-row">
+          <div class="an-box c-plumbing a" style="--i:1"><b>apiVersion</b><p>which version of the API defines this object: <code>v1</code></p></div>
+          <div class="an-box c-plumbing a" style="--i:2"><b>kind</b><p>which type of object: <code>Pod</code></p></div>
+          <div class="an-box c-plumbing a" style="--i:3"><b>metadata</b><p>what identifies it: name, labels, annotations</p></div>
+          <div class="an-box c-spec a" style="--i:4"><b>spec</b><p>the desired state: containers, images, ports, resources</p></div>
+        </div>
+      </div>
+      <div class="an-box c-actual a" style="--i:5">
+        <b>status</b>
+        <p>The fifth part. You never write it: Kubernetes adds it to the stored object and keeps it up to date. It is the observed state.</p>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Word</th><th>Meaning</th></tr>
+      <tr><td>Manifest file</td><td>A YAML file that holds the configuration of one or more Kubernetes objects. You post it to the API server (usually with <code>kubectl apply</code>). Several objects in one file are separated by a line <code>---</code>.</td></tr>
+      <tr><td>YAML</td><td>A text format for data that people can read: keys and values, nesting by indentation (spaces, never tabs), lists with <code>-</code>. A superset of JSON: every JSON document is valid YAML. kubectl turns your YAML into JSON before it sends it.</td></tr>
+      <tr><td>Label</td><td>A key/value pair in <code>metadata.labels</code> that <b>identifies and groups</b> objects. Other objects select by labels (a Service finds its Pods this way).</td></tr>
+      <tr><td>Annotation</td><td>A key/value pair in <code>metadata.annotations</code> for everything else: notes for tools, switches for alpha and beta features, settings for third-party integrations. Never used to select objects.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> The book's glossary expands YAML as "Yet Another Markup Language". That was the first name. The official one is the recursive
+    "<b>YAML Ain't Markup Language</b>": it describes data, not documents.</div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="deploy-flow">2. See it: from <code>pod.yml</code> to Running</h2>
+  <p>The book lists nine steps for deploying a Pod. Here they are as one picture. Then two ways it goes wrong, and their fixes.</p>
+  <div class="card">
+    <div id="deploy-scene"></div>
+    <p class="muted small">Steps 1 to 9 are the book's list, one to one. Compare with the <code>kubectl apply</code> of a Deployment in lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>: here <b>no controller</b> is involved.
+      You create the Pod object yourself, so the path goes straight from the API server to the scheduler. <b>The book; here:</b> the book's cluster has one node (Docker Desktop); here the scheduler chooses between two kind workers.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>"created" is not "running"</h4><p><code>pod/hello-pod created</code> is printed after <a href="#deploy-4">step 4</a>: the object is on record.
+      The image pull and the container start come later. That is why the next command is always <code>kubectl get pods</code>.</p></div>
+    <div class="card"><h4>No node fits? Pending</h4><p>If the scheduler finds no suitable node in <a href="#deploy-5">step 5</a>, the Pod stays <b>Pending</b>, and the scheduler tries again when something changes.</p></div>
+    <div class="card"><h4>Atomic</h4><p>Deploying a Pod is all or nothing: it only starts serving requests when <b>all</b> its containers are up and running.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>An app was started with a long command line that lived in someone's shell history or a wiki page.
+      Which image? Which port? How much memory? You asked the person who set it up.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>A manifest is the app's requirements as a <b>file</b>: it can be reviewed, versioned in Git, applied again and again with the same result, and read by Kubernetes and by people alike.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Everywhere. A Deployment's manifest contains a Pod manifest (its <code>template</code>). Every field of this lesson returns there. Tools like Helm and Kustomize only generate manifests.</p></div>
+  </div>
+  <div class="callout why">
+    <strong>Empathy as code</strong>
+    The book makes a side-step worth keeping. Kubernetes YAML files are excellent <b>documentation</b>. A new team member reads them and learns what the app is made of and what it needs.
+    Operations reads them and sees network ports, CPU and memory requirements. They bridge the gap between developers and operations.
+    Nirmal Mehta called this "empathy as code" in his DockerCon 2017 talk <i>A Strong Belief, Loosely Held: Bringing Empathy to IT</i>.
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="pod-yml">4. The book's <code>pod.yml</code>, field by field</h2>
+  <p class="code-label">pod.yml (the book's first Pod manifest)</p>
+  <pre class="code"><span class="k">kind</span>: Pod
+<span class="k">apiVersion</span>: v1
+<span class="k">metadata</span>:
+  <span class="k">name</span>: hello-pod
+  <span class="k">labels</span>:
+    <span class="k">zone</span>: prod
+    <span class="k">version</span>: v1
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: hello-ctr
+    <span class="k">image</span>: nigelpoulton/k8sbook:1.0
+    <span class="k">ports</span>:
+    - <span class="k">containerPort</span>: 8080
+    <span class="k">resources</span>:
+      <span class="k">limits</span>:
+        <span class="k">memory</span>: 256Mi
+        <span class="k">cpu</span>: 0.5</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>kind: Pod</td><td>the type of object you are defining. A Deployment's file says <code>Deployment</code> here</td><td>none</td><td>kubectl cannot tell what the file is: <code>Object 'Kind' is missing</code>.</td></tr>
+      <tr><td>apiVersion: v1</td><td>which version of the API to use to create the object. Pods live in the oldest, "core" group, written just <code>v1</code></td><td>none</td><td>Rejected. Together, apiVersion and kind decide the URL: <code>/api/v1/namespaces/default/pods</code>.</td></tr>
+      <tr><td>metadata.name: hello-pod</td><td>the Pod's name: unique among the Pods of its Namespace, and also the hostname inside its containers</td><td>none</td><td>Rejected. Must be a valid DNS name: lowercase letters, digits, <code>-</code> and <code>.</code>.</td></tr>
+      <tr><td>metadata.labels: zone: prod, version: v1</td><td>two labels of your choice. A later chapter of the book connects a Service to the Pod through them</td><td>no labels</td><td>The Pod runs. Nothing can select it.</td></tr>
+      <tr><td>spec.containers</td><td>the list of app containers. One entry here: a single-container Pod. <b>Add more entries below it and you have a multi-container Pod</b></td><td>none</td><td>Rejected: at least one container is required.</td></tr>
+      <tr><td>containers[].name: hello-ctr</td><td>the container's name inside the Pod: what you pass to <code>logs -c</code> and <code>exec -c</code></td><td>none</td><td>Rejected.</td></tr>
+      <tr><td>containers[].image: nigelpoulton/k8sbook:1.0</td><td>the image to run: repository <code>nigelpoulton/k8sbook</code>, tag <code>1.0</code>, pulled from Docker Hub</td><td>none</td><td>Rejected. A wrong name is accepted and fails later, at the pull (<a href="#deploy-12">step 12</a>).</td></tr>
+      <tr><td>ports[].containerPort: 8080</td><td>documents that the app listens on 8080</td><td>none</td><td>Nothing breaks: it is information for people and tools. The app listens anyway.</td></tr>
+      <tr><td>resources.limits.memory: 256Mi</td><td>the most memory the container may use: 256 mebibytes. A container that goes over is killed (<code>OOMKilled</code>)</td><td>no limit</td><td>The container may use all the memory the node has.</td></tr>
+      <tr><td>resources.limits.cpu: 0.5</td><td>the most CPU it may use: half a core. Stored as <code>500m</code>. A container that wants more is slowed down (throttled), not killed</td><td>no limit</td><td>It may use every idle core of the node.</td></tr>
+    </table>
+  </div>
+  <div class="formula wrap rule" id="units-formula">
+    <span class="eq"><span class="s-spec" data-sym="cpu">cpu: 0.5</span> = 0.5 × 1000 = <span class="s-spec" data-sym="milli">500m</span> (millicores)</span>
+    <span class="eq"><span class="s-spec" data-sym="mem">memory: 256Mi</span> = 256 × <span class="s-plumbing" data-sym="base">1024²</span> = <span class="s-spec" data-sym="bytes">268,435,456 bytes</span></span>
+  </div>
+  <div class="book-vs"><b>The book; more exactly</b> Three things about these two lines.
+    <b>1.</b> The book prints <code>memory: 128Mi</code> in the file, says "256MB" in the text, and its later outputs show <code>256Mi</code>. The file in the book's repository says <b>256Mi</b>: that is what is used here.
+    <b>2.</b> "MB" and "Mi" are not the same unit: <code>256Mi</code> is about 268 MB (open the panel above).
+    <b>3.</b> The book says the container "tells the scheduler it needs a maximum of…". The scheduler works with <b>requests</b>, not limits. It still works out here, because when you set only limits, Kubernetes sets the requests to the same values
+    (you will see <code>requests</code> appear in the stored object). Requests, limits and what each one does are a full lesson in Module 07.</div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does kubectl know where to send the file?</h4><p>From your kubeconfig. <code>kubectl apply</code> sends the manifest to the API server of the <b>current context</b> and attaches that context's credentials (lesson <a href="../01-big-picture/01-06-kubectl-kubeconfig.html">01-06</a>).
+      Check before you apply: <code>kubectl config current-context</code>.</p></div>
+    <div class="card"><h4>Where does the image come from?</h4><p>From <b>Docker Hub</b>, unless the image name starts with another registry's address: <code>registry.k8s.io/pause:3.10</code>, <code>ghcr.io/org/app:1.2</code>.
+      The node's runtime pulls it, not kubectl and not the control plane.</p></div>
+    <div class="card"><h4>Why is the stored object so much bigger than my file?</h4><p>Two sources. Everything you did not write is filled in with <b>default values</b>.
+      And Kubernetes adds the <b>status</b> block with the current state of the Pod. 17 lines in, well over 100 out.</p></div>
+    <div class="card"><h4>What is a bare Pod manifest NOT for?</h4><p>Production. A Pod you create directly is not recreated when it is deleted or its node dies, cannot be scaled, and cannot be rolled to a new version.
+      You write Pod manifests to learn, to debug, and as the template inside a Deployment.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hands-on">6. Hands-on: deploy the Pod and look at it</h2>
+  <div class="book-vs"><b>The book; here</b> The book starts with <code>git clone https://github.com/nigelpoulton/TheK8sBook.git</code> and <code>cd TheK8sBook/pods</code>, and runs every command from that folder.
+    Nothing is downloaded while this course is built, so the lab folder holds <code>pod.yml</code> under the book's name. Cluster: the book uses Docker Desktop; here kind.</div>
+
+  <h3 id="apply">Apply</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f pod.yml
+<span class="out">pod/hello-pod created</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">NAME        READY   STATUS              RESTARTS   AGE
+hello-pod   0/1     ContainerCreating   0          9s</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>apply</td><td>"make the cluster match this file": creates the object if it does not exist, otherwise changes only what differs</td><td></td><td>Run it twice: the second time prints <code>pod/hello-pod unchanged</code>. That is the declarative way; <code>kubectl create</code> would fail with "already exists".</td></tr>
+      <tr><td>-f pod.yml</td><td>the file to send. Also takes a folder, a URL, or <code>-</code> for standard input; may be given several times</td><td>none</td><td></td></tr>
+      <tr><td>pod/hello-pod created</td><td>the API server accepted and stored the object</td><td></td><td>It may still be pulling the image and starting the container.</td></tr>
+    </table>
+  </div>
+  <div class="table-scroll">
+    <table class="fields cols">
+      <tr><th>Column</th><th>Meaning</th></tr>
+      <tr><td>NAME</td><td><code>metadata.name</code></td></tr>
+      <tr><td>READY</td><td>ready containers / containers in the Pod. <code>0/1</code>: not ready yet.</td></tr>
+      <tr><td>STATUS</td><td>kubectl's one-word summary. <code>ContainerCreating</code> says why READY is 0: the image is being pulled or the container is being created.</td></tr>
+      <tr><td>RESTARTS</td><td>how often the kubelet has restarted containers of this Pod.</td></tr>
+      <tr><td>AGE</td><td>time since the object was created.</td></tr>
+    </table>
+  </div>
+  <p>When READY shows <code>1/1</code> and STATUS shows <code>Running</code>, the Pod runs on a healthy node and is monitored by that node's kubelet. Connecting to the app comes with Services (Module 03).</p>
+
+  <h3 id="get">kubectl get: one line, a wider line, everything</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -o wide
+<span class="out">NAME        READY   STATUS    RESTARTS   AGE   IP           NODE             NOMINATED NODE   READINESS GATES
+hello-pod   1/1     Running   0          50s   10.244.1.9   k8s-lab-worker   &lt;none&gt;           &lt;none&gt;</span>
+<span class="pr">$ </span>kubectl get pods hello-pod -o yaml
+<span class="out">apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"labels":{"version":"v1","zone":"prod"},"name":"hello-pod", …
+  creationTimestamp: "2026-11-25T10:00:00Z"
+  labels:
+    version: v1
+    zone: prod
+  name: hello-pod
+  namespace: default
+  resourceVersion: "1412"
+  uid: a131fb37-ceb4-4484-9e23-26c0b9e7b4f4
+spec:                                  </span><span class="cm"># desired state</span><span class="out">
+  containers:
+  - image: nigelpoulton/k8sbook:1.0
+    imagePullPolicy: IfNotPresent
+    name: hello-ctr
+    ports:
+    - containerPort: 8080
+      protocol: TCP
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 500m
+        memory: 256Mi
+    …
+  dnsPolicy: ClusterFirst
+  nodeName: k8s-lab-worker
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  …
+status:                                </span><span class="cm"># observed state</span><span class="out">
+  conditions:
+  - lastProbeTime: <span>nu</span>ll
+    lastTransitionTime: "2026-11-25T10:00:02Z"
+    status: "True"
+    type: Initialized
+  …
+  containerStatuses:
+  - containerID: containerd://ec0c3e…
+    image: docker.io/nigelpoulton/k8sbook:1.0
+    name: hello-ctr
+    ready: true
+    restartCount: 0
+    state:
+      running:
+        startedAt: "2026-11-25T10:00:13Z"
+  hostIP: 10.89.0.3
+  phase: Running
+  podIP: 10.244.1.9
+  qosClass: Guaranteed
+  startTime: "2026-11-25T10:00:01Z"</span></pre>
+  <p class="muted small">Example output, shortened (the book's is shorter still). IPs, times, ids and the node name differ on your cluster.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>-o wide</td><td>a few more columns, still one line per Pod: IP, NODE, …</td><td><code>-o</code> = <code>--output</code>. Default: the short table.</td></tr>
+      <tr><td>-o yaml</td><td>everything Kubernetes knows about the object (also <code>-o json</code>)</td><td>Two main parts: <code>spec</code> = desired state, <code>status</code> = observed state.</td></tr>
+      <tr><td>annotation <code>kubectl.kubernetes.io/last-applied-configuration</code></td><td>a copy of the file you applied, as JSON, stored on the object by <code>kubectl apply</code></td><td>At the next apply kubectl compares old file, new file and live object to work out what to change and what to remove. With <code>kubectl apply --server-side</code> the API server tracks field owners itself (<code>metadata.managedFields</code>) and this annotation is not needed.</td></tr>
+      <tr><td>namespace: default</td><td>a default: you named no Namespace</td><td>Lesson <a href="02-05-namespaces.html">02-05</a>.</td></tr>
+      <tr><td>imagePullPolicy: IfNotPresent</td><td>a default: pull the image only if the node does not have it</td><td>The rule: tag <code>:latest</code> or no tag → <code>Always</code>; any other tag, or a digest → <code>IfNotPresent</code>. It is decided once, when the object is created.</td></tr>
+      <tr><td>protocol: TCP · restartPolicy: Always · dnsPolicy · schedulerName · terminationGracePeriodSeconds: 30</td><td>more defaults</td><td>Each has its lesson. <code>restartPolicy</code>: the next one.</td></tr>
+      <tr><td>requests = limits</td><td>filled in because the file sets only limits</td><td>See the note under the field table above.</td></tr>
+      <tr><td>nodeName</td><td>written by the scheduler (<a href="#deploy-6">step 6</a>)</td><td>The only part of <code>spec</code> that was not you or a default.</td></tr>
+      <tr><td>uid · resourceVersion · creationTimestamp</td><td>set by the API server: the object's unique id, its change counter, its birth time</td><td></td></tr>
+      <tr><td>status.conditions[]</td><td>a list of yes/no facts about the Pod. Each has a <code>type</code> (here <code>Initialized</code>), a <code>status</code> ("True"), <code>lastTransitionTime</code> (when it last changed) and <code>lastProbeTime</code></td><td>Types: PodScheduled, PodReadyToStartContainers, Initialized, ContainersReady, Ready.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="describe">kubectl describe: the readable overview, with events</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl describe pod hello-pod
+<span class="out">Name:             hello-pod
+Namespace:        default
+Node:             k8s-lab-worker/10.89.0.3
+Labels:           version=v1
+                  zone=prod
+Status:           Running
+IP:               10.244.1.9
+Containers:
+  hello-ctr:
+    Container ID:   containerd://ec0c3e…
+    Image:          nigelpoulton/k8sbook:1.0
+    Port:           8080/TCP
+    State:          Running
+    Ready:          True
+    Restart Count:  0
+    Limits:
+      cpu:     500m
+      memory:  256Mi
+    …
+Conditions:
+  Type                        Status
+  PodReadyToStartContainers   True
+  Initialized                 True
+  Ready                       True
+  ContainersReady             True
+  PodScheduled                True
+…
+Events:
+  Type    Reason     Age    From               Message
+  ----    ------     ----   ----               -------
+  Normal  Scheduled  5m30s  default-scheduler  Successfully assigned default/hello-pod to k8s-lab-worker
+  Normal  Pulling    5m30s  kubelet            Pulling image "nigelpoulton/k8sbook:1.0"
+  Normal  Pulled     5m8s   kubelet            Successfully pulled image "nigelpoulton/k8sbook:1.0" in 21.4s …
+  Normal  Created    5m8s   kubelet            Created container: hello-ctr
+  Normal  Started    5m8s   kubelet            Started container hello-ctr</span></pre>
+  <p class="muted small">Example output, shortened; the exact wording of event messages differs a little between versions. The book's shows three conditions; today's clusters list five.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Block</th><th>What to read there</th></tr>
+      <tr><td>Name, Namespace, Node, Labels, Status, IP</td><td>The identity and where it runs. <code>Status</code> here is the Pod's phase.</td></tr>
+      <tr><td>Containers</td><td>One block per container. <code>Container ID: containerd://…</code> names the runtime; then image, port, state, restart count, limits.</td></tr>
+      <tr><td>Conditions</td><td><code>PodScheduled</code>: a node is assigned. <code>PodReadyToStartContainers</code>: sandbox and network are set up. <code>Initialized</code>: all init containers completed. <code>ContainersReady</code>: every container is ready. <code>Ready</code>: the Pod may receive traffic.</td></tr>
+      <tr><td>Events</td><td>The Pod's short history, oldest first: <b>Scheduled → Pulling → Pulled → Created → Started</b>. The first place to look when a Pod does not start. The <code>From</code> column says who reported it.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get events --sort-by=.lastTimestamp        <span class="cm"># the events of the whole Namespace, oldest first</span>
+<span class="pr">$ </span>kubectl events --for pod/hello-pod                 <span class="cm"># only this Pod's (a newer command; add --watch to follow)</span></pre>
+  <p class="muted small">Events are objects too. They are kept for about an hour by default, so <code>describe</code> on an old Pod shows <code>Events: &lt;none&gt;</code>.</p>
+
+  <h3 id="logs">kubectl logs: what the app printed</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl logs hello-pod                        <span class="cm"># basic form: kubectl logs &lt;pod&gt;</span></pre>
+  <p>It prints what the container's main process wrote to its standard output and standard error. The kubelet keeps those lines in files on the node; nothing has to be configured in the app.</p>
+  <p>In a multi-container Pod you get the logs of the <b>first</b> container, unless you name another one with <code>--container</code>. The book shows this Pod:</p>
+  <p class="code-label">the book's <code>logtest</code> example (not a file in the repo; indentation of <code>ports</code> corrected, see below)</p>
+  <pre class="code"><span class="k">kind</span>: Pod
+<span class="k">apiVersion</span>: v1
+<span class="k">metadata</span>:
+  <span class="k">name</span>: logtest
+<span class="k">spec</span>:
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: app                    <span class="cm"># first container: the default for logs and exec</span>
+    <span class="k">image</span>: nginx
+    <span class="k">ports</span>:
+      - <span class="k">containerPort</span>: 8080
+  - <span class="k">name</span>: syncer                 <span class="cm"># second container</span>
+    <span class="k">image</span>: k8s.gcr.io/git-sync:v3.1.6
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: html
+<span class="out">&lt;Snip&gt;</span></pre>
+  <pre class="code"><span class="pr">$ </span>kubectl logs logtest --container syncer       <span class="cm"># the book: shown, not run. This Pod is not deployed</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Flag</th><th>What it does</th><th>Default</th></tr>
+      <tr><td>-c, --container &lt;name&gt;</td><td>which container's log. Works for init containers and sidecars too</td><td>the first container (or the one named in the Pod's annotation <code>kubectl.kubernetes.io/default-container</code>). kubectl prints <code>Defaulted container "app" out of: app, syncer</code></td></tr>
+      <tr><td>-f, --follow</td><td>keep streaming new lines (Ctrl-C to stop)</td><td>print what is there and exit</td></tr>
+      <tr><td>-p, --previous</td><td>the log of the <b>previous</b> run of the container: what it said before it crashed and was restarted</td><td>the current run</td></tr>
+      <tr><td>--tail=20</td><td>only the last 20 lines</td><td>everything</td></tr>
+      <tr><td>--since=10m</td><td>only lines newer than 10 minutes</td><td>everything</td></tr>
+      <tr><td>--timestamps</td><td>put the time in front of every line</td><td>off</td></tr>
+      <tr><td>--all-containers</td><td>every container of the Pod (add <code>--prefix</code> to see which line is whose)</td><td>one container</td></tr>
+    </table>
+  </div>
+  <p>Not sure about the container names or their order? <code>kubectl describe pod &lt;pod&gt;</code> lists them, and so does the Pod's YAML.</p>
+  <div class="book-vs"><b>The book; today</b> In the printed <code>logtest</code> listing the <code>ports:</code> line is indented too far; as printed it is not valid YAML. It is corrected above.
+    And <code>k8s.gcr.io</code> has been frozen since April 2023: the same images are served by <code>registry.k8s.io</code>, and current git-sync images are <code>registry.k8s.io/git-sync/git-sync:v4.x</code> (lesson <a href="02-02-multi-container-pods.html">02-02</a>).</div>
+
+  <h3 id="explain">kubectl explain: the manual for every field</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl explain pods --recursive
+<span class="out">KIND:      Pod
+VERSION:   v1
+DESCRIPTION:
+     Pod is a collection of containers that can run on a host. This resource is
+     created by clients and scheduled onto hosts.
+FIELDS:
+   apiVersion              &lt;string&gt;
+   kind                    &lt;string&gt;
+   metadata                &lt;Object&gt;
+       annotations         &lt;map[string]string&gt;
+       labels              &lt;map[string]string&gt;
+       name                &lt;string&gt;
+       namespace           &lt;string&gt;
+&lt;Snip&gt;</span>
+<span class="pr">$ </span>kubectl explain pod.spec.restartPolicy
+<span class="out">KIND:     Pod
+VERSION:  v1
+FIELD:    restartPolicy &lt;string&gt;
+DESCRIPTION:
+     Restart policy for all containers within the pod. One of Always, OnFailure, Never.
+     Default to Always.
+     More info: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/...
+     Possible enum values:
+     - `"Always"`
+     - `"Never"`
+     - `"OnFailure"`</span></pre>
+  <p class="muted small">The book's output (kubectl 1.29). Today's kubectl prints the same facts in a slightly different layout, with a separate <code>ENUM:</code> block for the allowed values. Not run while this course was built: <code>explain</code> asks the API server of your cluster, so it always matches your version.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th></tr>
+      <tr><td>explain pods</td><td>prints the documentation of a kind of object, straight from the API server</td><td>the top-level fields only</td></tr>
+      <tr><td>--recursive</td><td>prints the whole tree of fields, names and types only. For Pods: over 1,000 lines</td><td>off: one level, with descriptions</td></tr>
+      <tr><td>pod.spec.restartPolicy</td><td>drills into one field with dots: its type, its description, its allowed values (<code>Always</code>, <code>Never</code>, <code>OnFailure</code>) and its default (<code>Always</code>)</td><td></td></tr>
+    </table>
+  </div>
+  <p>Read the output like this: <code>&lt;string&gt;</code> a text value, <code>&lt;Object&gt;</code> a nested block, <code>&lt;[]Object&gt;</code> a list of blocks (YAML <code>-</code>), <code>&lt;map[string]string&gt;</code> free key/value pairs (labels, annotations), <code>-required-</code> must be set.</p>
+
+  <h3 id="clean-up">Clean up: two ways to delete</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete pod hello-pod initpod git-sync
+<span class="out">pod "hello-pod" deleted
+pod "initpod" deleted
+pod "git-sync" deleted</span>
+<span class="pr">$ </span>kubectl delete svc k8sbook svc-sidecar
+<span class="out">service "k8sbook" deleted
+service "svc-sidecar" deleted</span></pre>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -f sidecarpod.yml -f initpod.yml -f pod.yml -f initsvc.yml
+<span class="out">pod "git-sync" deleted
+service "svc-sidecar" deleted
+pod "initpod" deleted
+pod "hello-pod" deleted
+service "k8sbook" deleted</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Form</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>delete pod &lt;name&gt; &lt;name&gt; …</td><td>deletes objects of one kind by name</td><td>The book's chapter ends with three Pods and two Services (the other two Pods are lesson <a href="02-02-multi-container-pods.html">02-02</a>'s). Delete only what you created.</td></tr>
+      <tr><td>delete -f &lt;file&gt; -f &lt;file&gt; …</td><td>deletes every object that the files describe</td><td>The file is the list: you cannot forget one, or mistype a name.</td></tr>
+      <tr><td>(both)</td><td>wait until the object is really gone</td><td>A Pod gets up to 30 s to stop cleanly (<code>terminationGracePeriodSeconds</code>). Keep the Pod if you go on to lesson <a href="02-04-pod-lifecycle-exec.html">02-04</a>: it uses <code>hello-pod</code>.</td></tr>
+    </table>
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A misspelled field (the scene's step 10)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f pod.yml              <span class="cm"># with "imagee:" instead of "image:"</span>
+<span class="out">Error from server (BadRequest): error when creating "pod.yml": Pod in version "v1" cannot be handled as a Pod:
+strict decoding error: unknown field "spec.containers[0].imagee"</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">No resources found in default namespace.</span></pre>
+    The API server checks the file against the Pod's schema and refuses fields it does not know. <b>Nothing is stored</b>: there is no half-created Pod to clean up.
+    <b>Fix:</b> correct the word, apply again. <code>kubectl explain pod.spec.containers</code> lists the real field names.
+    <span class="muted small">Example output. Wrong indentation gives a similar error, or <code>error converting YAML to JSON</code> when it is not YAML at all.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. An image that does not exist (the scene's step 12)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f pod.yml              <span class="cm"># with image: nigelpoulton/k8sbook:1.O   (the letter O, not zero)</span>
+<span class="out">pod/hello-pod created</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">NAME        READY   STATUS             RESTARTS   AGE
+hello-pod   0/1     ImagePullBackOff   0          40s</span>
+<span class="pr">$ </span>kubectl describe pod hello-pod
+<span class="out">…
+Events:
+  Type     Reason     Age   From               Message
+  ----     ------     ----  ----               -------
+  Normal   Scheduled  40s   default-scheduler  Successfully assigned default/hello-pod to k8s-lab-worker
+  Normal   Pulling    25s   kubelet            Pulling image "nigelpoulton/k8sbook:1.O"
+  Warning  Failed     23s   kubelet            Failed to pull image "nigelpoulton/k8sbook:1.O": … not found
+  Warning  Failed     23s   kubelet            Error: ErrImagePull
+  Normal   BackOff    10s   kubelet            Back-off pulling image "nigelpoulton/k8sbook:1.O"
+  Warning  Failed     10s   kubelet            Error: ImagePullBackOff</span></pre>
+    The file was valid, so it was stored and scheduled. The failure happens on the node: the registry has no such tag. <code>ErrImagePull</code> = the pull just failed; <code>ImagePullBackOff</code> = the kubelet is waiting before it tries again, a little longer each time.
+    <b>Fix:</b> correct the tag in the file and <code>kubectl apply -f pod.yml</code> again → <code>pod/hello-pod configured</code>. No delete needed: a container's <b>image</b> is one of the few fields you may change on a live Pod. The kubelet pulls the right image; the Pod turns <code>Running</code>.
+    <span class="muted small">Example output, shortened. Other causes of the same STATUS: a private image without pull credentials, a registry that is down, no internet on the node.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. A Pod no node can take</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pod hello-pod          <span class="cm"># resources of a live Pod cannot be changed by apply: start fresh</span>
+<span class="out">pod "hello-pod" deleted</span>
+<span class="pr">$ </span>kubectl apply -f pod.yml              <span class="cm"># with limits.memory: 1000Gi</span>
+<span class="out">pod/hello-pod created</span>
+<span class="pr">$ </span>kubectl get pods
+<span class="out">NAME        READY   STATUS    RESTARTS   AGE
+hello-pod   0/1     Pending   0          15s</span>
+<span class="pr">$ </span>kubectl describe pod hello-pod
+<span class="out">…
+  Warning  FailedScheduling  15s  default-scheduler  0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient memory. …</span></pre>
+    Only limits are set, so the request is 1000Gi too, and no node has that much unrequested memory. The scheduler filters every node out; the Pod is <b>Pending</b> and nothing is pulled or started.
+    <b>Fix:</b> <code>kubectl delete pod hello-pod</code>, set the value back, apply again. (Applying the 1000Gi file to the running Pod of break-it B is refused with <code>Forbidden: pod updates may not change fields other than …</code>: resources of a live Pod cannot be changed by <code>apply</code>. <a href="02-04-pod-lifecycle-exec.html#immutability">Lesson 02-04</a> shows the way that exists today.)
+    <span class="muted small">Example output, shortened. A machine with more than 1000 GiB of RAM needs a bigger number.</span>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: the manifest, its way to a running Pod, and the commands to look at it. Each number is a step of <a href="#deploy-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A <b>manifest</b> is a YAML file describing objects. Four top-level fields: <code>apiVersion</code>, <code>kind</code>, <code>metadata</code>, <code>spec</code>. Kubernetes adds <code>status</code>.</li>
+      <li><code>pod.yml</code>: Pod <code>hello-pod</code>, labels <code>zone=prod</code> and <code>version=v1</code>, one container <code>hello-ctr</code> from <code>nigelpoulton/k8sbook:1.0</code>, port 8080, limits 256Mi and 0.5 CPU (= 500m).</li>
+      <li>Deploying: write → post → authenticate and authorize → validate (+ defaults, stored) → scheduler filters → assigns → kubelet notices → runtime starts → kubelet reports. No node fits = <b>Pending</b>.</li>
+      <li><code>kubectl apply -f</code> is declarative: "created", then "unchanged" or "configured". "created" does not mean running.</li>
+      <li><code>kubectl get pods</code> (<code>-o wide</code>, <code>-o yaml</code>): <code>spec</code> = desired, <code>status</code> = observed; the extra lines are defaults and status.</li>
+      <li><code>kubectl describe pod</code>: conditions and <b>events</b> (Scheduled → Pulling → Pulled → Created → Started). <code>kubectl logs &lt;pod&gt; [-c name]</code>: first container by default.</li>
+      <li>Labels select; annotations carry extra information. <code>kubectl explain</code> documents every field. Delete by name or with <code>delete -f</code>.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-03_pod_manifests/</code></strong>
+    You complete the book's <code>pod.yml</code>, apply it to your kind cluster and read the result with <code>get</code>, <code>describe</code> and <code>logs</code>.
+    Then you break it three ways (a misspelled field, an image tag that does not exist, a memory limit no node can hold) and fix each. <code>check.py</code> reads the live cluster and prints ✓ for each part.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 4: "Working with Pods" (pages 38, 41, 47–52, 60–61)</strong>
+    This lesson covers: the <code>kubectl explain</code> examples, "Deploying Pods" (the nine steps, Pending, atomic), "Pod manifest files", "Manifest files: Empathy as Code",
+    "Deploying Pods from a manifest file", "Introspecting Pods" (<code>kubectl get</code>, <code>kubectl describe</code>, <code>kubectl logs</code> with the <code>logtest</code> Pod) and "Clean up";
+    the glossary entries Annotation, Manifest file and YAML.
+    Added here, beyond the book: what each default in the stored object means, the image pull policy rule, client-side and server-side apply, the conditions one by one, <code>kubectl events</code>, the <code>logs</code> flags, how to read <code>explain</code> output, and the three break-it cases.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 4 and Terminology; <code>pod.yml</code> as published in the book's public repository ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/">kubernetes.io: Pods</a> (which fields of a Pod can be updated) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">kubernetes.io: Pod Lifecycle</a> (phases, conditions) ·
+      <a href="https://kubernetes.io/docs/concepts/containers/images/">kubernetes.io: Images</a> (image names, default pull policy, ImagePullBackOff) ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/names/">kubernetes.io: Object Names and IDs</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/">kubernetes.io: Annotations</a> ·
+      <a href="https://kubernetes.io/docs/reference/using-api/server-side-apply/">kubernetes.io: Server-Side Apply</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_logs/">kubernetes.io: kubectl logs</a> ·
+      <a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/">kubernetes.io: Resource Management for Pods and Containers</a> (units, requests default to limits) ·
+      <a href="https://kubernetes.io/blog/2023/02/06/k8s-gcr-io-freeze-announcement/">kubernetes.io: k8s.gcr.io freeze</a> ·
+      <a href="https://yaml.org/spec/1.2.2/">yaml.org: YAML 1.2</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-02-multi-container-pods.html"><small>◀ Back</small>02-02 · Multi-container Pods</a>
+    <a class="next" href="02-04-pod-lifecycle-exec.html"><small>Next ▶</small>02-04 · Pod lifecycle, restart policies, exec</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-03-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 2. pod.yml → Running: a stepped system scene (K8sLab.scene). Steps 1–9 = the book's "Deploying Pods" list. ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const nums = (stored, node, phase, ready) => ({ stored, node, phase, ready });
+    const YAML = (image = "image: nigelpoulton/k8sbook:1.0", cls = "spec") => `${S("sys", "# pod.yml")}
+${S("spec", `kind: Pod
+apiVersion: v1
+metadata:
+  name: hello-pod
+  labels: { zone: prod, version: v1 }
+spec:
+  containers:
+  - name: hello-ctr`)}
+${S(cls, "    " + image)}
+${S("spec", `    ports: [{ containerPort: 8080 }]
+    resources:
+      limits: { memory: 256Mi, cpu: 0.5 }`)}`;
+    const GET = (ready, status, extra = "") => `${S("sys", "$ kubectl get pods")}
+NAME        READY   STATUS              RESTARTS   AGE
+hello-pod   ${ready}     ${status}${extra}`;
+
+    const DETAIL = [
+      YAML(),
+      `${S("sys", "$ kubectl apply -f pod.yml")}
+
+${S("sys", "kubectl → API server of the current context  (HTTPS)")}
+${S("spec", "GET  /api/v1/namespaces/default/pods/hello-pod")}   ${S("sys", "← 404: not there yet")}
+${S("spec", "POST /api/v1/namespaces/default/pods")}
+${S("sys", "     + the credentials from your kubeconfig")}`,
+      `${S("sys", "authentication")}   who is this?            ${S("ok", "✓ your client certificate")}
+${S("sys", "authorization")}    may they create Pods     ${S("ok", "✓ RBAC says yes")}
+                 in Namespace default?
+
+${S("sys", "Fail here: 401 Unauthorized / 403 Forbidden. Nothing is stored.")}`,
+      `${S("sys", "validated against the Pod schema, then defaults filled in")}
+  namespace: default           imagePullPolicy: IfNotPresent
+  restartPolicy: Always        requests = limits
+${S("sys", "stored in etcd")}
+  ${S("spec", "/registry/pods/default/hello-pod")}     status.phase: Pending
+${S("sys", "API server → kubectl")}
+${S("ok", "pod/hello-pod created")}`,
+      `${S("ctl", "Scheduler: filter")}
+  control-plane   ${S("sys", "✗ taint NoSchedule")}
+  worker 1        ${S("ok", "✓")}   ${S("sys", "500m CPU and 256Mi unrequested? yes")}
+  worker 2        ${S("ok", "✓")}
+${S("sys", "also checked: nodeSelector, affinity and anti-affinity,")}
+${S("sys", "topology spread constraints … (none set in pod.yml)")}`,
+      `${S("ctl", "Scheduler: score, then bind")}
+  ${S("spec", "POST …/pods/hello-pod/binding")}
+  → spec.nodeName: ${S("spec", "worker-1")}
+
+${S("sys", "Event")}
+  Normal  Scheduled  Successfully assigned default/hello-pod to worker-1`,
+      `${S("sys", "kubelet on worker 1, watching")}
+  GET /api/v1/pods?watch=true&amp;fieldSelector=spec.nodeName=worker-1
+  ${S("ctl", "← hello-pod is mine")}
+
+${S("sys", "It downloads the Pod spec: 1 container, 1 image, 1 port.")}`,
+      `${GET("0/1", "ContainerCreating")}
+
+${S("sys", "Events (kubelet)")}
+  Normal  Pulling   Pulling image "nigelpoulton/k8sbook:1.0"
+  Normal  Pulled    Successfully pulled image …
+  Normal  Created   Created container: hello-ctr
+  Normal  Started   Started container hello-ctr`,
+      `${S("sys", "kubelet → API server")}
+${S("ok", `  status.phase: Running      conditions: Ready=True
+  podIP: 10.244.1.9`)}
+
+${GET(S("ok", "1/1"), S("ok", "Running"))}`,
+      `${YAML("imagee: nigelpoulton/k8sbook:1.0", "bad")}
+
+${S("sys", "$ kubectl apply -f pod.yml")}
+${S("bad", `Error from server (BadRequest): … strict decoding error:
+unknown field "spec.containers[0].imagee"`)}`,
+      `${YAML("image: nigelpoulton/k8sbook:1.0", "ok")}
+
+${S("sys", "$ kubectl apply -f pod.yml")}
+${S("ok", "pod/hello-pod created")}`,
+      `${S("sys", "pod.yml:")}   ${S("bad", "image: nigelpoulton/k8sbook:1.O")}    ${S("sys", "# letter O")}
+
+${GET(S("bad", "0/1"), S("bad", "ImagePullBackOff"))}
+
+${S("sys", "Events (kubelet)")}
+  ${S("bad", "Warning  Failed   Failed to pull image … not found")}
+  ${S("bad", "Warning  Failed   Error: ErrImagePull")}
+  Normal   BackOff  Back-off pulling image …`,
+      `${S("sys", "pod.yml:")}   ${S("ok", "image: nigelpoulton/k8sbook:1.0")}
+
+${S("sys", "$ kubectl apply -f pod.yml")}
+${S("ok", "pod/hello-pod configured")}        ${S("sys", "# changed in place: same Pod, same UID")}
+
+${GET(S("ok", "1/1"), S("ok", "Running"))}`,
+    ];
+
+    const toApi = { wire: "k-api", packet: "spec", count: 2, period: 2.2 };
+    K8sLab.scene($("deploy-scene"), {
+      id: "deploy", label: "kubectl sends pod.yml to the API server, which stores it in etcd; the scheduler assigns a worker node; that node's kubelet and containerd pull the image from a registry and start the Pod hello-pod",
+      size: { w: 624, h: 710 }, narrow: { layout: "column", gap: 92 },
+      groups: [
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "etcd", "sched"], narrow: { label: "Control plane" } },
+        { id: "w1", label: "Worker 1", members: ["kubelet", "rt", "podf"] },
+        { id: "podf", label: "Pod hello-pod", kind: "workload", members: ["ctr"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 56, y: 250, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you + pod.yml" },
+        { id: "api", x: 290, y: 250, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver", badgeAt: [0, -52] },
+        { id: "etcd", x: 290, y: 110, kind: "plumbing", icon: "etcd", shape: "cylinder", label: "etcd", sub: "cluster store", labelAt: "left" },
+        { id: "sched", x: 420, y: 110, kind: "controller", icon: "scheduler", label: "Scheduler", sub: "kube-scheduler", labelAt: "above", badgeAt: [20, 46] },
+        { id: "kubelet", x: 150, y: 480, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "node agent" },
+        { id: "rt", x: 262, y: 480, kind: "plumbing", icon: "runtime", label: "Runtime", sub: "containerd", labelAt: "above" },
+        { id: "ctr", x: 440, y: 480, kind: "workload", icon: "container", label: "hello-ctr", sub: "container" },
+        { id: "reg", x: 262, y: 656, kind: "plumbing", icon: "registry", label: "Registry", sub: "Docker Hub", labelAt: "right" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true, labelOffset: [0, -14] },
+        { id: "api-etcd", from: "api", to: "etcd", both: true, labelOffset: [34, 0] },
+        { id: "api-sched", from: "api", to: "sched", both: true },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "kubelet-rt", from: "kubelet", to: "rt", labelOffset: [0, -14] },
+        { id: "rt-ctr", from: "rt", to: "ctr" },
+        { id: "rt-reg", from: "rt", to: "reg", both: true, labelAt: 0.72, labelOffset: [-14, 0], labelAnchor: "end" },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event: wakes a watcher" },
+        cri: { kind: "workload", label: "container work: image, create, start" },
+        status: { kind: "actual", label: "status: what really happened" },
+      },
+      metrics: [
+        { id: "stored", label: "In etcd" },
+        { id: "node", label: "Node", kind: "spec" },
+        { id: "phase", label: "Pod phase" },
+        { id: "ready", label: "READY", kind: "actual" },
+      ],
+      detailTitle: "What is sent and what you see", detailClass: "wire",
+      state: { nodes: { ctr: { hidden: true } } },
+      steps: [
+        { name: "Write", title: "1. Define the Pod in a YAML manifest",
+          body: ["You write the desired state into a file: one Pod, <code>hello-pod</code>, one container from one image.", "Nothing has been sent. The file is yours: review it, commit it to Git."],
+          metrics: nums("no", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["kubectl"], nodes: { kubectl: { badge: "pod.yml", badgeTone: "spec" } } } },
+        { name: "Post", title: "2. Post the manifest to the API server",
+          body: ["<code>kubectl apply -f pod.yml</code> reads the file, turns the YAML into JSON, and sends it to the API server named in the <b>current context</b> of your kubeconfig.", "It attaches that context's credentials."],
+          metrics: nums("no", "–", "–", "–"), detail: DETAIL[1],
+          state: { focus: ["kubectl", "api"], wires: { "k-api": { label: "HTTPS · 6443" } }, flows: [toApi] } },
+        { name: "Who", title: "3. The request is authenticated and authorized",
+          body: ["<b>Authentication</b>: who is sending this? <b>Authorization</b>: may that user create Pods in this Namespace?", "A \"no\" ends the request here with an error. Module 05 follows these gates in detail."],
+          metrics: nums("no", "–", "–", "–"), detail: DETAIL[2],
+          state: { focus: ["kubectl", "api"], nodes: { api: { badge: "authn → authz", badgeTone: "actual" } }, flows: [toApi] } },
+        { name: "Valid", title: "4. The Pod spec is validated, and stored",
+          body: ["The API server checks the object against the Pod schema: known fields, right types, required values.", "It fills in every <b>default</b> you left out, then writes the object to etcd.", "Only now kubectl prints <code>pod/hello-pod created</code>. The Pod is on record, phase <b>Pending</b>, with no node."],
+          changes: [["+", "Pod <code>hello-pod</code> in etcd"], ["~", "Pod phase – → Pending"]],
+          metrics: nums("yes", "–", "Pending", "0/1"), detail: DETAIL[3],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { api: { badge: "valid ✓ + defaults", badgeTone: "actual" }, etcd: { badge: "1 Pod", badgeTone: "spec" } }, wires: { "api-etcd": { label: "write" } },
+            cycle: 6, flows: [{ wire: "api-etcd", packet: "spec", once: true, period: 1.2 }, { wire: "-api-etcd", packet: "status", once: true, delay: 1.3, period: 1 }, { wire: "-k-api", packet: "status", once: true, delay: 2.4, period: 1.4 }] } },
+        { name: "Filter", title: "5. The scheduler filters the nodes",
+          body: ["The scheduler watches for Pods without a node. It drops every node that cannot run this one.", "The book's list of what it looks at: nodeSelectors, affinity and anti-affinity rules, topology spread constraints, resource requirements and limits, and more.", "If <b>no</b> node is left, the Pod stays <b>Pending</b>."],
+          metrics: nums("yes", "–", "Pending", "0/1"), detail: DETAIL[4],
+          state: { focus: ["api", "sched"], nodes: { sched: { badge: "2 of 3 nodes fit", badgeTone: "controller" }, etcd: { badge: "1 Pod", badgeTone: "spec" } },
+            flows: [{ wire: "api-sched", packet: "watch", count: 2, period: 2.2 }] } },
+        { name: "Assign", title: "6. The Pod is assigned to a healthy node",
+          body: ["Among the nodes that passed, the scheduler picks the best and writes its name into the Pod: <code>spec.nodeName</code>.", "That is all it does. It starts nothing, so the phase is still Pending."],
+          changes: [["~", "Node – → worker-1"]],
+          metrics: nums("yes", "worker-1", "Pending", "0/1"), detail: DETAIL[5],
+          state: { focus: ["api", "sched", "etcd"], nodes: { sched: { badge: "bind → worker 1", badgeTone: "controller" }, etcd: { badge: "nodeName set", badgeTone: "spec" } },
+            cycle: 5, flows: [{ wire: "-api-sched", packet: "spec", once: true, period: 1.3 }, { wire: "api-etcd", packet: "spec", once: true, delay: 1.5, period: 1 }] } },
+        { name: "Notice", title: "7. The kubelet notices the assignment",
+          body: ["The kubelet on worker 1 watches the API server for Pods bound to <b>its</b> node.", "<code>hello-pod</code> shows up. The work moves from the control plane to the node."],
+          metrics: nums("yes", "worker-1", "Pending", "0/1"), detail: DETAIL[6],
+          state: { focus: ["api", "kubelet"], nodes: { kubelet: { badge: "1 Pod is mine", badgeTone: "controller" } },
+            flows: [{ wire: "api-kubelet", packet: "watch", count: 2, period: 2.4 }] } },
+        { name: "Start", title: "8. The kubelet asks the runtime to start it",
+          body: ["The kubelet downloads the Pod spec and calls containerd on the same node.", "containerd <b>pulls</b> the image from Docker Hub (only if the node does not have it), <b>creates</b> the container, <b>starts</b> it.", "<code>kubectl get pods</code> shows <b>ContainerCreating</b> during this step. A slow start is almost always the pull."],
+          changes: [["+", "container <code>hello-ctr</code> on worker 1"]],
+          metrics: nums("yes", "worker-1", "Pending", "0/1"), detail: DETAIL[7],
+          state: { focus: ["kubelet", "rt", "ctr", "reg"], nodes: { ctr: { hidden: false, badge: "starting", badgeTone: "workload" }, rt: { badge: "pull · create · start", badgeTone: "workload" } },
+            wires: { "kubelet-rt": { label: "CRI" }, "rt-reg": { label: "pull" } },
+            flows: [{ wire: "kubelet-rt", packet: "cri", count: 1, period: 2 }, { wire: "-rt-reg", packet: "cri", count: 3, period: 2.2 }, { wire: "rt-ctr", packet: "cri", count: 1, period: 2, phase: 0.6 }] } },
+        { name: "Report", tag: "idea", title: "9. The kubelet monitors the Pod and reports its status",
+          body: ["The container runs. The kubelet writes the Pod's <b>status</b> to the API server: phase Running, Ready, its IP.", "READY <b>1/1</b>, STATUS <b>Running</b>. Desired state and observed state now sit side by side in one object: <code>spec</code> and <code>status</code>.", "The kubelet keeps monitoring and reports every change."],
+          changes: [["~", "Pod phase Pending → Running"], ["~", "READY 0/1 → 1/1"]],
+          metrics: nums("yes", "worker-1", "Running", "1/1"), detail: DETAIL[8],
+          state: { groups: { podf: { lit: true } }, nodes: { ctr: { hidden: false, badge: "Running", badgeTone: "actual" }, etcd: { badge: "spec + status", badgeTone: "actual" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }, { wire: "api-etcd", packet: "status", count: 1, period: 2.6, phase: 0.5 }] } },
+        { name: "Bad field", tag: "problem", title: "Break it: a misspelled field never gets in",
+          body: ["Start again with an empty cluster and one typo: <code>imagee:</code>.", "Step 4 fails. The API server does not know that field and <b>rejects the whole object</b>.", "Nothing is stored, nothing is scheduled. The error names the exact path of the bad field."],
+          changes: [["!", "<code>unknown field \"spec.containers[0].imagee\"</code>"], ["~", "In etcd: no"]],
+          metrics: nums({ value: "no", tone: "fail" }, "–", "–", "–"), detail: DETAIL[9],
+          state: { focus: ["kubectl", "api"], nodes: { api: { tone: "fail", badge: "400 BadRequest", badgeTone: "fail" }, kubectl: { badge: "pod.yml · typo", badgeTone: "fail" } },
+            wires: { "k-api": { tone: "fail" }, "api-etcd": { cut: true } }, flows: [toApi] } },
+        { name: "Fix file", tag: "fix", title: "Fix: correct the file, apply again",
+          body: ["Spell it <code>image:</code> and run the same command.", "This is the comfortable kind of failure: early, loud, and with nothing to clean up.", "<code>kubectl explain pod.spec.containers</code> lists the real field names."],
+          changes: [["+", "Pod <code>hello-pod</code> in etcd"]],
+          metrics: nums("yes", "–", "Pending", "0/1"), detail: DETAIL[10],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { api: { badge: "valid ✓", badgeTone: "actual" }, etcd: { badge: "1 Pod", badgeTone: "spec" } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "spec", once: true, period: 1.2 }, { wire: "api-etcd", packet: "spec", once: true, delay: 1.3, period: 1 }, { wire: "-k-api", packet: "status", once: true, delay: 2.5, period: 1.2 }] } },
+        { name: "Bad image", tag: "problem", title: "Break it: a valid file with an image that does not exist",
+          body: ["Now the typo is in a <b>value</b>: the tag <code>1.O</code> with a letter O. The API server cannot know that this tag does not exist. Steps 1 to 7 succeed.", "Step 8 fails on the node: the registry answers \"not found\". The kubelet retries, waiting longer each time.", "STATUS <b>ErrImagePull</b>, then <b>ImagePullBackOff</b>. READY 0/1."],
+          tip: { label: "How to see it", html: "<code>kubectl describe pod hello-pod</code>, block Events: the failed pull with the exact image name." },
+          changes: [["!", "the image pull fails: tag not found"], ["~", "STATUS → ImagePullBackOff"]],
+          metrics: nums("yes", "worker-1", { value: "Pending", tone: "fail" }, { value: "0/1", tone: "fail" }), detail: DETAIL[11],
+          state: { focus: ["kubelet", "rt", "ctr", "reg"], groups: { podf: { tone: "fail" } },
+            nodes: { ctr: { hidden: false, tone: "fail", badge: "no image", badgeTone: "fail" }, reg: { badge: "404 not found", badgeTone: "fail" }, rt: { badge: "pull failed", badgeTone: "fail" } },
+            wires: { "rt-reg": { label: "pull k8sbook:1.O", tone: "fail" }, "kubelet-rt": { label: "CRI" } },
+            flows: [{ wire: "rt-reg", packet: "cri", count: 1, period: 2.4 }] } },
+        { name: "Fix tag", tag: "fix", title: "Fix: correct the tag and apply again, to the same Pod",
+          body: ["Change the tag back to <code>1.0</code> in the file and apply. kubectl prints <code>configured</code>, not <code>created</code>.", "A container's <b>image</b> is one of the few fields Kubernetes lets you change on an existing Pod. The kubelet sees the new image name, pulls it, starts the container.", "Same Pod object, same UID. Most other fields cannot be changed this way (lesson 02-04)."],
+          changes: [["~", "image k8sbook:1.O → k8sbook:1.0"], ["~", "READY 0/1 → 1/1"]],
+          metrics: nums("yes", "worker-1", "Running", "1/1"), detail: DETAIL[12],
+          state: { groups: { podf: { lit: true } }, nodes: { ctr: { hidden: false, badge: "Running", badgeTone: "actual" }, reg: { badge: "200 OK", badgeTone: "actual" } },
+            wires: { "rt-reg": { label: "pull" }, "kubelet-rt": { label: "CRI" } },
+            flows: [{ wire: "k-api", packet: "spec", count: 1, period: 2.6 }, { wire: "api-kubelet", packet: "watch", count: 1, period: 2.6, phase: 0.3 }, { wire: "-rt-reg", packet: "cri", count: 2, period: 2.2 }, { wire: "rt-ctr", packet: "cri", count: 1, period: 2.2, phase: 0.5 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 02-03-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-03");
+
+  /* ── 4. the units in pod.yml: a "👁 See it" explainer (K8sLab.explain, figure kind "ladder") ──
+     cpu in cores → millicores; memory in Mi (or M) → bytes → decimal megabytes. The start is the repo's pod.yml: cpu 0.5, memory 256Mi. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const commas = (value) => Math.round(value).toLocaleString("en-US");
+    K8sLab.explain($("units-formula"), {
+      says: `Kubernetes counts CPU in <b>thousandths of a core</b> and memory in <b>bytes</b>. The short forms in a manifest (<code>0.5</code>, <code>500m</code>, <code>256Mi</code>) are just ways to write those numbers.`,
+      readAloud: [
+        [{ say: "CPU zero point five", key: "cpu" }, "equals", "half of one thousand,", { say: "five hundred millicores", key: "milli" }],
+        [{ say: "memory two hundred fifty-six M i", key: "mem" }, "equals 256 times", { say: "1024 times 1024", key: "base" }, "which is", { say: "about 268 million bytes", key: "bytes" }],
+      ],
+      symbolsTitle: "Units",
+      symbols: [
+        { symbol: "m", name: "milli", say: "millicores", key: "milli", means: "One thousandth of a CPU core. <code>1000m</code> = 1 core. The API server stores <code>0.5</code> as <code>500m</code>.", example: "500m = 0.5 core" },
+        { symbol: "Mi", name: "mebibyte", say: "M i", key: "mem", means: "1024 × 1024 bytes: the binary unit. <code>Gi</code> = 1024 Mi, <code>Ki</code> = 1024 bytes.", example: "256Mi = 268,435,456 bytes" },
+        { symbol: "M", name: "megabyte", say: "M", means: "1000 × 1000 bytes: the decimal unit. <code>G</code>, <code>k</code> likewise. Valid in a manifest, and a little smaller than Mi.", example: "256M = 256,000,000 bytes" },
+        { symbol: P("plumbing", "1024²"), name: "bytes per unit", say: "1024 times 1024", key: "base", means: "The multiplier behind <code>Mi</code>: 1,048,576.", example: "1 Mi" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a lowercase <code>m</code> after a memory number is a trap: <code>256m</code> of memory is 0.256 <b>bytes</b>. For memory write <code>Mi</code> or <code>Gi</code>.`,
+      parts: [
+        { key: "cpu", fig: "cpu", means: "What the manifest says for CPU, in cores.", depends: "your pod.yml" },
+        { key: "milli", fig: "milli", means: "The same amount as Kubernetes stores and prints it.", depends: "cores × 1000" },
+        { key: "mem", fig: "mem", means: "What the manifest says for memory.", depends: "your pod.yml" },
+        { key: "bytes", fig: "bytes", means: "What the kernel will enforce on the container.", depends: "the number × the unit's multiplier" },
+      ],
+      buildTitle: "How the numbers are built",
+      buildSteps: [
+        { math: `${P("spec", "cpu")} = 0.5 cores`, caption: "Half a CPU core.", step: 0, key: "cpu" },
+        { math: `${P("spec", "millicores")} = 0.5 × 1000 = 500m`, caption: "What kubectl describe prints: 500m.", step: 1, key: "milli" },
+        { math: `${P("spec", "memory")} = 256 Mi`, caption: "256 mebibytes.", step: 2, key: "mem" },
+        { math: `${P("spec", "bytes")} = 256 × 1,048,576 = 268,435,456`, caption: "The real limit, in bytes.", step: 3, key: "bytes" },
+        { math: `in decimal megabytes = 268,435,456 ÷ 1,000,000 ≈ 268.4 MB`, caption: "So 256Mi is not \"256 MB\".", step: 4 },
+      ],
+      figure: { kind: "ladder", label: "From the CPU and memory values in pod.yml to millicores, bytes and decimal megabytes", digits: 1,
+        data: () => ({ cpu: 0.5, mem: 256, base: 1048576 }),
+        rows: [
+          { key: "cpu", label: "cpu (cores)", kind: "spec", calc: (d) => d.cpu, full: () => 2, digits: 2 },
+          { key: "milli", label: "millicores", kind: "spec", calc: (d) => d.cpu * 1000, full: () => 2000, digits: 0, format: (value) => `${Math.round(value)}m`, how: (d, v, t) => `${t(d.cpu)} × 1000` },
+          { key: "mem", label: "memory", kind: "spec", total: true, calc: (d) => d.mem, full: () => 512, digits: 0 },
+          { key: "bytes", label: "bytes", kind: "spec", calc: (d) => d.mem * d.base, full: () => 512 * 1048576, digits: 0, format: commas, how: (d) => `${Math.round(d.mem)} × ${commas(d.base)}` },
+          { key: "mb", label: "decimal MB", kind: "plumbing", calc: (d, v) => v.bytes / 1e6, full: () => 512 * 1.048576, digits: 1, how: (d, v) => `${commas(v.bytes)} ÷ 1,000,000` },
+        ],
+        results: [{ token: "milli", label: "millicores", kind: "spec", digits: 0 }, { token: "mb", label: "decimal MB", kind: "plumbing", digits: 1 }] },
+      steps: [
+        { stage: "cpu", title: "CPU in cores", html: `The file says <code>cpu: {cpu|2}</code>: a share of one core.` },
+        { stage: "milli", title: "Millicores", html: `× 1000 = <b class="s-spec">{milli.text}</b>. This is how the stored object and <code>kubectl describe</code> show it.` },
+        { stage: "mem", title: "Memory, as written", html: `The file says <b>{mem|0}</b> of a memory unit.` },
+        { stage: "bytes", title: "Bytes", html: `× the unit's multiplier = <b class="s-spec">{bytes.text}</b> bytes. This is the limit the kernel enforces.` },
+        { stage: "mb", title: "In decimal MB", html: `That is <b>{mb|1} MB</b> as a disk maker would count.` },
+      ],
+      whatIf: [
+        { label: "The book's printed file: 128Mi", set: { mem: 128 }, step: 4, html: `Bytes drop to <b>{bytes.text}</b> (before: {bytes.text.before}): half. In decimal MB: <b>{mb|1}</b>. The printed listing, the text ("256MB") and the outputs (256Mi) of the book disagree; the repo file says 256Mi.` },
+        { label: "256M instead of 256Mi", set: { base: 1000000 }, step: 4, html: `The multiplier is now 1,000,000: <b>{bytes.text}</b> bytes (before: {bytes.text.before}), exactly <b>{mb|1} MB</b>. One missing letter, about 12 MB less memory.` },
+        { label: "cpu: 1", set: { cpu: 1 }, step: 1, html: `One full core = <b>{milli.text}</b> (before: {milli.text.before}).` },
+        { label: "cpu: 250m", set: { cpu: 0.25 }, step: 1, html: `A quarter core: <b>{milli.text}</b>. Writing <code>0.25</code> or <code>250m</code> means the same; <code>m</code> is the usual style.` },
+      ],
+      whatIfReset: "Back to pod.yml: 0.5 CPU, 256Mi",
+      whatIfHint: "Pick one. The bars and the numbers change. The start is the repo's pod.yml.",
+      why: [
+        `<b>Why millicores?</b> So that small shares are whole numbers: <code>100m</code> is easier to add up than 0.1, and the smallest step is 1m.`,
+        `<b>Why Mi and not M?</b> Memory is handed out in powers of two. The binary units match what tools on the node show.`,
+      ],
+      again: [
+        { href: "#pod-yml", label: "The field table", note: "the two <code>limits</code> lines." },
+        { href: "#get", label: "kubectl get -o yaml", note: "where 0.5 comes back as <code>500m</code>." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

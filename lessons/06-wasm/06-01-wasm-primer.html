@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>06-01 · Wasm primer: the third wave</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md: blue = your app (source, images, the Wasm module), gray = plumbing (compiler, runtime), pink = the outside world, red = failure only. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 150px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    /* the three waves: my own drawing of the book's idea (each wave smaller and faster than the one before) */
+    .waves3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-items: end; margin: 6px 0 2px; }
+    .waves3 > div { border: 1.5px solid var(--plumbing); border-radius: 9px; padding: 9px 11px; background: var(--bg-raised); }
+    .waves3 > div.now { border-color: var(--workload); }
+    .waves3 b { display: block; font: 600 13.5px var(--mono); }
+    .waves3 i { display: block; font-style: normal; font-size: 12.5px; color: var(--text-dim); margin: 2px 0 6px; }
+    .waves3 span.bar { display: block; height: 10px; border-radius: 5px; background: var(--plumbing); margin: 3px 0 2px; }
+    .waves3 .now span.bar { background: var(--workload); }
+    .waves3 small { font-size: 12px; color: var(--text-dim); display: block; }
+    @media (max-width: 620px) { .waves3 { grid-template-columns: 1fr; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="06-01-wasm-primer.html">06-01 Wasm primer</a>
+  <a href="06-02-wasm-runtimes.html">06-02 Shims</a>
+  <a href="06-03-wasm-hands-on.html">06-03 Hands-on</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 06 · Lesson 01 · ~35 min</span>
+  <h1>Wasm primer: the third wave</h1>
+  <p class="lede"><b>WebAssembly (Wasm)</b> is a binary format for a virtual CPU. You compile your app <b>once</b>, and any machine with a Wasm runtime can run it, inside a sandbox that allows nothing until it is told to.
+    The book calls it the third wave of cloud computing: virtual machines, then containers, then Wasm. This lesson is what it is and what it is not; the next two run it on Kubernetes.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your app: source, images, the Wasm module</span>
+    <span class="chip c-plumbing">plumbing: compiler, Wasm runtime</span>
+    <span class="chip c-extnet">the outside world an app wants to reach</span>
+    <span class="chip c-actual">it runs</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+  </div>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="waves-flow">1. See it: one app, two hosts, two ways to ship it</h2>
+  <div class="card">
+    <div id="waves-scene"></div>
+    <p class="muted small">Two hosts with different CPUs: an x86-64 server and an ARM edge device. First the container way (steps 2–4), then the Wasm way (steps 5–10). The file name <code>app.wasm</code> and the API host are examples; the manifest line in step 9 is Spin's (the framework the book uses, lesson <a href="06-03-wasm-hands-on.html">06-03</a>).</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>A container image is machine code</h4><p>It holds programs compiled for one operating system and one CPU architecture, for example <code>linux/amd64</code>. Another CPU cannot execute them.</p></div>
+    <div class="card"><h4>A Wasm module is bytecode</h4><p>Instructions for a CPU that does not exist. A <b>Wasm runtime</b> on each host translates them to that host's real instructions. Same file everywhere.</p></div>
+    <div class="card"><h4>The runtime is also the guard</h4><p>The module can only compute. Every file, socket or clock it wants goes through the runtime, which says no unless that exact thing was granted.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="waves3" role="img" aria-label="Three waves: virtual machines, containers, WebAssembly. Each one is smaller and starts faster than the one before.">
+    <div><b>Wave 1 · Virtual machines</b><i>a whole computer in software</i><span class="bar" style="width:100%"></span><small>each carries its own operating system · starts in minutes (the book)</small></div>
+    <div><b>Wave 2 · Containers</b><i>a process with its own view of one shared kernel</i><span class="bar" style="width:38%"></span><small>megabytes · starts in seconds (the book)</small></div>
+    <div class="now"><b>Wave 3 · WebAssembly</b><i>one sandboxed module inside a runtime</i><span class="bar" style="width:8%"></span><small>kilobytes to a few megabytes · starts in milliseconds (the book)</small></div>
+  </div>
+  <p class="muted small">The bars are a sketch of "smaller", not measurements. The book's sentence: "Each wave has enabled smaller, faster, and more portable applications that can go places and do things the previous waves couldn't." (Lesson <a href="../00-containers/00-01-why-containers.html">00-01</a> told waves 1 and 2.)</p>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Containers fixed "works on my machine", but three things stayed. An image only runs on the OS and CPU it was built for. A container starts with broad access to a kernel it shares with every other container.
+      And starting one takes long enough that you keep idle copies running, just in case.</p></div>
+    <div class="card" id="history"><h4>Why it was built</h4><p>Wasm appeared in <b>2017</b> to run fast, safe code in web browsers: games, editors, video tools. It became a W3C standard and is in every major browser.
+      A browser runs code from strangers, so the format was designed to be small, quick to start, CPU-independent and locked in a sandbox. Exactly the properties a server wants too.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Serverless functions and event handlers, edge and IoT devices, and <b>plugins</b>: Envoy and Istio filters, policy engines, database extensions, where a host program runs code it does not fully trust.
+      The names you will read: "WebAssembly outside the browser", "on the server", "in the cloud", "at the edge". This module: with Kubernetes.</p></div>
+  </div>
+  <div class="callout">
+    <strong>The tweet everybody quotes</strong>
+    Docker's founder Solomon Hykes, 2019: "If Wasm+WASI existed in 2008, we wouldn't have needed to create Docker. That's how important it is. WebAssembly on the server is the future of computing. A standardized system interface was the missing link. Let's hope WASI is up to the task!"
+    He followed up: he expects Linux containers and Wasm containers to run <b>side by side</b>. That is how Kubernetes uses it: the same Pods, Deployments and Services, a different engine underneath (lesson <a href="06-02-wasm-runtimes.html">06-02</a>). Not a replacement.
+  </div>
+  <p class="muted small" id="name"><b>The name.</b> Write <b>Wasm</b>, not WASM: it is short for WebAssembly, not an acronym. (The book adds: be kind to people who get it wrong.)</p>
+  <div class="book-vs"><b>The book; today</b> The book (early 2024): "Docker has excellent support for Wasm", and Linux and Wasm containers can already run side by side in one Pod. Today: Docker Desktop's Wasm workloads are <b>deprecated</b>; its documentation says the feature
+    "will be removed in a future Docker Desktop release" and "is no longer actively maintained". On Kubernetes the same idea lives on in containerd shims (lesson <a href="06-02-wasm-runtimes.html">06-02</a>), now under the CNCF projects Spin and SpinKube.</div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="what">3. What Wasm is, piece by piece</h2>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it is</th><th>Why it is there</th><th>What it is not</th></tr>
+      <tr id="bytecode"><td>Wasm binary (<code>.wasm</code>)</td><td>A <b>binary instruction set architecture</b>, like ARM, x86, MIPS or RISC-V, but for a virtual machine. Compilers treat it as one more target: instead of "Linux on ARM" you compile to Wasm.</td>
+        <td>One artifact for every host: "build once, run everywhere".</td><td>Not a language (you write Rust, Go, C, JavaScript, Python …). Not an image with a file system: one module, no OS inside.</td></tr>
+      <tr id="runtime"><td>Wasm runtime</td><td>The program that loads a module, checks it, translates it to the host's instructions and runs it. Examples: Wasmtime, WasmEdge, Wasmer, the engine in your browser; Spin is a framework built on Wasmtime.</td>
+        <td>Hides the real CPU and OS; enforces the sandbox.</td><td>Not a hypervisor and not a container runtime: no kernel, no namespaces of its own.</td></tr>
+      <tr id="sandbox"><td>Sandbox</td><td>The module's whole world: its own block of memory and the functions it was handed. <b>Deny by default</b>: the sandbox distrusts the app; anything outside must be explicitly allowed.</td>
+        <td>Hardened for years by running untrusted code from the web, "one of the most hostile environments in the world" (the book).</td><td>Not the same guarantee as a VM boundary, and only as good as the runtime that implements it.</td></tr>
+      <tr id="wasi"><td>WASI</td><td>The <b>WebAssembly System Interface</b>: standard doors out of the sandbox, to files, clocks, random numbers, sockets, HTTP, key-value stores. <b>Capability-based</b>: the module gets handles to specific things (this folder, this host), never "the file system".</td>
+        <td>Without it a module outside the browser could only do math. Hykes's "missing link".</td><td>Not POSIX: no <code>fork</code>, no signals, no raw devices. Code that expects a full Linux needs changes.</td></tr>
+      <tr id="components"><td>Component model</td><td>A layer on top of core modules. A core module's functions pass only numbers. A <b>component</b> declares typed interfaces (strings, records, lists) in a small language called <b>WIT</b>, so components written in different languages can call each other and be composed.</td>
+        <td>Libraries and plugins across languages, without sharing memory.</td><td>Not required to run a simple module; newer than core Wasm, and tooling per language differs.</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book: "WASI Preview 2 is in development and expected to be a huge step forward." Today: it shipped as <b>WASI 0.2</b> in January 2024, built on the component model. <b>WASI 0.3</b> followed in June 2026 and makes async (streams, futures) native to components.
+    Compiler targets are named after them: <code>wasm32-wasip1</code> (the older "preview 1", core modules) and <code>wasm32-wasip2</code> (0.2, components). The book's <code>wasm32-wasi</code> is the old name of the first one and no longer exists in Rust (lesson <a href="06-03-wasm-hands-on.html">06-03</a>).</div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="versus">4. Containers vs Wasm</h2>
+  <div class="formula wrap rule" id="fit-rule">
+    <span class="eq">it runs here = <span class="s-workload" data-sym="built">what it was built for</span> matches <span class="s-plumbing" data-sym="host">what the host can execute</span></span>
+    <span class="eq">it may touch = <span class="s-extnet" data-sym="access">what the engine allows by default</span> + what you grant</span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th></th><th>Linux container</th><th>Wasm module</th><th>Source</th></tr>
+      <tr id="portability"><td>Built for</td><td>one OS + one CPU architecture (<code>linux/amd64</code>, <code>linux/arm64</code>). Multi-arch builds hide it, but you still build, store and update several images ("image sprawl")</td><td>the Wasm virtual CPU. One binary; any host with a runtime, including "exotic architectures found on IoT and edge devices"</td><td>the book: "It's a common misconception that containers are portable. They're not!"</td></tr>
+      <tr id="size"><td>Size</td><td>a hello-world: "usually several megabytes"</td><td>the book's sample image: <b>620 kB</b>. No base image, no shell, no libraries</td><td>the book, p. 134; the registry lists that image at 618,367 bytes compressed</td></tr>
+      <tr id="startup"><td>Start</td><td>"containers take seconds" (VMs: minutes)</td><td>"commonly start in around ten milliseconds or less", some "in microseconds" with the right optimizations</td><td>the book, pp. 125–126. Its general rule, not a measurement of this course</td></tr>
+      <tr id="security"><td>Isolation</td><td>kernel namespaces + cgroups (lesson <a href="../00-containers/00-03-namespaces-cgroups.html">00-03</a>): a normal process on a <b>shared kernel</b>. Starts "wide open"; you remove rights (non-root, seccomp, dropped capabilities)</td><td>the runtime's sandbox: own memory, no system calls. Starts "locked down"; you add rights (WASI capabilities)</td><td>the book: allow-by-default with a shared kernel "will always present security challenges"</td></tr>
+      <tr><td>What it can do</td><td>everything Linux can: any language, threads, processes, raw sockets, GPUs, big file systems</td><td>what WASI and the runtime offer. Good: request handlers. Weak: heavy I/O, many long-lived connections, threads, GPUs</td><td>the book: "Wasm apps cannot do everything that Linux containers can"</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book also credits the container community: "It's easier than ever to run secure containerized apps, especially on hosted Kubernetes platforms." The difference is the starting point, not that containers are unsafe.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does one file run on every CPU?</h4><p>The runtime compiles the bytecode to the host's instructions, either while loading (just in time) or ahead of time. The module never contains x86 or ARM code, so there is nothing to mismatch.</p></div>
+    <div class="card"><h4>Why is the start so fast?</h4><p>Nothing to boot and almost nothing to set up: no file system layers to mount, no network namespace, no process tree. The runtime maps the module's memory and calls a function. That is why a fresh instance <b>per request</b> is practical.</p></div>
+    <div class="card" id="scale-to-zero"><h4>What is "true scale-to-zero"?</h4><p>Zero running copies while nothing happens, and a new one when a request arrives, without the user noticing. With slow starts you keep warm copies and pay for idle. The book: Wasm cold starts "don't feel like cold starts".</p></div>
+    <div class="card" id="use-cases"><h4>Where is it a good fit?</h4><p>The book's list: event-driven architectures such as serverless functions, anything needing super-fast startup, IoT and edge computing (small devices, odd CPUs), and extensions and plugins.</p></div>
+    <div class="card"><h4>Is it faster than a container when running?</h4><p>Not as a rule. The claims are about size, start time, portability and the security default. Steady-state speed depends on the runtime and the workload; native code in a container is often as fast or faster.</p></div>
+    <div class="card"><h4>Does Wasm replace containers?</h4><p>No. The book: "the WebAssembly standards and ecosystem are still very new, and traditional Linux containers remain the best solution for many cloud apps and use cases." On Kubernetes both run next to each other.</p></div>
+  </div>
+  <div class="callout" id="not-for">
+    <strong>What Wasm is NOT for</strong>
+    The book: "containers may still be the better choice for traditional cloud apps where networking, heavy I/O, and connecting to other services are requirements."
+    In practice: long-running stateful servers (databases, message brokers), heavy multi-threaded computing, GPU work, software that needs a full POSIX system (processes, signals, arbitrary system calls), and existing apps you do not want to recompile.
+    Language support also differs: Rust, C/C++ and Go compile to Wasm well; languages with big runtimes carry their interpreter along.
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="hands-on">6. Hands-on: see "built for" with real tools</h2>
+  <p>No Wasm runtime is needed yet. You look at what your nodes can execute, what an image says it was built for, and what happens when the two do not match.</p>
+  <h3 id="node-platform">What can my nodes execute?</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get nodes -L kubernetes.io/os,kubernetes.io/arch
+<span class="out">NAME                    STATUS   ROLES           AGE   VERSION   OS      ARCH
+k8s-lab-control-plane   Ready    control-plane   2d    v1.37.0   linux   amd64
+k8s-lab-worker          Ready    &lt;none&gt;          2d    v1.37.0   linux   amd64
+k8s-lab-worker2         Ready    &lt;none&gt;          2d    v1.37.0   linux   amd64</span></pre>
+  <p class="muted small">Example output. <code>-L key,key</code>: show these node labels as columns. The kubelet sets <code>kubernetes.io/os</code> and <code>kubernetes.io/arch</code> on every node by itself. kind nodes are containers on your machine, so they report your machine's CPU: <code>amd64</code> on Intel/AMD, <code>arm64</code> on ARM.</p>
+
+  <h3 id="image-platform">What was an image built for?</h3>
+  <pre class="code"><span class="pr">$ </span>skopeo inspect --raw docker://docker.io/library/nginx:1.27 | grep -E '"(architecture|os)"'
+<span class="out">            "architecture": "amd64",
+            "os": "linux"
+            "architecture": "arm64",
+            "os": "linux"
+            …</span>
+<span class="pr">$ </span>skopeo inspect --format '{{.Os}}/{{.Architecture}}' docker://docker.io/nigelpoulton/k8sbook:wasm-0.1
+<span class="out">wasi/wasm</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Part</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>skopeo inspect</td><td>reads an image's metadata from the registry without pulling its layers (lesson <a href="../00-containers/00-02-images-registries.html">00-02</a>)</td><td>Read-only, a few kilobytes.</td></tr>
+      <tr><td>--raw</td><td>print the manifest exactly as the registry stores it</td><td>For a multi-arch image that is an <b>index</b>: a list with one entry per platform. That list is the "image sprawl" made visible.</td></tr>
+      <tr><td>--format '{{.Os}}/{{.Architecture}}'</td><td>print two fields of the image's configuration</td><td>Without <code>--format</code>: all fields as JSON.</td></tr>
+      <tr><td>docker://docker.io/…</td><td>the transport and the full image name</td><td>The second image is the book's Wasm sample: <b>one</b> entry, platform <code>wasi/wasm</code>. If skopeo refuses to choose it on a Linux host, add <code>--override-os wasi --override-arch wasm</code> before <code>inspect</code>.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output, shortened. <code>wasi/wasm</code> is what the book's <code>docker build --platform wasi/wasm</code> wrote into the image (lesson <a href="06-03-wasm-hands-on.html">06-03</a>). The book uses <code>docker inspect</code> after building; here skopeo reads the published image.</p>
+
+  <h3 id="wrong-arch">Break it → fix it: an image for the wrong CPU</h3>
+  <p class="code-label">arch-pod.yml (this lesson's file)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: arch-pod
+<span class="k">spec</span>:
+  <span class="k">nodeSelector</span>:
+    <span class="k">kubernetes.io/os</span>: linux
+  <span class="k">restartPolicy</span>: Never
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: probe
+    <span class="k">image</span>: docker.io/library/busybox:1.37
+    <span class="k">command</span>: ["sh", "-c", "uname -sm; sleep 3600"]</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f arch-pod.yml
+<span class="pr">$ </span>kubectl logs arch-pod
+<span class="out">Linux x86_64</span></pre>
+  <p class="muted small"><code>nodeSelector</code> on the kubelet's own label: only Linux nodes. <code>busybox:1.37</code> is a multi-arch image: containerd on the node picks the entry for its own platform. <code>uname -sm</code> prints kernel and machine: the container sees the host's kernel and CPU directly.</p>
+  <div class="tryit">
+    <strong>A. Force the other architecture</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl run wrong-arch --restart=Never --image=docker.io/arm64v8/busybox:1.37 -- uname -sm
+<span class="pr">$ </span>kubectl get pod wrong-arch
+<span class="out">NAME         READY   STATUS   RESTARTS   AGE
+wrong-arch   0/1     Error    0          8s</span>
+<span class="pr">$ </span>kubectl logs wrong-arch
+<span class="out">exec /bin/uname: exec format error</span></pre>
+    <code>arm64v8/busybox</code> is a repository that holds only the ARM build (on ARM nodes use <code>amd64/busybox</code> instead). The image pulls fine: a registry stores any bytes. The kernel then refuses to execute a program made for another CPU.
+    <b>Fix (the container way):</b> an image per architecture, here the multi-arch <code>library/busybox</code>. <b>Fix (the Wasm way):</b> lesson <a href="06-03-wasm-hands-on.html">06-03</a>. Clean up: <code>kubectl delete pod wrong-arch arch-pod</code>.
+    <span class="muted small">Example output; the exact wording and whether STATUS shows <code>Error</code> or <code>StartError</code> depend on the runtime version.</span>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: one source, two ways to build it, two hosts, and the door in the sandbox. Each number is a step of <a href="#waves-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Three waves: VMs, containers, Wasm. Each smaller, faster to start and more portable than the one before. Write "Wasm".</li>
+      <li>Wasm = a binary instruction set for a virtual CPU (since 2017, a W3C standard). Compile once; a <b>Wasm runtime</b> on any host runs it.</li>
+      <li>Containers are <b>not</b> portable: one image per OS and CPU architecture. A wrong one fails with <code>exec format error</code>.</li>
+      <li>The sandbox is <b>deny by default</b>; containers start open on a shared kernel. <b>WASI</b> gives capability-based access to files, network and more. Today: WASI 0.2 (components, WIT) and 0.3 (async).</li>
+      <li>The book's numbers: its sample image is 620 kB; Wasm apps commonly start in about 10 ms or less; containers in seconds.</li>
+      <li>Good for event handlers, serverless and scale-to-zero, edge, IoT, plugins. Not for heavy I/O, long-lived stateful services, GPUs, full POSIX. Containers stay.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/06-01_wasm_primer/</code></strong>
+    You read your nodes' OS and architecture, write <code>arch-pod.yml</code> and see the host's CPU from inside a container, compare a multi-arch index with the book's <code>wasi/wasm</code> image using <code>skopeo</code>,
+    and run an image built for the other CPU to get the <code>exec format error</code>. <code>check.py</code> reads the nodes and the two Pods.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 9: "WebAssembly on Kubernetes", Wasm primer (pages 123–126), and Terminology (page 297)</strong>
+    Everything in the primer is here: the three waves, the name, the history and the Hykes tweet, the instruction-set idea, the sandbox, WASI, and the security, portability and performance sections with the book's own numbers.
+    Added: the component model, today's WASI versions, the "what it is not for" list in more detail, and the hands-on with <code>skopeo</code> and a wrong-architecture image (the book's primer has no commands).
+    <p class="small"><b>Sources.</b>
+      <a href="https://webassembly.org/">webassembly.org</a> (the standard, the browsers) ·
+      <a href="https://wasi.dev/">wasi.dev</a> (WASI releases) ·
+      <a href="https://bytecodealliance.org/articles/WASI-0.3">Bytecode Alliance: WASI 0.3</a> (11 June 2026: "async is now native to WebAssembly Components"; <code>stream&lt;T&gt;</code>, <code>future&lt;T&gt;</code>) ·
+      <a href="https://component-model.bytecodealliance.org/design/why-component-model.html">component-model.bytecodealliance.org: why the component model</a> (core functions pass only integers and floats; interfaces in WIT; composition) ·
+      <a href="https://blog.rust-lang.org/2024/04/09/updates-to-rusts-wasi-targets/">Rust blog: changes to Rust's WASI targets</a> (<code>wasm32-wasip1</code>, <code>wasm32-wasip2</code>) ·
+      <a href="https://docs.docker.com/desktop/features/wasm/">docs.docker.com: Wasm workloads</a> (deprecated, "no longer actively maintained") ·
+      <a href="https://spinframework.dev/v4/http-outbound">spinframework.dev: outbound HTTP</a> ("By default, Spin components are not allowed to make outgoing HTTP requests"; <code>allowed_outbound_hosts</code>) ·
+      <a href="https://hub.docker.com/r/nigelpoulton/k8sbook/tags">Docker Hub: nigelpoulton/k8sbook</a> (tag <code>wasm-0.1</code>, platform wasi/wasm, 618,367 bytes) ·
+      <a href="https://kubernetes.io/docs/reference/labels-annotations-taints/#kubernetes-io-arch">kubernetes.io: well-known labels</a> (<code>kubernetes.io/arch</code>, <code>kubernetes.io/os</code>).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="../05-api-and-security/05-10-isolation-iam-audit.html"><small>◀ Back</small>05-10 · Isolation, IAM and security auditing</a>
+    <a class="next" href="06-02-wasm-runtimes.html"><small>Next ▶</small>06-02 · How Kubernetes runs Wasm: containerd shims and RuntimeClasses</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="06-01-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: one source → Linux images (one per CPU) or one Wasm module → an x86 server and an ARM device; the sandbox ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (builds, hosts, access) => ({ builds, hosts, access });
+    const HOSTS = { x86: { hidden: false }, arm: { hidden: false } };
+    const D = {
+      src: `${S("wl", "src/lib.rs")}           ${S("sys", "# one app, any language with a compiler")}
+
+compile for…
+  ${S("wl", "linux/amd64")}    machine code for x86-64 + Linux system calls
+  ${S("wl", "linux/arm64")}    machine code for ARM + Linux system calls
+  ${S("wl", "wasm")}           bytecode for a virtual CPU, no system calls`,
+      img: `${S("sys", "$ podman build --platform linux/amd64 -t app:1.0 .")}
+${S("wl", "app:1.0")}   os ${S("wl", "linux")}   architecture ${S("wl", "amd64")}
+
+on the x86-64 server:
+  kernel: Linux   CPU: x86-64         ${S("ok", "match → it runs")}`,
+      arm: `on the ARM edge device:
+  image:  os linux, architecture ${S("bad", "amd64")}
+  CPU:    ${S("bad", "arm64")}
+
+${S("bad", "exec /app: exec format error")}
+${S("sys", "# the kernel refuses to run instructions made for another CPU")}`,
+      multi: `${S("sys", "$ podman build --platform linux/amd64,linux/arm64 --manifest app:1.0 .")}
+${S("wl", "app:1.0")}  = an index with two images
+  linux/amd64   sha256:…a1
+  linux/arm64   sha256:…b2          ${S("sys", "# each host pulls its own")}
+
+${S("sys", "# two builds to make, store, scan and keep in step: \"image sprawl\"")}`,
+      wasm: `${S("sys", "$ cargo build --target wasm32-wasip2 --release")}
+${S("wl", "app.wasm")}
+
+00 61 73 6d                     ${S("sys", "# the first four bytes: \\0asm")}
+no x86, no ARM, no Linux inside: instructions for a stack machine
+platform label when packed as an image: ${S("wl", "wasi/wasm")}`,
+      runA: `on the x86-64 server:
+  ${S("sys", "Wasm runtime")} loads ${S("wl", "app.wasm")}
+  checks it (types, memory bounds)
+  translates bytecode → x86-64 instructions
+  calls the app's handler             ${S("ok", "it runs")}`,
+      runB: `on the ARM edge device:
+  ${S("sys", "Wasm runtime")} loads the ${S("ok", "same")} ${S("wl", "app.wasm")}
+  translates bytecode → ARM instructions
+  calls the app's handler             ${S("ok", "it runs")}
+
+builds: ${S("ok", "1")}    hosts: ${S("ok", "any with a runtime")}`,
+      deny: `${S("wl", "app.wasm")}:  GET https://api.example.com/data
+${S("sys", "runtime")}:   is this host on the app's allow list?
+           allowed_outbound_hosts = []          ${S("bad", "no")}
+${S("bad", "→ the call fails inside the app: denied")}
+
+${S("sys", "# a container would have just connected: its network is open by default")}`,
+      grant: `${S("sys", "# spin.toml, the app's manifest")}
+[component.app]
+${S("ok", 'allowed_outbound_hosts = ["https://api.example.com"]')}
+
+${S("wl", "app.wasm")}:  GET ${S("ext", "https://api.example.com/data")}     ${S("ok", "200")}
+${S("wl", "app.wasm")}:  GET https://other.example.org/       ${S("sys", "still denied")}`,
+      cold: `request 1 arrives   → new instance → handler → response → instance gone
+request 2 arrives   → new instance → handler → response → instance gone
+
+idle:  ${S("ok", "0 instances")}
+start: around 10 ms or less  ${S("sys", "(the book's rule of thumb)")}`,
+    };
+    K8sLab.scene($("waves-scene"), {
+      id: "waves", label: "Source code and a compiler; two Linux images and one Wasm module; an x86-64 server and an ARM edge device, each with a container and a Wasm runtime; an outside API",
+      size: { w: 636, h: 600 }, narrow: { layout: "column", gap: 92, collapse: true }, labelFit: "wrap",
+      groups: [
+        { id: "x86", label: "x86-64 server", members: ["cA", "rtA"], narrow: { label: "x86-64" } },
+        { id: "arm", label: "ARM edge device", members: ["rtB", "cB"], narrow: { label: "ARM" } },
+      ],
+      nodes: [
+        { id: "src", x: 200, y: 56, kind: "workload", icon: "doc", label: "Source code", sub: "your app", labelAt: "left" },
+        { id: "comp", x: 420, y: 56, kind: "plumbing", icon: "tool", label: "Compiler", sub: "picks a target", labelAt: "right" },
+        { id: "imgA", x: 80, y: 190, kind: "workload", icon: "image", label: "Image", sub: "linux/amd64" },
+        { id: "wasm", x: 318, y: 190, kind: "workload", icon: "image", label: "app.wasm", sub: "bytecode", badgeAt: [0, 76] },
+        { id: "imgB", x: 556, y: 190, kind: "workload", icon: "image", label: "Image", sub: "linux/arm64" },
+        { id: "cA", x: 80, y: 400, kind: "workload", icon: "container", label: "Container", sub: "amd64 code", badgeAt: [0, 76] },
+        { id: "rtA", x: 232, y: 400, kind: "plumbing", icon: "runtime", label: "Wasm runtime", sub: "sandbox", badgeAt: [0, 76] },
+        { id: "rtB", x: 404, y: 400, kind: "plumbing", icon: "runtime", label: "Wasm runtime", sub: "sandbox", badgeAt: [0, 76] },
+        { id: "cB", x: 556, y: 400, kind: "workload", icon: "container", label: "Container", sub: "needs arm64", badgeAt: [0, 76] },
+        { id: "res", x: 311, y: 556, kind: "extnet", icon: "cloud", label: "Outside API", sub: "api.example.com", labelAt: "right" },
+      ],
+      wires: [
+        { id: "s-c", from: "src", to: "comp" },
+        { id: "c-a", from: "comp", to: "imgA", via: [[420, 120], [80, 120]] },
+        { id: "c-w", from: "comp", to: "wasm", via: [[420, 120], [318, 120]] },
+        { id: "c-b", from: "comp", to: "imgB", via: [[420, 120], [556, 120]] },
+        { id: "a-cA", from: "imgA", to: "cA" },
+        { id: "a-cB", from: "imgA", to: "cB", via: [[80, 290], [556, 290]], labelAt: 0.5, labelOffset: [0, -12] },
+        { id: "b-cB", from: "imgB", to: "cB" },
+        { id: "w-rA", from: "wasm", to: "rtA" },
+        { id: "w-rB", from: "wasm", to: "rtB" },
+        { id: "rA-res", from: "rtA", to: "res", via: [[311, 400]], labelAt: 0.75, labelOffset: [36, 0] },
+      ],
+      packets: {
+        build: { kind: "plumbing", label: "a build" },
+        art: { kind: "workload", label: "the artifact travels to a host" },
+        call: { kind: "extnet", label: "a call out of the sandbox" },
+      },
+      metrics: [
+        { id: "builds", label: "Builds to keep" },
+        { id: "hosts", label: "Hosts it runs on", kind: "actual" },
+        { id: "access", label: "Default access" },
+      ],
+      detailTitle: "What happens", detailClass: "wire",
+      state: { nodes: { imgA: hide, imgB: hide, wasm: hide, cA: hide, cB: hide, rtA: hide, rtB: hide, res: hide }, wires: { "a-cB": hide }, groups: HOSTS },
+      steps: [
+        { name: "Source", title: "One app, and a choice of target",
+          body: ["You write the app once. A compiler turns it into something a machine can execute.", "The <b>target</b> decides which machine: Linux on x86-64, Linux on ARM, or Wasm.", "Two hosts are waiting: an x86-64 server and a small ARM device at the edge."],
+          metrics: nums(0, "–", "–"), detail: D.src,
+          state: { focus: ["src", "comp"], flows: [{ wire: "s-c", packet: "build", count: 1, period: 2.4 }] } },
+        { name: "Image", title: "The container way: an image for linux/amd64",
+          body: ["You build a container image on your x86-64 machine. Inside: programs made of x86-64 instructions that call the Linux kernel.", "The x86-64 server pulls it and starts a container: an ordinary process on the host's kernel.", "It starts with broad access: any outbound connection, most system calls."],
+          changes: [["+", "image <code>linux/amd64</code>"], ["+", "a container on the x86-64 server"]],
+          metrics: nums(1, "1 of 2", "open"), detail: D.img,
+          state: { focus: ["comp", "imgA", "cA"], nodes: { imgA: show, cA: { hidden: false, badge: "runs", badgeTone: "actual" } },
+            cycle: 6, flows: [{ wire: "c-a", packet: "build", once: true, period: 1.4 }, { wire: "a-cA", packet: "art", once: true, delay: 1.5, period: 1.4 }] } },
+        { name: "ARM host", tag: "problem", title: "Break it: the same image on the ARM device",
+          body: ["The ARM device pulls the same image. A registry stores any bytes, so the pull works.", "Starting it fails: <code>exec format error</code>. An ARM CPU cannot execute x86-64 instructions.", "The book: \"It's a common misconception that containers are portable. They're not!\" Every container is built for a single OS and architecture."],
+          changes: [["!", "container on ARM: <code>exec format error</code>"]],
+          metrics: nums(1, { value: "1 of 2", tone: "fail" }, "open"), detail: D.arm,
+          state: { focus: ["imgA", "cB"], nodes: { imgA: show, cA: { hidden: false, badge: "runs", badgeTone: "actual" }, cB: { hidden: false, tone: "fail", badge: "exec format error", badgeTone: "fail" } },
+            groups: { ...HOSTS, arm: { hidden: false, tone: "fail" } }, wires: { "a-cB": { hidden: false, tone: "fail", cut: true, label: "amd64 → arm64" } } } },
+        { name: "2nd image", tag: "fix", title: "Fix, the container way: build it again for arm64",
+          body: ["You build a second image for <code>linux/arm64</code> and publish both under one name (a multi-arch index). Each host pulls its own.", "It works, and it is an overhead: two builds to make, store, scan and update.", "The book's author keeps an ARM and an AMD64 image for most sample apps, and sometimes forgets one: then the examples fail for half the readers."],
+          changes: [["+", "image <code>linux/arm64</code>"], ["~", "Builds to keep 1 → 2"]],
+          metrics: nums(2, "2 of 2", "open"), detail: D.multi,
+          state: { focus: ["comp", "imgA", "imgB", "cA", "cB"], nodes: { imgA: show, imgB: show, cA: { hidden: false, badge: "runs", badgeTone: "actual" }, cB: { hidden: false, sub: "arm64 code", badge: "runs", badgeTone: "actual" } },
+            flows: [{ wire: "c-b", packet: "build", count: 1, period: 3 }, { wire: "b-cB", packet: "art", count: 1, period: 3, phase: 0.5 }, { wire: "a-cA", packet: "art", count: 1, period: 3 }] } },
+        { name: "Wasm", title: "The Wasm way: compile once, to bytecode",
+          body: ["Now the target is <b>Wasm</b>: a binary instruction set for a virtual CPU, like ARM or x86 but for no real chip.", "The result is one small file, <code>app.wasm</code>. No operating system, no libraries, no shell inside.", "By itself it runs nowhere: it needs a <b>Wasm runtime</b> on the host."],
+          changes: [["+", "<code>app.wasm</code>: one binary"]],
+          metrics: nums(1, "–", "–"), detail: D.wasm,
+          state: { focus: ["src", "comp", "wasm"], nodes: { wasm: { hidden: false, badge: "wasi/wasm", badgeTone: "workload" } },
+            flows: [{ path: ["s-c", "c-w"], packet: "build", count: 1, period: 2.6 }] } },
+        { name: "Run x86", title: "A Wasm runtime runs it on the x86-64 server",
+          body: ["The runtime loads the module, checks it, and translates the bytecode into x86-64 instructions.", "The app runs <b>inside the runtime's sandbox</b>: its own memory and the functions it was handed. Nothing else.", "Default access is the opposite of a container's: everything denied."],
+          changes: [["+", "Wasm runtime on the x86-64 server"]],
+          metrics: nums(1, "1 of 2", "locked"), detail: D.runA,
+          state: { focus: ["wasm", "rtA"], nodes: { wasm: show, rtA: { hidden: false, badge: "runs app.wasm", badgeTone: "actual" } },
+            flows: [{ wire: "w-rA", packet: "art", count: 1, period: 2.4 }] } },
+        { name: "Run ARM", title: "The same file on the ARM device",
+          body: ["The ARM device has a Wasm runtime too. It gets the <b>same</b> <code>app.wasm</code>, byte for byte.", "Its runtime translates the bytecode into ARM instructions. No second build.", "This is the \"build once, run everywhere\" promise. Runtimes exist even for the unusual CPUs in IoT devices."],
+          changes: [["~", "Hosts 1 of 2 → 2 of 2, still 1 build"]],
+          metrics: nums(1, "2 of 2", "locked"), detail: D.runB,
+          state: { focus: ["wasm", "rtA", "rtB"], nodes: { wasm: show, rtA: { hidden: false, badge: "runs app.wasm", badgeTone: "actual" }, rtB: { hidden: false, badge: "runs app.wasm", badgeTone: "actual" } },
+            flows: [{ wire: "w-rA", packet: "art", count: 1, period: 2.4 }, { wire: "w-rB", packet: "art", count: 1, period: 2.4, phase: 0.5 }] } },
+        { name: "Denied", tag: "problem", title: "Break it: the app calls out, and nothing was granted",
+          body: ["The app wants data from another API. It asks the runtime; there is no other way out of the sandbox.", "Nobody granted that host. The runtime refuses, and the call fails inside the app.", "Not a bug in the platform: <b>deny by default</b>. The sandbox distrusts the app. A container would have connected without asking."],
+          changes: [["!", "outbound call: denied"]],
+          metrics: nums(1, "2 of 2", { value: "denied", tone: "fail" }), detail: D.deny,
+          state: { focus: ["rtA", "res"], nodes: { wasm: show, rtB: show, rtA: { hidden: false, tone: "fail", badge: "not allowed", badgeTone: "fail" }, res: show },
+            wires: { "rA-res": { tone: "fail", cut: true, label: "denied" } } } },
+        { name: "Grant", tag: "fix", title: "Fix: grant exactly that capability",
+          body: ["You name the host in the app's manifest. The runtime now hands the module a door to that one host.", "This is <b>WASI</b>, the WebAssembly System Interface: standard, <b>capability-based</b> doors to files, network, clocks, key-value stores.", "Any other host is still denied. You add rights one by one, instead of removing them one by one."],
+          changes: [["~", "allowed hosts: none → api.example.com"]],
+          metrics: nums(1, "2 of 2", "1 host"), detail: D.grant,
+          state: { focus: ["rtA", "res"], nodes: { wasm: show, rtB: show, rtA: { hidden: false, badge: "1 host allowed", badgeTone: "actual" }, res: show }, wires: { "rA-res": { label: "WASI" } },
+            flows: [{ wire: "rA-res", packet: "call", count: 2, period: 2.4 }] } },
+        { name: "Cold start", tag: "idea", title: "Key idea: so cheap to start that nothing has to idle",
+          body: ["Starting an instance means mapping some memory and calling a function. The book: commonly around ten milliseconds or less.", "So a runtime can create a fresh instance <b>for each request</b> and throw it away after.", "No warm copies waiting: true <b>scale to zero</b>. This is why serverless and event handlers are the first use cases."],
+          metrics: nums(1, "2 of 2", "1 host"), detail: D.cold,
+          state: { focus: ["rtA", "rtB"], nodes: { wasm: show, res: show, rtA: { hidden: false, badge: "per request", badgeTone: "actual" }, rtB: { hidden: false, badge: "per request", badgeTone: "actual" } },
+            flows: [{ wire: "w-rA", packet: "art", count: 3, period: 1.6, spread: 1 }, { wire: "w-rB", packet: "art", count: 3, period: 1.6, spread: 1, phase: 0.3 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "06-01");
+
+  /* ── 4. containers vs Wasm: a "👁 See it" explainer (figure kind "html") ──
+     host = the node's CPU · built = the CPU the Linux image was built for · need = what the app does ("handler", "outbound", "posix") · grant = 1 when the outbound host was granted */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const NEED = { handler: "answer HTTP requests", outbound: "call another API", posix: "fork processes, use a GPU" };
+    const model = (S) => {
+      const cArch = S.built === S.host;
+      const container = { ok: cArch, why: cArch ? "runs: built for this CPU, and Linux allows the rest" : `exec format error: built for ${S.built}, host is ${S.host}` };
+      const wOk = S.need === "handler" || (S.need === "outbound" && Boolean(S.grant));
+      const wasm = { ok: wOk, why: S.need === "posix" ? "cannot: no processes, no GPU in the sandbox" : S.need === "outbound" && !S.grant ? "starts, but the call is denied: not granted" : S.need === "outbound" ? "runs: that one host was granted" : "runs: any CPU, nothing more needed" };
+      return { container, wasm };
+    };
+    const word = (ok) => (ok ? "runs" : "fails");
+    K8sLab.explain($("fit-rule"), {
+      says: `Two questions decide whether a packaged app works on a host: can the host <b>execute</b> what you built, and is the app <b>allowed</b> to do what it tries. Containers and Wasm answer both in opposite ways.`,
+      readAloud: [
+        ["it runs here when", { say: "what it was built for", key: "built" }, "matches", { say: "what the host can execute", key: "host" }],
+        ["it may touch", { say: "what the engine allows by default", key: "access" }, "plus what you grant"],
+      ],
+      symbolsTitle: "Parts",
+      symbols: [
+        { symbol: P("workload", "built for"), name: "the artifact's platform", key: "built", means: "A Linux image: an OS and a CPU, such as <code>linux/amd64</code>. A Wasm module: always the Wasm virtual CPU.", example: "linux/amd64 · wasi/wasm" },
+        { symbol: P("plumbing", "host"), name: "what executes it", key: "host", means: "For a container: the node's real kernel and CPU. For Wasm: a Wasm runtime, which exists for every common CPU.", example: "arm64 node" },
+        { symbol: P("extnet", "default"), name: "the starting point", key: "access", means: "Container: allowed unless you remove it. Wasm: denied unless you grant it (a WASI capability).", example: "outbound HTTP" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> a container fails at <i>execute</i> when the CPU is wrong; a Wasm module fails at <i>allowed</i> when it wants something outside its sandbox.`,
+      parts: [
+        { key: "built", fig: "built", means: "Decided at build time.", depends: "your compiler target" },
+        { key: "host", fig: "built", means: "Decided by where the scheduler puts it.", depends: "the node" },
+        { key: "access", fig: "access", means: "Decided by the engine's default and your settings.", depends: "kernel features or WASI grants" },
+      ],
+      figureTitle: "Same app, both ways",
+      figure: { kind: "html", label: "Two cards, a Linux container and a Wasm module, compared on what they were built for, size, start, isolation and whether this app runs on this host",
+        data: () => ({ host: "amd64", built: "amd64", need: "handler", grant: 0 }), stages: ["built", "size", "start", "access", "verdict"], digits: 0,
+        render: (S, shown, h) => {
+          const M = model(S);
+          const lines = (all) => all.slice(0, Math.min(shown, 4));
+          const cState = shown >= 5 ? (M.container.ok ? "in" : "bad") : shown >= 1 && S.built !== S.host ? "bad" : "";
+          const wState = shown >= 5 ? (M.wasm.ok ? "in" : "bad") : "";
+          return h.cmd(`host CPU: ${S.host} · the app wants to: ${NEED[S.need]}`)
+            + h.cards([
+              h.card({ fig: "built access", at: 1, title: "Linux container", kind: "workload", state: cState, lines: lines([
+                `built for: linux/${S.built}${S.built !== S.host ? " ≠ host" : ""}`, "size: megabytes (the book)", "start: seconds (the book)", "isolation: shared kernel, starts open" ]),
+                note: shown >= 5 ? M.container.why : "" }),
+              h.card({ fig: "built access", at: 1, title: "Wasm module", kind: "workload", state: wState, lines: lines([
+                "built for: wasm (any host CPU)", "size: 620 kB (the book's image)", "start: ~10 ms or less (the book)", `isolation: sandbox, starts locked${S.need === "outbound" ? (S.grant ? " · 1 host granted" : " · nothing granted") : ""}` ]),
+                note: shown >= 5 ? M.wasm.why : "" }),
+            ])
+            + (shown >= 5 ? h.out({ fig: "verdict", at: 5, tone: M.container.ok && M.wasm.ok ? "" : M.container.ok || M.wasm.ok ? "plain" : "bad",
+              html: `container: <b>${word(M.container.ok)}</b> · Wasm: <b>${word(M.wasm.ok)}</b>`, note: h.esc(`on ${S.host}, to ${NEED[S.need]}`) }) : "");
+        },
+        values: (S, base) => { const M = model(S), B = model(base); return { cwhy: M.container.why, wwhy: M.wasm.why, c: word(M.container.ok), w: word(M.wasm.ok), "c.before": word(B.container.ok), "w.before": word(B.wasm.ok), host: S.host }; },
+        results: (S, base) => { const M = model(S), B = base ? model(base) : null; return [
+          { label: "container", kind: M.container.ok ? "actual" : "fail", value: word(M.container.ok), before: B && B.container.ok !== M.container.ok ? word(B.container.ok) : undefined },
+          { label: "Wasm", kind: M.wasm.ok ? "actual" : "fail", value: word(M.wasm.ok), before: B && B.wasm.ok !== M.wasm.ok ? word(B.wasm.ok) : undefined }]; } },
+      steps: [
+        { stage: "built", title: "Built for", html: `The image carries code for one CPU. The module carries bytecode for none.` },
+        { stage: "size", title: "Size", html: `No base image, no shell, no libraries in the module.` },
+        { stage: "start", title: "Start", html: `Nothing to mount or boot: the runtime maps memory and calls a function.` },
+        { stage: "access", title: "Isolation", html: `A process on a shared kernel that starts open, or a sandbox that starts locked.` },
+        { stage: "verdict", title: "Verdict", html: `Container: <b>{c}</b> ({cwhy}). Wasm: <b>{w}</b> ({wwhy}).` },
+      ],
+      whatIf: [
+        { label: "the node is ARM (arm64)", set: { host: "arm64" }, step: 4, html: `Container: <b>{c}</b> (before: {c.before}): {cwhy}. Wasm: <b>{w}</b>, unchanged file. Scene step 3.` },
+        { label: "ARM node + a second image built for arm64", set: { host: "arm64", built: "arm64" }, step: 4, html: `Container: <b>{c}</b> again, at the price of a second build. Scene step 4.` },
+        { label: "the app calls another API (nothing granted)", set: { need: "outbound" }, step: 4, html: `Container: <b>{c}</b>: its network is open by default. Wasm: <b>{w}</b> (before: {w.before}): {wwhy}. Scene step 8.` },
+        { label: "the app calls another API, host granted", set: { need: "outbound", grant: 1 }, step: 4, html: `Wasm: <b>{w}</b>: {wwhy}. Scene step 9.` },
+        { label: "the app forks processes and uses a GPU", set: { need: "posix" }, step: 4, html: `Container: <b>{c}</b>. Wasm: <b>{w}</b>: {wwhy}. This is the "not for" list: keep such apps in containers.` },
+      ],
+      whatIfReset: "Back to an x86-64 node and a request handler",
+      whatIfHint: "Pick one. A red card is the side that fails; its note says why.",
+      why: [
+        `<b>Why do containers start open?</b> A container is a normal Linux process with a restricted view (lesson 00-03). Linux allows a process a lot unless told otherwise.`,
+        `<b>Why can Wasm start locked?</b> A module has no way to make a system call. Everything outside its memory is a function the runtime chose to give it.`,
+        `<b>Why not always Wasm, then?</b> The same wall that keeps it safe keeps it from doing everything Linux can. The book: "Wasm apps cannot do everything that Linux containers can."`,
+      ],
+      again: [
+        { href: "#waves-3", label: "Scene, step 3", note: "the amd64 image on the ARM device." },
+        { href: "#waves-8", label: "Scene, step 8", note: "the denied call." },
+        { href: "../00-containers/00-03-namespaces-cgroups.html", label: "00-03 Namespaces and cgroups", note: "what a container's isolation is made of." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

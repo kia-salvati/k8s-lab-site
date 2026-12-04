@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01-02 · Architecture: control plane and worker nodes</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. One choice made here: the scheduler is purple, like the controllers. It is a watch loop that
+       changes state (it assigns Pods to nodes). The kubelet and the runtime stay gray: they carry out what was decided. */
+    #map + p + .card .anatomy { grid-template-columns: minmax(0, 1fr); }
+    .map-note { font-size: 13.5px; color: var(--text-dim); margin: 8px 2px 0; }
+    .an-box .where { font: 11.5px var(--mono); color: var(--text-dim); }
+    .fail-table td:first-child { font-weight: 700; white-space: nowrap; }
+    .ports td:nth-child(2), .ports th:nth-child(2) { font-family: var(--mono); white-space: nowrap; }
+    .wire { min-height: 196px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }   /* a rule written in words: smaller than a math formula */
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="01-01-primer.html">01-01 Primer</a>
+  <a href="01-02-architecture.html">01-02 Architecture</a>
+  <a href="01-03-declarative-model.html">01-03 Declarative model</a>
+  <a href="01-04-cluster-kind.html">01-04 kind cluster</a>
+  <a href="01-05-cluster-cloud.html">01-05 Cloud clusters</a>
+  <a href="01-06-kubectl-kubeconfig.html">01-06 kubectl</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 01 · Lesson 02 · ~45 min</span>
+  <h1>Architecture: control plane and worker nodes</h1>
+  <p class="lede">A Kubernetes cluster is a few machines with two jobs. The <b>control plane</b> decides. The <b>worker nodes</b> run your apps.
+    Eight small programs do all of it, and every one of them talks only to the <b>API server</b>.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: containers, Pods</span>
+    <span class="chip c-spec">desired state: the YAML you write</span>
+    <span class="chip c-actual">actual state: running, Ready</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: controllers, the scheduler</span>
+    <span class="chip c-plumbing">plumbing: API server, etcd, kubelet, runtime, settings</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 2, "Kubernetes principles of operation", first half: the cluster, the control plane, the worker nodes.
+    The second half of that chapter (the declarative model, Pods, Deployments, Services) is the next lesson.</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="map">1. See it: the map of a cluster</h2>
+  <p>Kubernetes is two things at once: a <b>cluster</b> (machines that give CPU and memory to apps) and an <b>orchestrator</b> (software that deploys and manages those apps).
+    A machine in the cluster is a <b>node</b>. There are two kinds.</p>
+
+  <div class="card" data-anim>
+    <div class="anatomy">
+      <div class="an-box c-plumbing a" style="--i:0">
+        <b>Control plane node</b>
+        <p>The brains. Decides what runs where. Linux only.</p>
+        <div class="an-row">
+          <div class="an-box c-plumbing a" style="--i:1"><b>API server</b><p>the front door: every request goes through it</p></div>
+          <div class="an-box c-plumbing a" style="--i:2"><b>etcd</b><p>the cluster store: the only place state is kept</p></div>
+          <div class="an-box c-controller a" style="--i:3"><b>Scheduler</b><p>picks a node for each new Pod</p></div>
+          <div class="an-box c-controller a" style="--i:4"><b>Controller manager</b><p>runs the controllers: the loops that fix differences</p></div>
+          <div class="an-box c-controller a" style="--i:5"><b>Cloud controller manager</b><p>cloud clusters only: load balancers, instances, routes</p></div>
+        </div>
+      </div>
+      <div class="an-box c-plumbing a" style="--i:6">
+        <b>Worker node</b>
+        <p>The muscle. Runs your apps. Linux or Windows.</p>
+        <div class="an-row">
+          <div class="an-box c-plumbing a" style="--i:7"><b>kubelet</b><p>the node's agent: watches the API server, reports back</p></div>
+          <div class="an-box c-plumbing a" style="--i:8"><b>Runtime</b><p>containerd: pulls images, starts and stops containers</p></div>
+          <div class="an-box c-plumbing a" style="--i:9"><b>kube-proxy</b><p>makes Service addresses reach Pods</p></div>
+          <div class="an-box c-workload a" style="--i:10"><b>Pods</b><p>your app's containers, wrapped</p></div>
+        </div>
+      </div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="map-note">A control plane node is a node too: it also runs a kubelet, a runtime and kube-proxy. Both kinds can be physical servers, virtual machines or cloud instances,
+      on ARM or AMD64 (x86-64). One cluster can mix Linux and Windows workers; the scheduler sends each app to a node that can run it.</p>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h4>How many control plane nodes?</h4><p><b>1</b> for a lab. <b>3 or 5</b> in production, spread over availability zones, so the cluster survives a lost machine or zone.
+      Every control plane node runs <b>every</b> control plane service. Why odd numbers: <a href="#quorum">section 5</a>.</p></div>
+    <div class="card"><h4>Where do my apps run?</h4><p>On <b>worker nodes</b>. Dev and test clusters often let apps run on control plane nodes too.
+      Production keeps them off, so the control plane has all its CPU and memory for running the cluster. The lock is a <b>taint</b> on the node (<a href="#apply-6">scene, step 6</a>).</p></div>
+    <div class="card"><h4>How many workers?</h4><p>As many as your apps need: from 1 to thousands. Adding a node = more CPU and memory for Pods. Kubernetes spreads apps over nodes and failure zones.</p></div>
+  </div>
+  <div class="book-vs"><b>The book; here</b> The book's Figure 2.1 draws 3 control plane nodes and 3 workers. Here the lab cluster is <b>1 control plane node and 2 workers</b>
+    (it fits in about 2 GiB of RAM). The parts are the same; only the count differs.</div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="apply-flow">2. See it: one <code>kubectl apply</code>, from YAML to running Pods</h2>
+  <p>You hand Kubernetes a file that says "10 copies of this app". Watch who does what. Nine steps to <b>Running</b>, then one way it gets stuck, and two fixes.</p>
+  <div class="card">
+    <div id="apply-scene"></div>
+    <p class="muted small">The file is the book's <code>deploy.yml</code> (chapter 6), shortened. <b>The book; here:</b> the book's printed file shows no CPU request (its repo copy sets a CPU <b>limit</b> of 0.1, and Kubernetes uses a limit as the request when none is written: <a href="../02-workloads/02-07-deployments-scale.html">lesson 02-07</a>); here the request is written out,
+      <code>cpu: 100m</code>, so you can see the number the scheduler counts. <b>Imagined, to keep the numbers small:</b> each worker has <b>1 CPU</b> for Pods, like a small cloud VM,
+      and the scheduler splits the Pods 5 + 5. Your kind cluster reports other numbers: see the box below.</p>
+  </div>
+  <div class="callout warn" id="kind-cpu">
+    <strong>The picture says 1 CPU per worker. Your kind cluster will not.</strong>
+    <p>A kind node is a <b>container</b>, not a machine. Its kubelet looks around, sees <b>all</b> of your computer's CPUs, and reports them as its own.
+      On an 8-CPU computer, each of the 3 nodes says "8 CPUs": 24 on paper, 8 real cores, shared.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl get nodes -o custom-columns=NODE:.metadata.name,CPU:.status.allocatable.cpu
+<span class="out">NODE                    CPU
+k8s-lab-control-plane   8
+k8s-lab-worker          8
+k8s-lab-worker2         8</span></pre>
+    <p class="muted small">Example output from a computer with 8 CPUs. Yours shows your own CPU count, three times.
+      One node only: <code>kubectl get node &lt;name&gt; -o jsonpath='{.status.allocatable.cpu}'</code>. Everything about it: <code>kubectl describe node &lt;name&gt;</code>, block <code>Allocatable</code>.</p>
+    <div class="formula wrap rule"><span class="eq">a Pod fits on a node when: its <span class="s-spec">request</span> ≤ <span class="s-plumbing">allocatable</span> − <span class="s-spec">requests already on the node</span></span></div>
+    <p><b>Allocatable</b> = what the node offers to Pods (its capacity minus what is set aside for the system). The scheduler does this subtraction with <b>requests</b> only.
+      It never looks at real usage: a node of idle Pods that requested everything is <b>full</b>; a node of busy Pods that requested nothing looks <b>empty</b>.
+      So on kind the scheduler happily hands out the same cores three times. That is fine for a lab and wrong for capacity planning.
+      On a cloud cluster each node is its own VM, and the numbers are real. Try it: <a href="#break-it">break-it C</a>.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Hub and spokes</h4><p>Look at the wires. <b>Every</b> one ends at the API server. The scheduler never calls a kubelet. A controller never opens etcd.
+      They all read and write objects through one door.</p></div>
+    <div class="card"><h4>Nobody gives orders</h4><p>No step says "start a container on worker 1". Each program <b>watches</b> the API server for objects it cares about,
+      does its small job, and writes the result back. The next program sees that and does its job.</p></div>
+    <div class="card"><h4>The loops never stop</h4><p>After <a href="#apply-9">step 9</a> nothing is "finished". The controllers keep comparing desired with actual.
+      Kill a Pod and steps 5 to 9 run again, by themselves.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>You had 40 containers and 6 servers. <b>You</b> chose which server runs what, wrote SSH scripts to start them,
+      and got paged at night when a server died. Every team wrote its own half-working scheduler in bash.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p><b>Split deciding from doing.</b> A few machines hold the plan and make decisions (control plane).
+      Many machines only carry them out (workers). You can lose a worker and the plan is intact. You can add 100 workers without touching the brains.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p><b>Everywhere.</b> A 3-node lab cluster, a cluster you install with kubeadm, and a managed cloud cluster (GKE, EKS, AKS, LKE) all have these same parts.
+      On a managed cluster the cloud runs the control plane for you: you see only the API endpoint and your workers.</p></div>
+  </div>
+  <div class="callout why">
+    <strong>Why one front door?</strong>
+    One place to check who you are and what you may do. One place where state changes, so one history of every change. And any part can be replaced
+    (another scheduler, another runtime, your own controller) as long as it speaks to the API server. That is how the whole ecosystem plugs in.
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="control-plane">4. The control plane, part by part</h2>
+  <p>Each part answers the five questions: what it is, why it was built, where it runs, how it works, what it is <b>not</b> for.</p>
+  <p class="muted small" id="naming"><b>"Control plane", not "master".</b> Old articles and old clusters call these nodes <i>masters</i>. The book follows the
+    <a href="https://inclusivenaming.org/">Inclusive Naming Initiative</a>'s guidelines (avoid harmful terms), and so does Kubernetes: the word is <b>control plane</b>,
+    and the node label is <code>node-role.kubernetes.io/control-plane</code> (the old <code>…/master</code> label is gone from current clusters). You will still meet "master" in old output and blog posts: same thing.</p>
+  <div class="pair">
+    <div class="card comp c-plumbing" id="api-server">
+      <h4>API server <code>kube-apiserver · port 6443</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The front end of Kubernetes. A REST API over HTTPS. <b>All</b> requests to read or change the cluster go through it: yours, and those of every other part.</dd>
+        <dt>Why built</dt><dd>So there is one guarded door. Each request passes three gates: <b>authentication</b> (who are you?), <b>authorization</b> (may you do this?), <b>admission</b> (do the cluster's policies allow it? Plug-ins may adjust the object, then check it).</dd>
+        <dt>Where</dt><dd>On every control plane node. It keeps no state of its own, so three copies behind a load balancer all answer.</dd>
+        <dt>How</dt><dd>Validates the object, writes it to etcd, answers. Then it tells everyone who is <b>watching</b> that kind of object: a watch is one long HTTP request that streams every change.</dd>
+        <dt>Not for</dt><dd>Deciding or doing. It starts no containers and picks no nodes. It is a strict clerk with a database.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="etcd">
+      <h4>Cluster store <code>etcd · ports 2379, 2380</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A distributed key-value database. It holds the desired state and the status of every object. The <b>only</b> stateful part of the control plane.</dd>
+        <dt>Why built</dt><dd>A cluster's brain must survive a dead machine and never disagree with itself. etcd copies every write to its replicas with the <b>Raft</b> consensus algorithm: a write counts only when a majority has it.</dd>
+        <dt>Where</dt><dd>Usually one replica on every control plane node. Very large, busy clusters run etcd on its own machines for speed.</dd>
+        <dt>How</dt><dd>One replica is the leader and orders the writes. Objects live under keys such as <code>/registry/deployments/default/hello-deploy</code>. Only the API server talks to it.</dd>
+        <dt>Not for</dt><dd>Your app's data. And replicas are <b>not a backup</b>: a bad delete is copied to all of them at once. You still need snapshots (<code>etcdctl snapshot save</code>) and a tested restore: lesson <a href="../07-beyond-the-book/07-13-node-maintenance.html#backup">07-13</a>.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller" id="controller-manager">
+      <h4>Controllers <code>kube-controller-manager · port 10257</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>A <b>controller</b> is a background watch loop that compares observed state with desired state and fixes the difference. The <b>controller manager</b> is one program that starts and runs dozens of them: Deployment, ReplicaSet, StatefulSet, Node, Job…</dd>
+        <dt>Why built</dt><dd>Self-healing, scaling and rollouts without a human. Ask for 3 replicas: a controller makes sure 3 healthy ones exist, and acts when they don't.</dd>
+        <dt>Where</dt><dd>On every control plane node, but only <b>one copy is active</b>. The copies elect a leader; the others wait.</dd>
+        <dt>How</dt><dd>Each controller watches its own kind of object through the API server and writes other objects: the Deployment controller writes ReplicaSets, the ReplicaSet controller writes Pods.</dd>
+        <dt>Not for</dt><dd>Starting containers. A controller only creates and edits <b>objects</b>. Making them real is the kubelet's job.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller" id="scheduler">
+      <h4>Scheduler <code>kube-scheduler · port 10259</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>It watches for new Pods that have no node, and assigns each to a healthy node.</dd>
+        <dt>Why built</dt><dd>Placing work by hand does not scale, and a wrong choice wastes or overloads machines.</dd>
+        <dt>Where</dt><dd>On every control plane node; one active leader, like the controller manager.</dd>
+        <dt>How</dt><dd><b>Filter</b>: drop nodes that cannot run the Pod (taints, affinity and anti-affinity rules, a host port already in use, not enough free CPU or memory; all of them in lesson <a href="../07-beyond-the-book/07-06-scheduling.html">07-06</a>).
+          <b>Score</b>: rank the rest (already has the image? how much CPU and memory is free? how many Pods run there?). Most points wins. <b>Bind</b>: write the node's name into the Pod.</dd>
+        <dt>Not for</dt><dd>Starting the Pod, or moving it later. It decides once. And it counts <b>requests</b> against the node's <b>allocatable</b>, not what the node is really using (<a href="#kind-cpu">the box in section 2</a>). No node fits? The Pod stays <b>Pending</b> (<a href="#apply-10">step 10</a>).</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller" id="ccm">
+      <h4>Cloud controller manager <code>cloud-controller-manager</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The controllers that speak to <b>one cloud's</b> API: AWS, Azure, GCP, Linode…</dd>
+        <dt>Why built</dt><dd>So Kubernetes itself stays cloud-neutral. An app asks for a load balancer; this part creates one of the cloud's load balancers and points it at the app.</dd>
+        <dt>Where</dt><dd>Only on clusters that run on a cloud. A local lab cluster has none.</dd>
+        <dt>How</dt><dd>Three loops: <b>node</b> (is this instance still there?), <b>route</b> (network routes between nodes), <b>service</b> (load balancers).</dd>
+        <dt>Not for</dt><dd>Clusters on your own hardware. <span class="muted">The book lists storage here too; today cloud disks are handled by separate CSI drivers (the storage lesson).</span></dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>The ports, in one table</h4>
+      <div class="table-scroll">
+        <table class="fields ports" style="min-width: 0">
+          <tr><th>Part</th><th>Port</th><th>Who connects</th></tr>
+          <tr><td>API server</td><td>6443</td><td>everyone</td></tr>
+          <tr><td>etcd</td><td>2379 / 2380</td><td>API server / other etcd replicas</td></tr>
+          <tr><td>scheduler</td><td>10259</td><td>health checks, metrics</td></tr>
+          <tr><td>controller manager</td><td>10257</td><td>health checks, metrics</td></tr>
+          <tr><td>kubelet</td><td>10250</td><td>API server (logs, exec)</td></tr>
+          <tr><td>kube-proxy</td><td>10256</td><td>health checks (also from load balancers)</td></tr>
+        </table>
+      </div>
+      <p class="muted small">Defaults; each can be changed (managed clusters often serve the API on 443). 2379 = etcd's client port, 2380 = etcd replica to replica.
+        All TLS with certificates, except kube-proxy's plain-HTTP health port. The scheduler and the controllers <b>dial out</b> to 6443; nothing dials them to give orders.</p>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="quorum">5. Why 3 or 5, and never 2 or 4</h2>
+  <p>etcd accepts a write only when a <b>majority</b> of its replicas (a <b>quorum</b>) has it. So the count of replicas decides how many you can lose.</p>
+  <div class="formula wrap" id="quorum-formula">
+    <span class="eq"><span class="s-controller" data-sym="q">quorum</span> = ⌊ <span class="s-plumbing" data-sym="n">n</span> ÷ 2 ⌋ + 1</span>
+    <span class="eq"><span class="s-actual" data-sym="f">can fail</span> = <span class="s-plumbing" data-sym="n">n</span> − <span class="s-controller" data-sym="q">quorum</span></span>
+  </div>
+  <div class="table-scroll">
+    <table class="fields" style="min-width: 420px">
+      <tr><th>Replicas n</th><th>Quorum</th><th>Can fail</th><th>Worth it?</th></tr>
+      <tr><td>1</td><td>1</td><td>0</td><td>a lab</td></tr>
+      <tr><td>2</td><td>2</td><td>0</td><td>no: two machines to lose, still zero spare</td></tr>
+      <tr><td>3</td><td>2</td><td><b class="s-actual">1</b></td><td>yes: the usual production size</td></tr>
+      <tr><td>4</td><td>3</td><td>1</td><td>no: same as 3, and it can split 2 | 2</td></tr>
+      <tr><td>5</td><td>3</td><td><b class="s-actual">2</b></td><td>yes: survives a failure during an upgrade</td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>Split brain</strong>
+    A network cut divides the replicas into groups that cannot see each other. A group that still has a quorum keeps working. A group without one <b>must stop accepting writes</b>:
+    it cannot know whether the other side is dead or busy changing things. With 4 replicas cut 2 | 2, <b>neither</b> side has 3: the whole cluster store refuses updates.
+    The book calls this read-only mode. More exactly, no change can be committed, and many reads fail too, because the API server asks etcd for up-to-date answers.
+    <b>Your running apps keep running.</b> You just cannot deploy, scale or heal until the quorum is back.
+  </div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="workers">6. The worker node, part by part</h2>
+  <p>The worker nodes together are the cluster's <b>data plane</b>: the machines that host your apps and carry their traffic. The control plane decides; the data plane does the work.
+    Three parts run on every worker node (and on control plane nodes too): the kubelet, a container runtime and kube-proxy.</p>
+  <div class="pair">
+    <div class="card comp c-plumbing" id="kubelet">
+      <h4>kubelet <code>port 10250</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The main Kubernetes agent on every node. It handles all of the node's communication with the cluster.</dd>
+        <dt>Why built</dt><dd>The control plane only writes objects. Something on each machine has to turn "this Pod belongs on this node" into running processes, and say how it went.</dd>
+        <dt>Where</dt><dd>On <b>every</b> node, control plane nodes included. It is a normal system service (systemd), not a Pod: it is the thing that starts Pods.</dd>
+        <dt>How</dt><dd>Three jobs: <b>watch</b> the API server for Pods bound to its node, <b>tell the runtime</b> to run them, <b>report</b> their status back. It also sends a heartbeat: it renews a small <b>Lease</b> object every 10 s.</dd>
+        <dt>Not for</dt><dd>Deciding. If a Pod won't run, the kubelet reports the problem and lets the control plane choose what to do. It never moves a Pod to another node.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="runtime">
+      <h4>Container runtime <code>containerd · CRI-O</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The program that really pulls images and starts, stops and deletes containers.</dd>
+        <dt>Why built</dt><dd>So Kubernetes is not tied to one container engine. The kubelet speaks one standard interface, the <b>CRI</b> (Container Runtime Interface); any runtime that implements it plugs in.</dd>
+        <dt>Where</dt><dd>On every node. Most clusters install <b>containerd</b>. Red Hat OpenShift uses <b>CRI-O</b>. A node can have more than one (the WebAssembly module adds some).
+          <b>Runtimes differ:</b> some give stronger isolation, others better performance. containerd and CRI-O with <code>runc</code> start plain containers on the shared kernel: fast, light.
+          <b>Kata Containers</b> puts every Pod in its own small virtual machine: a stronger wall, paid for with slower starts and more memory. The CRI lets you pick per need (the book's list: Docker, containerd, CRI-O, Kata).</dd>
+        <dt>How</dt><dd>kubelet → CRI call → containerd → <code>runc</code>, which asks the Linux kernel for the namespaces and cgroups that make a container.</dd>
+        <dt>Not for</dt><dd>Building images, or knowing what a Deployment is. It runs what it is told.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-plumbing" id="kube-proxy">
+      <h4>kube-proxy <code>one Pod per node</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>The node's piece of Service networking: it load-balances traffic for a Service's address across that Service's Pods.</dd>
+        <dt>Why built</dt><dd>Pods come and go, and each new one has a new IP. A Service gives a group of Pods one stable address; something on every node has to make that address work.</dd>
+        <dt>Where</dt><dd>On every node, as a Pod started by a DaemonSet (one per node; lesson <a href="../07-beyond-the-book/07-05-daemonsets.html">07-05</a>).</dd>
+        <dt>How</dt><dd>It watches Services and their Pod lists on the API server and writes packet rules into the node's kernel (iptables by default; <b>nftables</b>, stable since 1.33, is the modern alternative; <b>IPVS</b> is deprecated since 1.35 and scheduled for removal). The kernel then redirects the packets; kube-proxy does not carry them.</dd>
+        <dt>Not for</dt><dd>Giving Pods their IPs or connecting Pods across nodes: that is the <b>CNI network plugin</b>. Some network plugins also replace kube-proxy completely.</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h4>Two helpers you will also see</h4>
+      <p><b>A CNI network plugin</b> on every node gives each Pod an IP and connects Pods between nodes. Kubernetes ships none; a cluster installer picks one.</p>
+      <p><b>CoreDNS</b> answers DNS inside the cluster, so apps find Services by name. It is an ordinary Deployment that Kubernetes runs for itself.</p>
+      <p class="muted small">The book introduces both later (Services, service discovery). They are named here because they show up the moment you list a cluster's Pods (<a href="#hands-on">section 8</a>).</p>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book says older clusters shipped with the Docker runtime and that it is no longer supported. The detail: the kubelet's built-in Docker adapter
+    (dockershim) was removed in Kubernetes <b>1.24</b>. Images you build with Docker still run on every runtime, because the image format is an open standard (OCI).
+    A node can still use Docker Engine through a separate adapter, <code>cri-dockerd</code>; almost nobody needs to.
+    <b>containerd</b> (say "container-dee") began as the core of Docker; Docker, Inc. donated it to the CNCF in 2017, and it is the runtime of most clusters today.</div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="questions">7. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does a part learn about a change?</h4><p>It <b>watches</b>. One long-lived request to the API server per kind of object; changes arrive as a stream. Nobody polls, nobody is called.
+      That is why a new Pod is picked up in milliseconds.</p></div>
+    <div class="card"><h4>Why doesn't the scheduler just start the Pod?</h4><p>One job each. The scheduler only writes a node name. If it crashes after that, nothing is lost:
+      the decision is in etcd, and the kubelet will see it.</p></div>
+    <div class="card"><h4>Where is the control plane on a managed cluster?</h4><p>On machines the cloud owns and you never see. <code>kubectl get nodes</code> lists only workers there.
+      You still talk to the same API server.</p></div>
+    <div class="card"><h4>Are the control plane parts containers too?</h4><p>Often, yes. On clusters built with kubeadm (and the lab cluster), the API server, etcd, scheduler and controller manager are
+      <b>static Pods</b>: the kubelet starts them from files on the node's disk, before any API server exists.</p></div>
+  </div>
+
+  <h3 id="failures">What breaks when a part dies?</h3>
+  <div class="table-scroll">
+    <table class="fields fail-table">
+      <tr><th>This stops</th><th>What you notice</th><th>What keeps working</th></tr>
+      <tr><td>API server</td><td><code>kubectl</code> fails. Nothing can change: no deploys, no scaling, no healing.</td><td>Running Pods, and traffic to them.</td></tr>
+      <tr><td>etcd quorum</td><td>Same as above: writes are refused.</td><td>Running Pods.</td></tr>
+      <tr><td>Controller manager</td><td>No self-healing, no rollouts. A dead Pod is not replaced. A dead node is not noticed.</td><td>Running Pods; scheduling of Pods that already exist.</td></tr>
+      <tr><td>Scheduler</td><td>New Pods stay <b>Pending</b> with no events.</td><td>Everything already placed.</td></tr>
+      <tr><td>kubelet (one node)</td><td>The node turns <b>NotReady</b> after 50 s without a heartbeat. 5 minutes later its Pods are evicted, and their controllers create replacements on other nodes.</td><td>The containers on that node may still run, unmanaged.</td></tr>
+      <tr><td>Runtime (one node)</td><td>No Pod can start or stop there. The node goes NotReady.</td><td>Other nodes.</td></tr>
+      <tr><td>kube-proxy (one node)</td><td>Service rules on that node go stale: new Pods are not reached, dead ones still get traffic.</td><td>Existing rules, direct Pod-to-Pod traffic.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Timings are defaults. 50 s = the controller manager's <code>--node-monitor-grace-period</code> (it was 40 s in older versions, and some pages of the docs still say 40).
+    5 minutes = the toleration Kubernetes adds to every Pod for the taints <code>node.kubernetes.io/not-ready</code> and <code>node.kubernetes.io/unreachable</code>: <code>tolerationSeconds: 300</code>.
+    DaemonSet Pods tolerate both forever, so they are never evicted for this.</p>
+
+  <div class="callout">
+    <strong>What Kubernetes is NOT</strong>
+    Not a build system: it runs images, it does not make them. Not a platform-as-a-service: no built-in databases, queues or CI.
+    Not a hypervisor: Pods share the node's kernel. Not magic availability: one control plane node is still one point of failure for <b>changes</b>.
+    And the control plane is not in the path of your users' traffic: requests to your app go straight to worker nodes.
+  </div>
+
+  <!-- ─────────────────────────────── 8 -->
+  <h2 id="hands-on">8. Hands-on: find every part on a real cluster</h2>
+  <div class="book-vs"><b>The book; here</b> Chapter 2 of the book is theory only; its first commands come in chapter 3, on Docker Desktop's built-in cluster or a cloud cluster.
+    Here you look at the parts right away, on a local <b>kind</b> cluster (each node is a container). Getting the cluster is lesson <a href="01-04-cluster-kind.html">01-04</a>; the lab has the short version.</div>
+
+  <h3>The nodes</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get nodes
+<span class="out">NAME                    STATUS   ROLES           AGE   VERSION
+k8s-lab-control-plane   Ready    control-plane   12m   v1.37.0
+k8s-lab-worker          Ready    &lt;none&gt;          11m   v1.37.0
+k8s-lab-worker2         Ready    &lt;none&gt;          11m   v1.37.0</span></pre>
+  <p class="muted small">Example output: the course's 3-node kind cluster. Your ages and versions will differ.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>get nodes</td><td>asks the API server for the list of Node objects</td><td>short table</td><td>The kubelet created each Node object when it registered. No kubelet, no row.</td></tr>
+      <tr><td>STATUS</td><td>the node's Ready condition, from the kubelet's heartbeats</td><td></td><td><code>NotReady</code> = the control plane has not heard from that kubelet.</td></tr>
+      <tr><td>ROLES</td><td>read from labels named <code>node-role.kubernetes.io/…</code></td><td><code>&lt;none&gt;</code></td><td>A label only. What keeps your Pods off the control plane is the <b>taint</b>, not this word.</td></tr>
+      <tr><td>VERSION</td><td>the kubelet's version on that node</td><td></td><td>Nodes can lag behind the API server during an upgrade.</td></tr>
+      <tr><td>-o wide</td><td>adds INTERNAL-IP, OS-IMAGE, KERNEL-VERSION, CONTAINER-RUNTIME</td><td>off</td><td>CONTAINER-RUNTIME shows <code>containerd://…</code>: the runtime of section 6.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl describe node k8s-lab-control-plane</pre>
+  <p>Find four things in the long answer: <code>Taints: node-role.kubernetes.io/control-plane:NoSchedule</code> (why your Pods stay off this node),
+    <code>Conditions</code> (<code>Ready</code> with the time of the last heartbeat), <code>Capacity</code> and <code>Allocatable</code> (what the scheduler may hand out), and the list of Pods on the node.</p>
+
+  <h3 id="allocatable">What a node offers, and what is already taken</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl describe node k8s-lab-worker
+<span class="out">…
+Capacity:
+  cpu:                8
+  memory:             16284432Ki
+  pods:               110
+Allocatable:
+  cpu:                8
+  memory:             16284432Ki
+  pods:               110
+…
+Allocated resources:
+  (Total limits may be over 100 percent, i.e., overcommitted.)
+  Resource           Requests   Limits
+  --------           --------   ------
+  cpu                100m (1%)  0 (0%)
+  memory             50Mi (0%)  0 (0%)</span></pre>
+  <p class="muted small">Example output, shortened, from a computer with 8 CPUs and 16 GB of RAM. Your numbers are your own computer's.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Block</th><th>What it is</th><th>Good to know</th></tr>
+      <tr><td>Capacity</td><td>everything the kubelet found on the node</td><td>On kind: your whole computer, on <b>every</b> node (<a href="#kind-cpu">why</a>). On a cloud VM: that VM's size.</td></tr>
+      <tr><td>Allocatable</td><td>the part Pods may request: capacity minus what the node sets aside for the system</td><td>On kind the two blocks usually match: nothing is set aside. A cloud node shows less than its capacity.</td></tr>
+      <tr><td>pods: 110</td><td>the most Pods the kubelet accepts on one node</td><td>A limit of its own. Hit it and the scheduler says <code>Too many pods</code>.</td></tr>
+      <tr><td>Allocated resources</td><td>the sum of the <b>requests</b> (and limits) of the Pods on this node</td><td>Not usage. Here: <code>100m</code>, requested by kind's network Pod (<code>kindnet</code>). Free for new Pods = Allocatable − Requests.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl get node k8s-lab-worker -o jsonpath='{.status.allocatable.cpu}{"\n"}'
+<span class="out">8</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>-o jsonpath='…'</td><td>prints only the fields you name from the object's JSON</td><td>the short table</td><td>You read the number out of <code>describe</code> by eye.</td></tr>
+      <tr><td>{.status.allocatable.cpu}</td><td>the path into the Node object: status → allocatable → cpu</td><td></td><td></td></tr>
+      <tr><td>{"\n"}</td><td>ends the line</td><td>no line break</td><td>Your shell prompt sticks to the number.</td></tr>
+    </table>
+  </div>
+
+  <h3>The control plane, as Pods</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -n kube-system -o wide
+<span class="out">NAME                                            READY   STATUS    RESTARTS   AGE   IP           NODE
+coredns-7d764666f9-5hq2x                        1/1     Running   0          12m   10.244.0.2   k8s-lab-control-plane
+coredns-7d764666f9-v8kzm                        1/1     Running   0          12m   10.244.0.3   k8s-lab-control-plane
+etcd-k8s-lab-control-plane                      1/1     Running   0          12m   10.89.0.2    k8s-lab-control-plane
+kindnet-7xq4p                                   1/1     Running   0          12m   10.89.0.2    k8s-lab-control-plane
+kindnet-kn2ws                                   1/1     Running   0          11m   10.89.0.3    k8s-lab-worker
+kindnet-zt9rb                                   1/1     Running   0          11m   10.89.0.4    k8s-lab-worker2
+kube-apiserver-k8s-lab-control-plane            1/1     Running   0          12m   10.89.0.2    k8s-lab-control-plane
+kube-controller-manager-k8s-lab-control-plane   1/1     Running   0          12m   10.89.0.2    k8s-lab-control-plane
+kube-proxy-m4c8d                                1/1     Running   0          12m   10.89.0.2    k8s-lab-control-plane
+kube-proxy-p2jlh                                1/1     Running   0          11m   10.89.0.3    k8s-lab-worker
+kube-proxy-w6fsn                                1/1     Running   0          11m   10.89.0.4    k8s-lab-worker2
+kube-scheduler-k8s-lab-control-plane            1/1     Running   0          12m   10.89.0.2    k8s-lab-control-plane</span></pre>
+  <p class="muted small">Example output; the last two columns (NOMINATED NODE, READINESS GATES) are left out. Random name endings and IPs will differ.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>-n kube-system</td><td>look in the Namespace where Kubernetes keeps its own parts</td><td>the <code>default</code> Namespace</td><td>"No resources found in default namespace."</td></tr>
+      <tr><td>-o wide</td><td>adds the IP and NODE columns</td><td>off</td><td>You cannot see which node runs what.</td></tr>
+      <tr><td>…-k8s-lab-control-plane</td><td>a name that ends in the node's name = a <b>static Pod</b></td><td></td><td>Started by that node's kubelet from a file, not by a controller.</td></tr>
+      <tr><td>kube-proxy-…, kindnet-…</td><td>one per node, from a DaemonSet</td><td></td><td><code>kindnet</code> is kind's CNI network plugin. Another cluster shows another name here.</td></tr>
+      <tr><td>IP = the node's IP</td><td>these Pods use the node's own network</td><td></td><td>They must work before Pod networking exists.</td></tr>
+    </table>
+  </div>
+  <p>What is <b>not</b> in the list: the kubelet and containerd. They are services on each node, under the Pods.</p>
+
+  <h3>Ask the API server how it is</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get --raw='/readyz?verbose'
+<span class="out">[+]ping ok
+[+]log ok
+[+]etcd ok
+[+]etcd-readiness ok
+[+]informer-sync ok
+…
+readyz check passed</span></pre>
+  <p class="muted small">Example output, shortened. <code>--raw</code> sends a plain GET to that URL path with your credentials: the API server is just an HTTPS server. The <code>etcd</code> lines are its connection to the cluster store.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get leases -n kube-system
+<span class="out">NAME                      HOLDER                                    AGE
+kube-controller-manager   k8s-lab-control-plane_3f0c…               12m
+kube-scheduler            k8s-lab-control-plane_9b1e…               12m
+…</span></pre>
+  <p class="muted small">Example output, shortened. A <b>Lease</b> is the leader-election lock of section 4: the HOLDER is the active copy. With three control plane nodes, two copies wait for it.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get pods -v=6
+<span class="out">… GET https://127.0.0.1:&lt;port&gt;/api/v1/namespaces/default/pods?limit=500 200 OK …</span></pre>
+  <p class="muted small">Example output, shortened; the log format differs between kubectl versions. <code>-v=6</code> prints every HTTP request kubectl makes. Every kubectl command is a REST call to the API server.</p>
+
+  <h3 id="deploy-yml">The file from the scene, field by field</h3>
+  <p class="code-label">deploy.yml (the book's, shortened; the <span class="s-spec">orange</span> lines are added here)</p>
+  <pre class="code"><span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: hello-deploy
+<span class="k">spec</span>:
+  <span class="k">replicas</span>: 10
+  <span class="k">selector</span>:
+    <span class="k">matchLabels</span>:
+      <span class="k">app</span>: hello-world
+  <span class="k">template</span>:
+    <span class="k">metadata</span>:
+      <span class="k">labels</span>:
+        <span class="k">app</span>: hello-world
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: hello-pod
+        <span class="k">image</span>: nigelpoulton/k8sbook:1.0
+        <span class="k">ports</span>:
+        - <span class="k">containerPort</span>: 8080
+<span class="s-spec">        resources:
+          requests:
+            cpu: 100m</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
+      <tr><td>apiVersion, kind</td><td>which API and which kind of object: the URL the request goes to (<code>/apis/apps/v1/…/deployments</code>)</td><td>none</td><td>kubectl cannot tell where to send the file.</td></tr>
+      <tr><td>metadata.name</td><td>the object's name: its key in etcd, unique per kind and Namespace</td><td>none</td><td>The API server rejects the object.</td></tr>
+      <tr><td>spec.replicas</td><td>how many Pods you want: the desired state the ReplicaSet controller counts against</td><td>1</td><td>You get one Pod.</td></tr>
+      <tr><td>spec.selector</td><td>which Pods belong to this Deployment, by label</td><td>none</td><td>Rejected. It must match the template's labels, and cannot be changed later.</td></tr>
+      <tr><td>spec.template</td><td>the Pod to stamp out: everything under it is a Pod's metadata and spec</td><td>none</td><td>Rejected: nothing to run.</td></tr>
+      <tr><td>containers[].image</td><td>what the runtime pulls and starts</td><td>none</td><td>Rejected. A wrong name is accepted, then fails at the pull (<code>ImagePullBackOff</code>).</td></tr>
+      <tr><td>ports[].containerPort</td><td>documents the port the app listens on</td><td>none</td><td>Nothing: it is informational. The app listens anyway.</td></tr>
+      <tr><td>resources.requests.cpu</td><td>CPU the scheduler reserves on a node for this container. <code>100m</code> = 100 millicores = 0.1 core</td><td>no request</td><td>The scheduler counts the Pod as needing 0 CPU, and packs nodes with no limit.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">The book's full file also sets the rolling-update fields (<code>strategy</code>, <code>minReadySeconds</code>, <code>revisionHistoryLimit</code>, <code>progressDeadlineSeconds</code>). They belong to the Deployments lesson.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A worker dies</strong>
+    <pre class="code"><span class="pr">$ </span>podman stop k8s-lab-worker2          <span class="cm"># docker stop … if kind uses Docker</span>
+<span class="pr">$ </span>kubectl get nodes --watch            <span class="cm"># after about 50 s: k8s-lab-worker2   NotReady</span></pre>
+    Nobody told Kubernetes. The kubelet's heartbeats stopped, and the node controller (inside the controller manager) marked the node. <b>Fix:</b> <code>podman start k8s-lab-worker2</code>, wait for <code>Ready</code>.
+  </div>
+  <div class="tryit">
+    <strong>B. The scheduler disappears</strong>
+    <pre class="code"><span class="pr">$ </span>podman exec k8s-lab-control-plane mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/
+<span class="pr">$ </span>kubectl run lonely --image=registry.k8s.io/pause:3.10 --restart=Never
+<span class="pr">$ </span>kubectl get pod lonely               <span class="cm"># Pending, forever. describe shows no events at all</span></pre>
+    The file you moved is the scheduler's static Pod; the kubelet stops it within seconds. New Pods get no node. Running Pods do not care. <b>Fix:</b> <code>kubectl delete pod lonely</code>, then move the file back.
+  </div>
+  <div class="tryit">
+    <strong>C. No node has room (the scene's step 10), sized from your own nodes</strong>
+    <p>A kind worker has as many CPUs as your computer (<a href="#kind-cpu">why</a>), so "25 × 100m" fills nothing. Size the request from <b>your</b> number instead.</p>
+    <pre class="code"><span class="pr">$ </span>kubectl get node k8s-lab-worker -o jsonpath='{.status.allocatable.cpu}{"\n"}'
+<span class="out">8</span>                                     <span class="cm"># yours may differ. Half of it, in millicores: 8 × 1000 ÷ 2 = 4000m</span>
+<span class="pr">$ </span>kubectl create deployment hello-deploy --image=registry.k8s.io/pause:3.10 --replicas=0
+<span class="pr">$ </span>kubectl set resources deployment hello-deploy --requests=cpu=4000m     <span class="cm"># put YOUR half here</span>
+<span class="pr">$ </span>kubectl scale deployment hello-deploy --replicas=5
+<span class="pr">$ </span>kubectl get pods                     <span class="cm"># 2 Running, 3 Pending</span>
+<span class="pr">$ </span>kubectl describe pod &lt;a Pending one&gt;
+<span class="out">Events:
+  Type     Reason            Age   From               Message
+  ----     ------            ----  ----               -------
+  Warning  FailedScheduling  12s   default-scheduler  0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient cpu. …</span></pre>
+    <div class="formula wrap rule">
+      <span class="eq">fits on one worker = ⌊ (<span class="s-plumbing">allocatable</span> − <span class="s-spec">already requested</span>) ÷ <span class="s-spec">request</span> ⌋ = ⌊ (8000m − 100m) ÷ 4000m ⌋ = 1</span>
+      <span class="eq"><span class="s-fail">Pending</span> = replicas − fits on all workers = 5 − (1 + 1) = 3</span>
+    </div>
+    <p>The <code>100m</code> is what <code>Allocated resources</code> showed <a href="#allocatable">above</a>. If your workers show 0 there, two Pods fit on each: 4 Running, 1 Pending.
+      Read the message as the scheduler's filter: 3 nodes, 1 dropped for its taint, 2 dropped for CPU, 0 left. The Pods do nothing (<code>pause</code> only sleeps): the nodes are "full" of <b>requests</b>, not of work.
+      <b>Fix:</b> <code>kubectl set resources deployment hello-deploy --requests=cpu=100m</code>, then <code>kubectl get pods</code>: 5 Running. Clean up: <code>kubectl delete deployment hello-deploy</code>.</p>
+    <div class="table-scroll">
+      <table class="fields stack">
+        <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+        <tr><td data-l="Piece">create deployment … --replicas=0</td><td data-l="What it does">makes the Deployment with no Pods yet</td><td data-l="Default">1</td><td data-l="Without it">A Pod without a request starts first; changing the request then replaces Pods step by step (a rolling update) and muddies the count.</td></tr>
+        <tr><td data-l="Piece">set resources --requests=cpu=…</td><td data-l="What it does">writes <code>resources.requests.cpu</code> into the Pod template</td><td data-l="Default">no request</td><td data-l="Without it">Every Pod counts as 0 CPU and all 5 fit.</td></tr>
+        <tr><td data-l="Piece">scale --replicas=5</td><td data-l="What it does">changes <code>spec.replicas</code>; the ReplicaSet controller creates 5 Pods</td><td data-l="Default"></td><td data-l="Without it">Nothing to schedule.</td></tr>
+      </table>
+    </div>
+    <span class="muted small">Example output, shortened. Kubernetes 1.37 prints <code>untolerated taint(s)</code>; older versions (the book's 1.29 too) print the taint itself:
+      <code>untolerated taint {node-role.kubernetes.io/control-plane: }</code>. These three commands are the quick imperative way; the file above is the declarative way.
+      The pause image is already on a kind node, so nothing is pulled (another tag on your node? <code>crictl images</code> inside the node lists it).</span>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: what is inside what, and the path of one <code>kubectl apply</code>. Screenshot it or print it.
+    Each number is a step of <a href="#apply-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Cluster</b> = nodes. <b>Control plane nodes</b> decide (Linux; 1 for a lab, 3 or 5 for production). <b>Worker nodes</b> run your apps (Linux or Windows).</li>
+      <li><b>API server</b>: the only front door. REST over HTTPS; authentication → authorization → admission → etcd. Everyone else watches it.</li>
+      <li><b>etcd</b>: the only stateful part. Raft, quorum = ⌊n ÷ 2⌋ + 1. Odd counts. No quorum = no changes, but apps keep running. Replicas are not backups.</li>
+      <li><b>Controllers</b> (in the controller manager): watch loops that make observed state match desired state. <b>Scheduler</b>: filter → score → bind; no fit = Pending.</li>
+      <li><b>Cloud controller manager</b>: cloud clusters only; load balancers, instances, routes.</li>
+      <li><b>kubelet</b>: watches for its node's Pods, tells the runtime, reports status. <b>Runtime</b> (containerd, CRI-O): pulls images, runs containers. <b>kube-proxy</b>: makes Service addresses work on the node.</li>
+      <li>One <code>kubectl apply</code>: API server → etcd → Deployment controller → ReplicaSet controller → scheduler → kubelet → runtime → status back. Nobody gives orders; everybody watches.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/01-02_architecture/</code></strong>
+    You find every part of this lesson on your own kind cluster: the three nodes, the four control plane static Pods, the agents on every node, CoreDNS.
+    Then you break it three times (stop a worker, remove the scheduler, ask for more CPU than your nodes offer) and fix it. <code>check.py</code> reads the live cluster and prints ✓ for each part it finds.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 2: "Kubernetes principles of operation" (pages 10–18)</strong>
+    This lesson covers: Kubernetes from 40K feet, control plane and worker nodes, the API server, the cluster store, controllers and the controller manager,
+    the scheduler, the cloud controller manager, the kubelet, the runtime and kube-proxy. The rest of the chapter (pages 18–27) is the next lesson.
+    Added here, beyond the book: the three gates in detail, watches, leader election, ports, the quorum table, the "what breaks" table, static Pods, the CNI plugin and CoreDNS, what a kind node reports as its CPUs, and all of section 8.
+    <p class="small"><b>The book's diagrams; here.</b> The book points to the Kubernetes community icon set
+      (<a href="https://github.com/kubernetes/community/tree/master/icons">github.com/kubernetes/community: icons</a>, free to use under Apache-2.0 or CC BY 4.0) and draws its own similar icons, because the community ones did not print well.
+      This course draws its own icons too. For your own architecture diagrams, the community set is the standard one.</p>
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 2 (and ch 6 for <code>deploy.yml</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/architecture/">kubernetes.io: Cluster Architecture</a> ·
+      <a href="https://kubernetes.io/docs/reference/networking/virtual-ips/">kubernetes.io: Virtual IPs and Service Proxies</a> (kube-proxy modes) ·
+      <a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/">kubernetes.io: kube-controller-manager flags</a> (node-monitor-grace-period, leader election) ·
+      <a href="https://kubernetes.io/docs/reference/node/node-status/">kubernetes.io: Node Status</a> (heartbeats, capacity and allocatable) ·
+      <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">kubernetes.io: Taints and Tolerations</a> (the 300 s toleration) ·
+      <a href="https://kubernetes.io/docs/reference/networking/ports-and-protocols/">kubernetes.io: Ports and Protocols</a> ·
+      <a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/">kubernetes.io: Resource Management for Pods and Containers</a> (requests, FailedScheduling) ·
+      <a href="https://kubernetes.io/blog/2022/02/17/dockershim-faq/">kubernetes.io: dockershim removal FAQ</a> ·
+      <a href="https://etcd.io/docs/v3.5/faq/">etcd.io: FAQ</a> (cluster size and failure tolerance).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="01-01-primer.html"><small>◀ Back</small>01-01 · Kubernetes primer</a>
+    <a class="next" href="01-03-declarative-model.html"><small>Next ▶</small>01-03 · The declarative model</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="01-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $, num } = K8sLab;
+
+  /* ── 2. one kubectl apply: a stepped system scene (K8sLab.scene) ──
+     Numbers: the book's deploy.yml asks for 10 replicas. Added here: each Pod requests 100m CPU. Imagined, and said so on the page: each worker has 1 CPU for Pods (a kind node really reports the host's CPU count: the #kind-cpu box). */
+  {
+    const REQ = 100, NODE_CPU = 1000;                         // millicores
+    const load = (pods, req = REQ) => ({ bar: Math.min(1, pods * req / NODE_CPU), barText: pods ? `${pods} Pods · ${num(pods * req / 1000)}/1 CPU` : "0 Pods" });
+    const numbers = (desired, scheduled, ready, pending) => ({ desired, scheduled, ready, pending });
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+
+    const YAML = `${S("sys", "# deploy.yml")}
+${S("spec", `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-deploy
+spec:
+  replicas: 10
+  selector:
+    matchLabels: { app: hello-world }
+  template:
+    metadata:
+      labels: { app: hello-world }
+    spec:
+      containers:
+      - name: hello-pod
+        image: nigelpoulton/k8sbook:1.0
+        resources:
+          requests: { cpu: 100m }`)}
+
+${S("sys", "$ kubectl apply -f deploy.yml")}`;
+
+    const DETAIL = [
+      YAML,
+      `${S("sys", "kubectl → API server (HTTPS, port 6443)")}
+${S("spec", "GET  /apis/apps/v1/namespaces/default/deployments/hello-deploy")}
+${S("sys", "     ← 404 Not Found: it does not exist yet, so create it")}
+${S("spec", "POST /apis/apps/v1/namespaces/default/deployments")}
+
+${S("sys", "1 authentication")}  who is this?        ${S("ok", "✓ your client certificate")}
+${S("sys", "2 authorization")}   may they create it? ${S("ok", "✓ RBAC says yes")}
+${S("sys", "3 admission")}       adjust, then check  ${S("ok", "✓ valid Deployment")}`,
+      `${S("sys", "etcd key")}
+${S("spec", "/registry/deployments/default/hello-deploy")}
+
+${S("sys", "API server → kubectl")}
+${S("ok", "201 Created")}
+${S("sys", "$ kubectl apply -f deploy.yml")}
+deployment.apps/hello-deploy created
+
+${S("sys", "Pods so far:")} 0`,
+      `${S("ctl", "Deployment controller")}
+  wants:  a ReplicaSet for this Pod template
+  sees:   none
+  does:   ${S("spec", "POST …/replicasets")}
+
+${S("sys", "new object in etcd")}
+${S("spec", "ReplicaSet hello-deploy-54f5d46964   replicas: 10")}`,
+      `${S("ctl", "ReplicaSet controller")}
+  wants:  ${S("spec", "10 Pods")} with label app=hello-world
+  sees:   ${S("ok", "0")}
+  does:   ${S("spec", "POST …/pods")}  × 10
+
+${S("sys", "each new Pod, in etcd")}
+  spec.nodeName:  ${S("sys", "(empty)")}
+  status.phase:   Pending`,
+      `${S("ctl", "Scheduler, for each Pod with no node")}
+  filter  control-plane   ${S("sys", "✗ taint NoSchedule")}
+          worker 1        ${S("ok", "✓ fits")}
+          worker 2        ${S("ok", "✓ fits")}
+  score   most free CPU, image already there, fewest Pods
+  bind    ${S("spec", "POST …/pods/&lt;name&gt;/binding")}
+          → spec.nodeName: worker-1   ${S("sys", "(5 Pods)")}
+          → spec.nodeName: worker-2   ${S("sys", "(5 Pods)")}`,
+      `${S("sys", "kubelet on worker 1, watching")}
+  GET /api/v1/pods?watch=true
+      &amp;fieldSelector=spec.nodeName=worker-1
+  ${S("ctl", "← 5 Pods are mine")}
+
+${S("sys", "kubelet → containerd  (CRI, a local socket)")}
+  ${S("wl", "RunPodSandbox      the Pod's shell: network, IP")}
+  ${S("wl", "PullImage          nigelpoulton/k8sbook:1.0")}
+  ${S("wl", "CreateContainer    hello-pod")}
+  ${S("wl", "StartContainer")}`,
+      `${S("sys", "containerd, per Pod")}
+  ${S("wl", "pull")}     image layers from the registry (once per node)
+  ${S("wl", "sandbox")}  a network namespace; the CNI plugin gives it an IP
+  ${S("wl", "runc")}     asks the kernel for namespaces + cgroups
+  ${S("wl", "start")}    the app process, PID 1 of its container
+
+${S("sys", "The scheduler is not involved any more.")}`,
+      `${S("sys", "kubelet → API server, per Pod")}
+${S("ok", `PATCH …/pods/&lt;name&gt;/status
+  phase: Running
+  conditions: Ready=True
+  podIP: 10.244.1.7`)}
+
+${S("sys", "$ kubectl get deployment hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE
+hello-deploy   ${S("ok", "10/10")}   10           10`,
+      `${S("sys", "$ kubectl get deployment hello-deploy")}
+NAME           READY   UP-TO-DATE   AVAILABLE
+hello-deploy   ${S("bad", "20/25")}   25           20
+
+${S("sys", "$ kubectl describe pod &lt;a Pending one&gt;")}
+Warning  FailedScheduling  default-scheduler
+${S("bad", `0/3 nodes are available:
+  1 node(s) had untolerated taint(s),
+  2 Insufficient cpu.`)}`,
+      `${S("ctl", "Scheduler, for the 5 Pending Pods")}
+  filter  control-plane   ${S("sys", "✗ taint")}
+          worker 1        ${S("sys", "✗ full")}
+          worker 2        ${S("sys", "✗ full")}
+          worker 3        ${S("ok", "✓ fits   (new)")}
+  bind    → spec.nodeName: worker-3   ${S("sys", "(5 Pods)")}
+
+hello-deploy   ${S("ok", "25/25")}`,
+      `${S("sys", "deploy.yml, one line changed")}
+${S("spec", "          requests: { cpu: 50m }")}      ${S("sys", "# was 100m")}
+
+${S("sys", "needed")}   25 × 50m = 1.25 CPU
+${S("sys", "have")}     2 workers × 1 CPU (imagined) = 2 CPU   ${S("ok", "✓")}
+
+hello-deploy   ${S("ok", "25/25")}`,
+    ];
+
+    const toApi = { wire: "k-api", packet: "spec", count: 2, period: 2.2 };
+    K8sLab.scene($("apply-scene"), {
+      id: "apply", label: "One kubectl apply: kubectl, API server, etcd, controller manager, scheduler, then the kubelet, runtime and Pods on worker 1, and two more workers",
+      size: { w: 624, h: 610 }, narrow: { layout: "column", gap: 90, collapse: true },
+      /* frames = what is inside what. kubectl is the only thing outside the cluster */
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["cp", "worker1", "worker2", "worker3"] },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "etcd", "cm", "sched"], narrow: { label: "Control plane" } },
+        { id: "worker1", label: "Worker 1", members: ["kubelet", "runtime", "pods"] },
+        { id: "worker2", label: "Worker 2", members: ["w2"] },
+        { id: "worker3", label: "Worker 3", members: ["w3"] },
+      ],
+      nodes: [
+        { id: "kubectl", x: 46, y: 285, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you" },
+        { id: "api", x: 290, y: 285, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver", badgeAt: [0, -52] },
+        { id: "etcd", x: 290, y: 155, kind: "plumbing", icon: "etcd", shape: "cylinder", label: "etcd", sub: "cluster store", labelAt: "above", badgeAt: [0, -78] },
+        { id: "cm", x: 176, y: 155, kind: "controller", icon: "controller", label: "Controllers", sub: "controller manager", labelAt: "above", badgeAt: [18, 46] },
+        { id: "sched", x: 392, y: 155, kind: "controller", icon: "scheduler", label: "Scheduler", sub: "kube-scheduler", labelAt: "above", badgeAt: [-14, 46],
+          queue: { kind: "fail", cols: 5, rows: 1 }, queueAt: [-22, 62], narrow: { queueAt: [150, -26] } },
+        { id: "kubelet", x: 172, y: 485, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "node agent", bar: { label: "worker 1 CPU", kind: "spec", w: 112 } },
+        { id: "runtime", x: 276, y: 485, kind: "plumbing", icon: "runtime", label: "Runtime", sub: "containerd" },
+        { id: "pods", x: 380, y: 485, kind: "workload", icon: "pod", label: "Pods", sub: "your app", queue: { kind: "workload", cols: 7, rows: 2 } },
+        { id: "w2", x: 511, y: 485, kind: "plumbing", icon: "node", label: "Same parts", sub: "as worker 1", bar: { label: "worker 2 CPU", kind: "spec", w: 112 } },
+        { id: "w3", x: 540, y: 285, kind: "plumbing", icon: "node", label: "Same parts", sub: "a new node", bar: { label: "worker 3 CPU", kind: "spec", w: 112 }, labelAt: "above" },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true, labelOffset: [0, -14] },
+        { id: "api-etcd", from: "api", to: "etcd", both: true, labelOffset: [36, 0] },
+        { id: "api-cm", from: "api", to: "cm", both: true },
+        { id: "api-sched", from: "api", to: "sched", both: true },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "kubelet-rt", from: "kubelet", to: "runtime", labelOffset: [0, -14] },
+        { id: "rt-pods", from: "runtime", to: "pods" },
+        { id: "api-w2", from: "api", to: "w2", both: true },
+        { id: "api-w3", from: "api", to: "w3", both: true },
+      ],
+      packets: {
+        spec: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "controller", label: "watch event: wakes a control loop" },
+        cri: { kind: "workload", label: "container work: CRI calls, image, start" },
+        status: { kind: "actual", label: "status: what really happened" },
+      },
+      legend: [{ kind: "workload", label: "a running Pod" }, { kind: "spec", label: "CPU requested on a node", shape: "bar" }, { kind: "fail", label: "a Pod no node can take" }],
+      metrics: [
+        { id: "desired", label: "Desired", unit: "Pods", kind: "spec" },
+        { id: "scheduled", label: "Scheduled", unit: "Pods" },
+        { id: "ready", label: "Ready", unit: "Pods", kind: "actual" },
+        { id: "pending", label: "Pending", unit: "Pods" },
+      ],
+      detailTitle: "What is sent and stored", detailClass: "wire",
+      state: { nodes: { kubelet: load(0), w2: load(0), w3: { hidden: true, ...load(0) } } },
+      steps: [
+        { name: "Apply", title: "You describe what you want",
+          body: ["<code>deploy.yml</code> is the <b>desired state</b>: 10 copies of one container.", "<code>kubectl apply</code> reads your kubeconfig (server address + your credentials) and sends the file to the API server over HTTPS.", "kubectl talks to nothing else. Ever."],
+          tip: "<code>-f</code> = the file to send. kubectl turns the YAML into JSON first.",
+          metrics: numbers("–", 0, 0, 0), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api"], wires: { "k-api": { label: "HTTPS · 6443" } }, flows: [toApi] } },
+        { name: "Check", title: "Three gates at the API server",
+          body: ["kubectl first asks if the object exists (GET → 404), then creates it (POST).", "<b>Authentication</b>: who are you? <b>Authorization</b>: may you create Deployments here? <b>Admission</b>: policy plug-ins may adjust the object, then check it. The API server also fills in every default you left out (for example the rolling-update settings).", "Fail any gate and the request ends here, with an error. Nothing is stored."],
+          changes: [["+", "a valid Deployment object, in the API server's memory"]],
+          metrics: numbers("–", 0, 0, 0), detail: DETAIL[1],
+          state: { focus: ["kubectl", "api"], nodes: { api: { badge: "authn → authz → admission", badgeTone: "actual" } }, flows: [toApi] } },
+        { name: "Store", title: "Saved in etcd: a record of intent",
+          body: ["The API server writes the Deployment to etcd. A majority of etcd replicas must confirm it.", "Only now does kubectl get its answer: <code>created</code>.", "<b>Nothing is running yet.</b> \"Created\" means \"your wish is on record\"."],
+          changes: [["+", "Deployment <code>hello-deploy</code> in etcd"], ["~", "Desired – → 10 Pods"]],
+          metrics: numbers(10, 0, 0, 0), detail: DETAIL[2],
+          state: { focus: ["kubectl", "api", "etcd"], nodes: { etcd: { badge: "1 Deployment", badgeTone: "spec" } }, wires: { "api-etcd": { label: "write" } },
+            cycle: 6, flows: [{ wire: "api-etcd", packet: "spec", once: true, period: 1.2 }, { wire: "-api-etcd", packet: "status", once: true, delay: 1.3, period: 1 }, { wire: "-k-api", packet: "status", once: true, delay: 2.4, period: 1.4 }] } },
+        { name: "Deployment", title: "The Deployment controller wakes up",
+          body: ["It has a <b>watch</b> open on Deployments. The API server pushes it the new one.", "It compares: this Deployment wants a ReplicaSet, and there is none. So it <b>creates a ReplicaSet object</b>, through the API server.", "It does not create Pods. One job each."],
+          changes: [["+", "ReplicaSet <code>hello-deploy-54f5d46964</code> in etcd"]],
+          metrics: numbers(10, 0, 0, 0), detail: DETAIL[3],
+          state: { focus: ["api", "etcd", "cm"], nodes: { cm: { badge: "Deployment controller", badgeTone: "controller" }, etcd: { badge: "+ 1 ReplicaSet", badgeTone: "spec" } },
+            cycle: 6, flows: [{ wire: "api-cm", packet: "watch", once: true, period: 1.3 }, { wire: "-api-cm", packet: "spec", once: true, delay: 1.6, period: 1.3 }, { wire: "api-etcd", packet: "spec", once: true, delay: 3, period: 1 }] } },
+        { name: "ReplicaSet", title: "The ReplicaSet controller counts Pods",
+          body: ["Another loop in the same controller manager. It watches ReplicaSets and Pods.", "Desired: 10 Pods with the label <code>app=hello-world</code>. Observed: 0. Difference: 10. It <b>creates 10 Pod objects</b>.", "The Pods exist only as records in etcd. Status <b>Pending</b>, no node. For a moment that is normal."],
+          changes: [["+", "10 Pod objects in etcd, no node yet"], ["~", "Pending 0 → 10 Pods"]],
+          metrics: numbers(10, 0, 0, 10), detail: DETAIL[4],
+          state: { focus: ["api", "etcd", "cm"], nodes: { cm: { badge: "ReplicaSet controller", badgeTone: "controller" }, etcd: { badge: "+ 10 Pods", badgeTone: "spec" } },
+            cycle: 6, flows: [{ wire: "api-cm", packet: "watch", once: true, period: 1.3 }, { wire: "-api-cm", packet: "spec", once: true, count: 5, spread: 0.5, delay: 1.6, period: 1.8 }, { wire: "api-etcd", packet: "spec", once: true, count: 5, spread: 0.5, delay: 3, period: 1.6 }] } },
+        { name: "Schedule", title: "The scheduler picks a node for each Pod",
+          body: ["It watches for Pods whose node is empty.", "<b>Filter</b>: the control plane node is out (its taint says \"no ordinary Pods\"); both workers have room. <b>Score</b>: the emptier node wins each round. <b>Bind</b>: it writes the node's name into the Pod.", "It counts <b>requested</b> CPU, not real use: 5 × 100m = 0.5 CPU on each worker. Imagine each worker has 1 CPU, like a small cloud VM (<a href=\"#kind-cpu\">your kind nodes report more</a>)."],
+          tip: { label: "Good to know", html: "The scheduler only writes a name. Nothing runs yet, so the Pod's phase is still <code>Pending</code>: Pending covers \"no node yet\" and \"node chosen, containers not started\"." },
+          changes: [["~", "every Pod now has <code>spec.nodeName</code>"], ["~", "Scheduled 0 → 10 Pods"], ["~", "worker 1 and 2: 0.5 of 1 CPU requested"]],
+          metrics: numbers(10, 10, 0, 10), detail: DETAIL[5],
+          state: { focus: ["api", "etcd", "sched", "kubelet", "w2"], nodes: { sched: { badge: "filter → score → bind", badgeTone: "controller" }, kubelet: load(5), w2: load(5) },
+            cycle: 6, flows: [{ wire: "api-sched", packet: "watch", once: true, count: 3, spread: 0.4, period: 1.4 }, { wire: "-api-sched", packet: "spec", once: true, count: 3, spread: 0.4, delay: 1.7, period: 1.4 }, { wire: "api-etcd", packet: "spec", once: true, count: 3, spread: 0.4, delay: 3.2, period: 1 }] } },
+        { name: "Kubelet", title: "Each kubelet sees its own Pods",
+          body: ["The kubelet on worker 1 watches for Pods bound to <b>its</b> node. Five arrive.", "It does not run containers itself. It calls the runtime on the same machine through the <b>CRI</b>.", "Worker 2's kubelet does the same for its five, at the same time."],
+          changes: [["~", "the work moves from the control plane to the nodes"]],
+          metrics: numbers(10, 10, 0, 10), detail: DETAIL[6],
+          state: { focus: ["api", "kubelet", "runtime", "w2"], nodes: { kubelet: { ...load(5), badge: "5 Pods are mine", badgeTone: "controller" }, w2: { ...load(5), badge: "5 Pods", badgeTone: "controller" } },
+            wires: { "kubelet-rt": { label: "CRI" } },
+            flows: [{ wire: "api-kubelet", packet: "watch", count: 2, period: 2.4 }, { wire: "api-w2", packet: "watch", count: 2, period: 2.4, phase: 0.5 }, { wire: "kubelet-rt", packet: "cri", count: 2, period: 1.8 }] } },
+        { name: "Runtime", title: "containerd makes real containers",
+          body: ["<b>Pull</b> the image from the registry (only if the node does not have it yet). <b>Create</b> the Pod's sandbox; the network plugin gives it an IP. <b>Start</b> the container.", "This is the first moment your code runs. Everything before was bookkeeping."],
+          tip: "A slow start is almost always the image pull. That is why the scheduler gives points to a node that already has the image.",
+          changes: [["+", "5 running containers on worker 1 (and 5 on worker 2)"]],
+          metrics: numbers(10, 10, 0, 10), detail: DETAIL[7],
+          state: { focus: ["kubelet", "runtime", "pods", "w2"], nodes: { kubelet: load(5), w2: load(5), runtime: { badge: "pull · create · start", badgeTone: "workload" }, pods: { queue: 5, queueText: "5 starting" } },
+            wires: { "kubelet-rt": { label: "CRI" } },
+            flows: [{ wire: "kubelet-rt", packet: "cri", count: 2, period: 1.8 }, { wire: "rt-pods", packet: "cri", count: 3, period: 1.6 }] } },
+        { name: "Running", tag: "idea", title: "Status flows back: observed = desired",
+          body: ["Each kubelet reports its Pods' status to the API server: <b>Running</b>, Ready, with an IP. It lands in etcd next to the desired state.", "The ReplicaSet controller counts again: wants 10, sees 10. Nothing to do.", "<b>The loops keep watching.</b> If a Pod dies, the count drops to 9 and steps 5 to 9 repeat without you."],
+          changes: [["~", "Ready 0 → 10 Pods"], ["~", "Pending 10 → 0 Pods"]],
+          metrics: numbers(10, 10, 10, 0), detail: DETAIL[8],
+          state: { nodes: { kubelet: load(5), w2: { ...load(5), badge: "5 Running", badgeTone: "actual" }, pods: { queue: 5, queueText: "5 Running", badge: "Running", badgeTone: "actual" }, cm: { badge: "10 = 10 ✓", badgeTone: "actual" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }, { wire: "-api-w2", packet: "status", count: 2, period: 2.6, phase: 0.5 }, { wire: "api-etcd", packet: "status", count: 1, period: 2.6, phase: 0.4 }, { wire: "api-cm", packet: "watch", count: 1, period: 2.6, phase: 0.7 }] } },
+        { name: "Pending", tag: "problem", title: "Break it: more Pods than the nodes can hold",
+          body: ["You change one line, <code>replicas: 25</code>, and apply again. The ReplicaSet controller creates 15 more Pods.", "25 × 100m = 2.5 CPU of requests. With the imagined 1 CPU per worker, two workers offer 2. The scheduler places 20. For the last 5, <b>every node fails the filter</b>.", "They stay <b>Pending</b>. The scheduler writes the reason as an event on each Pod, and retries when something changes."],
+          tip: { label: "How to see it", html: "<code>kubectl get pods</code> shows <code>Pending</code>. <code>kubectl describe pod</code> shows the scheduler's reason under Events." },
+          changes: [["~", "Desired 10 → 25 Pods"], ["!", "5 Pending: <code>Insufficient cpu</code>"], ["~", "both workers: 1 of 1 CPU requested"]],
+          metrics: numbers(25, 20, 20, { value: 5, tone: "fail" }), detail: DETAIL[9],
+          state: { focus: ["api", "sched", "kubelet", "pods", "w2"],
+            groups: { worker1: { tone: "fail", label: "Worker 1 · full" }, worker2: { tone: "fail", label: "Worker 2 · full" } },
+            nodes: { sched: { badge: "0/3 nodes fit", badgeTone: "fail", queue: 5, queueText: "5 Pending" }, kubelet: { ...load(10), badge: "full" }, w2: { ...load(10), badge: "full" }, pods: { queue: 10, queueText: "10 Running" } },
+            flows: [{ wire: "api-sched", packet: "watch", count: 2, period: 2.4 }] } },
+        { name: "Add node", tag: "fix", title: "Fix 1: add a worker node",
+          body: ["A third worker joins: its kubelet registers a Node object with the API server.", "The scheduler sees a new node, retries the 5 Pending Pods, and binds them there. Steps 7 to 9 run on worker 3.", "On a cloud cluster a <b>cluster autoscaler</b> does this for you: Pending Pods are exactly its signal to add a node."],
+          changes: [["+", "Worker 3"], ["~", "Pending 5 → 0 Pods"], ["~", "Ready 20 → 25 Pods"]],
+          metrics: numbers(25, 25, 25, 0), detail: DETAIL[10],
+          state: { groups: { worker3: { label: "Worker 3 · new", lit: true } },
+            nodes: { w3: { hidden: false, ...load(5), badge: "new · 5 Running", badgeTone: "actual" }, sched: { badge: "5 bound", badgeTone: "actual", queue: 0 }, kubelet: load(10), w2: load(10), pods: { queue: 10, queueText: "10 Running" } },
+            cycle: 6, flows: [{ wire: "-api-w3", packet: "status", once: true, period: 1.2 }, { wire: "api-sched", packet: "watch", once: true, delay: 1.3, period: 1.2 }, { wire: "-api-sched", packet: "spec", once: true, count: 3, spread: 0.4, delay: 2.6, period: 1.2 }, { wire: "api-w3", packet: "watch", once: true, count: 3, spread: 0.4, delay: 3.9, period: 1.2 }] } },
+        { name: "Requests", tag: "fix", title: "Fix 2: ask for less CPU per Pod",
+          body: ["Does the app really need 100m? If 50m is honest, change the request: 25 × 50m = 1.25 CPU, and two workers are enough.", "A changed Pod template means <b>new Pods</b>: the Deployment controller replaces them a few at a time (a rolling update, lesson <a href=\"../02-workloads/02-08-rolling-updates.html\">02-08</a>). The picture shows the end.", "Do not lower a request just to make Pods fit. The scheduler believes the request: a node packed with under-declared Pods runs out of real CPU."],
+          changes: [["~", "request 100m → 50m per Pod"], ["~", "Pending 5 → 0 Pods"], ["~", "workers: about 0.6 of 1 CPU requested each"]],
+          metrics: numbers(25, 25, 25, 0), detail: DETAIL[11],
+          state: { nodes: { sched: { badge: "25 bound", badgeTone: "actual", queue: 0 }, kubelet: load(13, 50), w2: { ...load(12, 50), badge: "12 Running", badgeTone: "actual" }, pods: { queue: 13, queueText: "13 Running", badge: "Running", badgeTone: "actual" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }, { wire: "-api-w2", packet: "status", count: 2, period: 2.6, phase: 0.5 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture: the lesson as one numbered picture (K8sLab.onePicture; its data is in 01-02-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "01-02");
+
+  /* ── 5. quorum: a "👁 See it" explainer (K8sLab.explain, figure kind "ladder") ──
+     n = etcd replicas. side = the biggest group that can still talk to each other after a network cut (the book's Figure 2.3: 3 replicas cut 1 | 2). */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("quorum-formula"), {
+      says: `A write counts only when <b>more than half</b> of the etcd replicas have it. So the cluster keeps working as long as more than half of them can still talk to each other.`,
+      readAloud: [
+        [{ say: "quorum", key: "q" }, "equals", { say: "n, the number of replicas", key: "n" }, "divided by two, rounded down,", "plus one"],
+        [{ say: "the number that can fail", key: "f" }, "equals", { say: "n", key: "n" }, "minus", { say: "the quorum", key: "q" }],
+      ],
+      symbolsTitle: "Symbols and words",
+      symbols: [
+        { symbol: P("plumbing", "n"), name: "replicas", say: "n", key: "n", means: "How many etcd members the cluster has. Usually one per control plane node.", example: "3" },
+        { symbol: "⌊ ⌋", name: "floor", say: "rounded down", means: "Drop everything after the decimal point.", example: "⌊3 ÷ 2⌋ = ⌊1.5⌋ = 1" },
+        { symbol: P("controller", "quorum"), name: "quorum", say: "quorum", key: "q", means: "The smallest group that is a majority. Any two majorities share at least one member, so they can never disagree.", example: "2 of 3" },
+        { symbol: P("actual", "can fail"), name: "failure tolerance", say: "can fail", key: "f", means: "How many replicas you can lose and still change the cluster.", example: "1 of 3" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> the "+ 1" is what makes it <i>more than</i> half. Half is not enough: two halves could each think they are in charge.`,
+      parts: [
+        { key: "n", fig: "n", means: "The size you choose when you build the control plane.", depends: "how many control plane nodes you pay for" },
+        { key: "q", fig: "q", means: "Replicas that must confirm every write.", depends: "n only" },
+        { key: "f", fig: "f", means: "Your safety margin.", depends: "n and the quorum. It grows only at odd n" },
+      ],
+      buildTitle: "How the rule is built",
+      buildSteps: [
+        { math: `${P("plumbing", "n")} = 3`, caption: "Three replicas, one per control plane node.", step: 0, key: "n" },
+        { math: `${P("controller", "quorum")} = ⌊ 3 ÷ 2 ⌋ + 1 = 1 + 1 = 2`, caption: "More than half of 3 is 2.", step: 1, key: "q" },
+        { math: `${P("actual", "can fail")} = 3 − 2 = 1`, caption: "Lose one and the other two are still a quorum.", step: 2, key: "f" },
+        { math: `biggest group after a cut ≥ ${P("controller", "quorum")} ?`, caption: "A network cut makes groups. Only a group with a quorum may write.", step: 4 },
+      ],
+      figure: { kind: "ladder", label: "From the number of etcd replicas to the quorum, the failures it survives, and whether a split cluster can still write", digits: 0,
+        data: () => ({ n: 3, side: 2 }),
+        rows: [
+          { key: "n", label: "replicas n", kind: "plumbing", unit: "m", calc: (d) => d.n, full: (d) => Math.max(5, d.n) },
+          { key: "q", label: "quorum", kind: "controller", unit: "m", calc: (d) => Math.floor(d.n / 2) + 1, how: (d, v, t) => `⌊${t(d.n)} ÷ 2⌋ + 1` },
+          { key: "f", label: "can fail", kind: "actual", unit: "m", calc: (d, v) => d.n - v.q, how: (d, v, t) => `${t(d.n)} − ${t(v.q)}` },
+          { key: "side", label: "biggest group", kind: "plumbing", unit: "m", total: true, calc: (d) => d.side },
+          { key: "w", label: "can it write?", kind: "actual", calc: (d, v) => (d.side >= v.q ? 1 : 0), full: () => 1, format: (value) => (value >= 0.5 ? "yes" : "no"),
+            how: (d, v, t) => `${t(d.side)} ${d.side >= v.q ? "≥" : "&lt;"} ${t(v.q)}` },
+        ],
+        results: [{ token: "q", label: "quorum", kind: "controller" }, { token: "f", label: "can fail", kind: "actual" }] },
+      steps: [
+        { stage: "n", title: "Replicas", html: `<b>{n}</b> etcd replicas. Every one holds a full copy of the cluster's state.` },
+        { stage: "q", title: "Quorum", html: `More than half of {n} is <b class="s-controller">{q}</b>. A write is final when {q} replicas have it.` },
+        { stage: "f", title: "Can fail", html: `{n} − {q} = <b class="s-actual">{f}</b>. That many replicas can be down, and you can still deploy.` },
+        { stage: "side", title: "A network cut", html: `The network breaks the replicas into groups. The biggest group has <b>{side}</b>.` },
+        { stage: "w", title: "Can it write?", html: `{side} against a quorum of {q}: <b>{w.text}</b>. A group below the quorum refuses every change.` },
+      ],
+      whatIf: [
+        { label: "4 replicas instead of 3", set: { n: 4, side: 3 }, step: 2, html: `Quorum rises to <b>{q}</b>, so it can still lose only <b>{f}</b> (before: {f.before}). A fourth machine bought no extra safety.` },
+        { label: "4 replicas, cut 2 | 2", set: { n: 4, side: 2 }, step: 4, html: `The biggest group has {side}, the quorum is {q}. Can it write: <b>{w.text}</b>. Both halves stop: the book's Figure 2.3, left side.` },
+        { label: "5 replicas, cut 3 | 2", set: { n: 5, side: 3 }, step: 4, html: `Quorum {q}, can fail <b>{f}</b> (before: {f.before}). The group of {side} keeps writing: <b>{w.text}</b>. The group of 2 stops by itself.` },
+        { label: "2 replicas, 1 dies", set: { n: 2, side: 1 }, step: 4, html: `Quorum is {q} of {n}: both. Can fail: <b>{f}</b>. With {side} left it cannot write: <b>{w.text}</b>. Two replicas are less safe than one: twice the chance of a failure, zero spare.` },
+        { label: "1 replica (a lab)", set: { n: 1, side: 1 }, step: 2, html: `Quorum {q}, can fail <b>{f}</b>. It works, with no safety margin at all.` },
+      ],
+      whatIfReset: "Back to 3 replicas, cut 1 | 2",
+      whatIfHint: "Pick one. The bars and the result change. The start: the book's Figure 2.3, right side (3 replicas, cut 1 | 2).",
+      why: [
+        `<b>Why a majority, not "any replica that is up"?</b> Two groups that cannot see each other would both accept changes, and the cluster would have two different truths. A majority can exist on one side only.`,
+        `<b>Why odd?</b> Going from 3 to 4 raises the quorum but not the number you can lose. An even count also allows a perfect tie.`,
+        `<b>Why not 7 or 9?</b> Every write waits for a majority to confirm it. More replicas = slower writes. 5 is the usual ceiling.`,
+      ],
+      again: [
+        { href: "#apply-3", label: "Scene, step 3", note: "the write that needs this quorum." },
+        { href: "#failures", label: "What breaks when a part dies", note: "the row \"etcd quorum\"." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

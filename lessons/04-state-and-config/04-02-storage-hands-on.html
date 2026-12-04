@@ -1,0 +1,845 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04-02 · Dynamic provisioning hands-on (kind; GKE optional)</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A claim (PVC) is desired state: orange. A PV and the data are what exists: green. Classes and the provisioner are plumbing: gray. */
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .wire { min-height: 176px; }
+    @media (max-width: 860px) { .wire { min-height: 0; } }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="04-01-storage-theory.html">04-01 Storage</a>
+  <a href="04-02-storage-hands-on.html">04-02 Provisioning</a>
+  <a href="04-03-configmaps.html">04-03 ConfigMaps</a>
+  <a href="04-04-secrets.html">04-04 Secrets</a>
+  <a href="04-05-statefulset-theory.html">04-05 StatefulSets</a>
+  <a href="04-06-statefulsets-hands-on.html">04-06 StatefulSets lab</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 04 · Lesson 02 · ~55 min</span>
+  <h1>Dynamic provisioning hands-on</h1>
+  <p class="lede">You write a ten-line claim. A volume appears, a Pod mounts it, the Pod dies, and the data is still there for the next one.
+    Then you delete the claim and find out what <code>Delete</code> and <code>Retain</code> really mean.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods</span>
+    <span class="chip c-spec">desired state: the claim (PVC)</span>
+    <span class="chip c-actual">actual state: the PV and the data</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-plumbing">plumbing and settings: StorageClass, provisioner, scheduler, API server</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 11, "Kubernetes storage", section "Hands-on": "Use an existing StorageClass", "Create and use a new StorageClass", "Clean up".
+    The theory is <a href="04-01-storage-theory.html">lesson 04-01</a>.</p>
+  <div class="book-vs"><b>The book; here</b> The book's demos "will only work on Regional GKE clusters": they use Google Cloud's driver <code>pd.csi.storage.gke.io</code>, the class <code>premium-rwo</code> and regional SSD disks.
+    This lesson shows every one of the book's files, commands and outputs as the book has them, and then the same step <b>here</b>, on a kind cluster with its built-in <code>rancher.io/local-path</code> provisioner.
+    What kind cannot show (a real cloud disk, replication, growing a volume) is labeled where it comes up. Doing the GKE run yourself is optional and costs money (the box in section 6).</div>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="claim-flow">1. See it: a claim on kind, from Pending to data that outlives its Pod</h2>
+  <p>The book's objects (<code>pvc-prem</code>, <code>volpod</code>, <code>sc-fast-repl</code>, <code>pvc2</code>) on a kind cluster. The class waits for the first consumer, so watch the order.</p>
+  <div class="card">
+    <div id="claim-scene"></div>
+    <p class="muted small">Object names are the book's. The class is kind's <code>standard</code>, where the book uses GKE's <code>premium-rwo</code>; node names, PV names and folder paths are examples.
+      <b>On a cloud</b> the green cylinder is a network disk and there is one more step, attach (lesson <a href="04-01-storage-theory.html">04-01</a>, step 7); a tip in the scene says where that changes the picture.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Pending is not always a problem</h4><p>With <code>WaitForFirstConsumer</code> a new claim sits in <code>Pending</code> on purpose. The volume is made when a Pod that uses the claim gets a node, and it is made <b>for that node</b>.</p></div>
+    <div class="card"><h4>The claim outlives the Pod</h4><p>Delete the Pod: claim, PV and data stay. A new Pod that names the same claim sees the same files. That is the whole point of a PVC.</p></div>
+    <div class="card"><h4>The policy decides at the end</h4><p>Delete the <b>claim</b>, and the reclaim policy runs: <code>Delete</code> removes the volume, <code>Retain</code> leaves a <code>Released</code> PV and the data for you to clean up.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="why">2. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>Static provisioning: an admin created disks and PV objects by hand, in advance, guessing sizes. Developers waited for a ticket, or took a 100 GiB volume for a 2 GiB need because that was what lay around.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>So storage is self-service and exact: the claim says 10 GiB, a 10 GiB volume is created at that moment, and it is removed (or kept) by policy when the claim goes. No human in the loop.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>Every Helm chart with <code>persistence.storageClass</code>, every database operator, every StatefulSet (lesson <a href="04-05-statefulset-theory.html">04-05</a>). Hosted Kubernetes pre-creates the classes; you mostly write claims.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="classes">3. Read the classes your cluster has</h2>
+  <p class="code-label">the book: a typical GKE Autopilot cluster (trimmed; yours may have fewer)</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get sc
+<span class="out">                                                        RECLAIM
+NAME                     PROVISIONER                    POLICY    VOLUMEBINDINGMODE
+enterprise-multi..       filestore.csi.storage.gke.io   Delete    WaitForFirstConsumer
+enterprise-rwx           filestore.csi.storage.gke.io   Delete    WaitForFirstConsumer
+premium-rwo              pd.csi.storage.gke.io          Delete    WaitForFirstConsumer
+premium-rwx              filestore.csi.storage.gke.io   Delete    WaitForFirstConsumer
+standard                 kubernetes.io/gce-pd           Delete    Immediate
+standard-rwo (def)       pd.csi.storage.gke.io          Delete    WaitForFirstConsumer
+standard-rwx             filestore.csi.storage.gke.io   Delete    WaitForFirstConsumer
+zonal-rwx                filestore.csi.storage.gke.io   Delete    WaitForFirstConsumer</span></pre>
+  <p class="code-label">here: a kind cluster (example output)</p>
+  <pre class="code"><span class="pr">$ </span>kubectl get sc
+<span class="out">NAME                 PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  2d</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Column</th><th>What it tells you</th><th>In the book's GKE list</th><th>Good to know</th></tr>
+      <tr><td>NAME · (default)</td><td>the name claims ask for. <code>(default)</code> = the class a claim gets when it names none</td><td><code>standard-rwo</code> is the default</td><td>These classes were created with the cluster: most hosted platforms pre-create at least one. The book: a default class is "only useful in development"; in production name the class your app needs.</td></tr>
+      <tr><td>PROVISIONER</td><td>which driver makes the volumes</td><td>five classes use <code>filestore.csi.storage.gke.io</code> (NFS-based Filestore: file storage); two use <code>pd.csi.storage.gke.io</code> (persistent disks: block storage)</td><td>The suffix tells the story: <code>-rwx</code> classes are file storage, <code>-rwo</code> classes are disks (lesson <a href="04-01-storage-theory.html">04-01</a>, access modes).</td></tr>
+      <tr><td>RECLAIMPOLICY</td><td>what happens to PV and storage when the claim is deleted</td><td>all <code>Delete</code></td><td>"Kubernetes will automatically delete and reclaim all storage resources whenever a PVC is deleted."</td></tr>
+      <tr><td>VOLUMEBINDINGMODE</td><td>when the volume is created</td><td><code>WaitForFirstConsumer</code>, except <code>standard</code></td><td><code>WaitForFirstConsumer</code>: not until a Pod mounts it, so it lands in the Pod's zone. <code>Immediate</code>: pre-created, zone not guaranteed to match.</td></tr>
+      <tr><td>ALLOWVOLUMEEXPANSION</td><td>may a claim grow later?</td><td>the book's wider output shows <code>true</code></td><td><code>false</code> on kind: local-path cannot grow volumes (section 4).</td></tr>
+    </table>
+  </div>
+  <div class="book-vs"><b>The book; today</b> The book's list has a class <code>standard</code> with the provisioner <code>kubernetes.io/gce-pd</code>: "the legacy in-tree plugin (non-CSI), and you shouldn't use it".
+    Since then the in-tree cloud volume plugins have been migrated to CSI and their code removed from Kubernetes: a class that still names <code>kubernetes.io/gce-pd</code> is served by the CSI driver through <b>CSI migration</b>.
+    The advice stands: name a CSI class.</div>
+  <pre class="code"><span class="pr">$ </span>kubectl describe sc premium-rwo                <span class="cm"># the book, on GKE</span>
+<span class="out">Name:                  premium-rwo
+IsDefaultClass:        No
+Annotations:           components.gke.io/component-name=pdcsi,components.gke...
+Provisioner:           pd.csi.storage.gke.io
+Parameters:            type=pd-ssd
+AllowVolumeExpansion:  True
+MountOptions:          &lt;none&gt;
+ReclaimPolicy:         Delete
+VolumeBindingMode:     WaitForFirstConsumer
+Events:                &lt;none&gt;</span>
+<span class="pr">$ </span>kubectl describe sc standard                   <span class="cm"># here, on kind (example output)</span>
+<span class="out">Name:                  standard
+IsDefaultClass:        Yes
+Annotations:           storageclass.kubernetes.io/is-default-class=true
+Provisioner:           rancher.io/local-path
+Parameters:            &lt;none&gt;
+AllowVolumeExpansion:  &lt;unset&gt;
+MountOptions:          &lt;none&gt;
+ReclaimPolicy:         Delete
+VolumeBindingMode:     WaitForFirstConsumer
+Events:                &lt;none&gt;</span></pre>
+  <p class="muted small"><code>IsDefaultClass</code> is read from the annotation <code>storageclass.kubernetes.io/is-default-class</code>. <code>Parameters: type=pd-ssd</code> is the one thing that makes <code>premium-rwo</code> "premium".
+    kind's class has no parameters: a folder on a node has no tiers.</p>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="details">4. Sizes, growing, and volumes made by hand</h2>
+  <h3 id="units">Sizes: <code>Gi</code> is not <code>G</code></h3>
+  <div class="formula wrap rule" id="unit-rule">
+    <span class="eq"><span class="s-spec" data-sym="gi">10Gi</span> = 10 × 1024³ <span class="s-actual" data-sym="bytes">bytes</span> = 10.74 <span class="s-plumbing" data-sym="gb">GB</span></span>
+    <span class="eq"><span class="s-spec" data-sym="g">10G</span> = 10 × 1000³ bytes = 9.31 <span class="s-spec" data-sym="gi">GiB</span> &nbsp;<span class="muted">(0.69 GiB less than you meant)</span></span>
+  </div>
+  <p>The book writes <code>10Gi</code> in its YAML and "10GB" in its text. They are close, not equal. Kubernetes accepts both suffixes; clouds bill and round in their own units.</p>
+
+  <h3 id="expansion">Growing a volume</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl patch pvc pvc-prem -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'     <span class="cm"># on GKE: premium-rwo allows expansion</span>
+<span class="out">persistentvolumeclaim/pvc-prem patched</span>
+<span class="pr">$ </span>kubectl get pvc pvc-prem
+<span class="out">NAME       STATUS   VOLUME            CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+pvc-prem   Bound    pvc-796afda3...   20Gi       RWO            premium-rwo    9m</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Rule</th><th>Why</th></tr>
+      <tr><td>The class must say <code>allowVolumeExpansion: true</code>, and the driver must support it</td><td>Otherwise the API server refuses the edit (break-it B).</td></tr>
+      <tr><td>You edit the <b>claim</b> (<code>spec.resources.requests.storage</code>), never the PV</td><td>The claim is your side of the contract. The driver grows the disk, then the filesystem is grown on the node: usually online, while the Pod runs (XFS, ext3, ext4).</td></tr>
+      <tr><td>Only up</td><td>"Kubernetes does not support shrinking a PVC to less than its current size."</td></tr>
+      <tr><td>Watch <code>status.capacity</code> and the claim's conditions</td><td><code>kubectl describe pvc</code> shows <code>Resizing</code> / <code>FileSystemResizePending</code> while it happens. A size the storage cannot give is retried until someone steps in.</td></tr>
+    </table>
+  </div>
+  <p class="muted small">Example output; not in the book, which only shows the column. <b>Here:</b> kind's <code>standard</code> class does not allow expansion, so you can read this but not run it on kind.</p>
+
+  <h3 id="static">Static provisioning, and volumes that are not persistent</h3>
+  <div class="grid">
+    <div class="card"><h4>A PV made by hand</h4><p>Without a class, an admin writes the PV (<code>capacity</code>, <code>accessModes</code>, a source such as <code>nfs</code>, <code>csi</code>, <code>local</code> or <code>hostPath</code>) and you write a claim that fits it.
+      Set <code>storageClassName: ""</code> on the claim (or the same made-up class name on both) so no provisioner jumps in. The PV controller binds the two.</p></div>
+    <div class="card"><h4><code>hostPath</code> and <code>local</code></h4><p>Both are folders or disks <b>on one node</b>. <code>hostPath</code> in a Pod is for single-node tests: the Pod sees whatever node it lands on.
+      A <code>local</code> PV carries <code>nodeAffinity</code>, so the scheduler sends the Pod to the right node. kind's provisioner creates exactly such node-bound PVs for you.</p></div>
+    <div class="card"><h4><code>emptyDir</code> is not storage</h4><p>An <code>emptyDir</code> volume is scratch space that is created with the Pod and <b>deleted with the Pod</b>. It survives a container restart, not a Pod replacement. Use it for caches and for sharing files between containers of one Pod.</p></div>
+    <div class="card"><h4>Snapshots and clones</h4><p>CSI drivers that support it can take a <code>VolumeSnapshot</code> of a claim and create a new claim from it (<code>spec.dataSource</code>). The snapshot objects are CRDs installed with a snapshot controller; kind's provisioner has none of it.</p></div>
+  </div>
+
+  <h3 id="reclaim-chain">Which reclaim policy applies to a volume?</h3>
+  <div class="formula wrap rule" id="reclaim-rule">
+    <span class="eq">policy of a PV = <span class="s-actual" data-sym="pvp">the PV's own persistentVolumeReclaimPolicy</span> ← copied at creation from <span class="s-plumbing" data-sym="scp">the class's reclaimPolicy</span> ← default <span class="s-plumbing" data-sym="dflt">Delete</span></span>
+  </div>
+
+  <!-- ─────────────────────────────── questions -->
+  <h2 id="questions">5. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How does the volume land on the right node or zone?</h4><p>The scheduler picks the node for the Pod <b>first</b> and writes it on the claim (annotation <code>volume.kubernetes.io/selected-node</code>). The provisioner reads it and creates the volume there.
+      Do not set <code>spec.nodeName</code> on such a Pod: that bypasses the scheduler and the claim stays Pending. Use a <code>nodeSelector</code>.</p></div>
+    <div class="card"><h4>Why did my new claim not get the old data back?</h4><p>A <code>Released</code> PV still points at the old claim's UID. A new claim, even with the same name, is a new object and gets a fresh volume.
+      Reusing the data is a deliberate admin act: clear the PV's <code>claimRef</code>, or create a new PV for the same disk.</p></div>
+    <div class="card"><h4>Where is my data on kind?</h4><p>In a folder inside one node container, under <code>/var/local-path-provisioner/</code>. It survives Pods, not <code>kind delete cluster</code>. The Pod can only ever run on that node again.</p></div>
+    <div class="card"><h4>Is the size a limit?</h4><p>On a real block device, yes: the filesystem is that big. On kind's local-path, no: the number is recorded and ignored; <code>df</code> in the Pod shows the node's whole disk.</p></div>
+    <div class="card"><h4>What does <code>kubectl get pvc</code> show for RWO?</h4><p>The official abbreviations: <code>RWO</code>, <code>ROX</code>, <code>RWX</code>, <code>RWOP</code>. The book's output shows <code>RWO</code> under "MODES".</p></div>
+    <div class="card"><h4>Who pays when I forget?</h4><p>You. A retained cloud disk "will show as not in use" and still costs money every hour. With <code>Retain</code>, cleanup has three parts: the claim, the PV, the disk itself.</p></div>
+  </div>
+  <div class="callout">
+    <strong>What dynamic provisioning is NOT</strong>
+    Not a backup or a way to move data: the bytes stay on one disk, in one zone, or on one node. Not the same on every cluster: the claim is portable, the class behind it is not.
+    Not free of leftovers: <code>Retain</code> leaves PVs and disks behind by design. And on kind it is not real capacity planning: sizes are not enforced and nothing can grow.
+  </div>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="hands-on">6. Hands-on: the book's two demos, command by command</h2>
+  <div class="callout warn">
+    <strong>The GKE run costs money (optional)</strong>
+    Every "the book, on GKE" block below needs the regional GKE cluster of <a href="../01-big-picture/01-05-cluster-cloud.html">lesson 01-05</a>. It creates real persistent disks: a 10 GiB SSD and a 20 GiB <b>regional</b> SSD (stored in two zones).
+    The second one is created with <code>Retain</code>, so it <b>stays and keeps costing money</b> until you delete it by hand (the last step, with a check). You learn the same mechanics from the kind blocks for free.
+  </div>
+
+  <h3 id="existing">Use an existing StorageClass</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl get pv
+<span class="out">No resources found</span>
+<span class="pr">$ </span>kubectl get pvc
+<span class="out">No resources found in default namespace.</span></pre>
+  <p class="muted small">List what exists first, "so that you can easily identify the ones you're about to create". PVs have no Namespace; PVCs are listed for the current one.</p>
+  <p class="code-label">pvc-gke-premium.yml (the book's; the storage folder of its repository)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: PersistentVolumeClaim
+<span class="k">metadata</span>:
+  <span class="k">name</span>: pvc-prem
+<span class="k">spec</span>:
+  <span class="k">accessModes</span>:
+  - ReadWriteOnce
+  <span class="k">storageClassName</span>: premium-rwo        <span class="cm"># here, on kind: standard</span>
+  <span class="k">resources</span>:
+    <span class="k">requests</span>:
+      <span class="k">storage</span>: 10Gi</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>metadata.name: pvc-prem</td><td>the name Pods use in <code>claimName</code></td><td></td><td>Namespaced: the Pod must be in the same Namespace.</td></tr>
+      <tr><td>accessModes: [ReadWriteOnce]</td><td>read-write, by one node</td><td>required</td><td>What a disk can do. <code>kubectl get pvc</code> prints it as <code>RWO</code>.</td></tr>
+      <tr><td>storageClassName: premium-rwo</td><td>GKE's SSD persistent-disk class</td><td>the default class</td><td>"It will only work if your GKE cluster has a StorageClass called premium-rwo." On kind the only class is <code>standard</code>.</td></tr>
+      <tr><td>resources.requests.storage: 10Gi</td><td>at least 10 GiB</td><td>required</td><td>GKE creates a 10 GiB disk. kind records the number and does not enforce it.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f pvc-gke-premium.yml           <span class="cm"># here: kubectl apply -f pvc-kind-standard.yml</span>
+<span class="out">persistentvolumeclaim/pvc-prem created</span>
+<span class="pr">$ </span>kubectl get pv
+<span class="out">No resources found</span>
+<span class="pr">$ </span>kubectl get pvc
+<span class="out">NAME       STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+pvc-prem   Pending                                      premium-rwo    68s</span>
+<span class="pr">$ </span>kubectl describe pvc pvc-prem | tail -3          <span class="cm"># not in the book: why it is Pending</span>
+<span class="out">Events:
+  Type    Reason                Age   From                         Message
+  Normal  WaitForFirstConsumer  9s    persistentvolume-controller  waiting for first consumer to be created before binding</span></pre>
+  <p class="muted small">The book's output (on kind the class column reads <code>standard</code>). The claim exists, "it's in the pending state, and no PV has been created": the class uses <code>WaitForFirstConsumer</code>, so nothing is provisioned until a Pod claims it.</p>
+
+  <p class="code-label">prempod.yml (the book prints it snipped; the container's image and command are filled in here)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: volpod
+<span class="k">spec</span>:
+  <span class="k">volumes</span>:
+  - <span class="k">name</span>: data                       <span class="cm"># a volume called "data"</span>
+    <span class="k">persistentVolumeClaim</span>:           <span class="cm"># based on the PVC</span>
+      <span class="k">claimName</span>: pvc-prem            <span class="cm"># with this name</span>
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: ubuntu-ctr
+    <span class="k">image</span>: ubuntu
+    <span class="k">command</span>: ["/bin/bash", "-c", "sleep infinity"]
+    <span class="k">volumeMounts</span>:                    <span class="cm"># mount the volume</span>
+    - <span class="k">name</span>: data                     <span class="cm"># called data (see above)</span>
+      <span class="k">mountPath</span>: /data               <span class="cm"># to this directory</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>What it does</th><th>What breaks without it / good to know</th></tr>
+      <tr><td>volumes[].name: data</td><td>names the volume inside the Pod</td><td>Must match <code>volumeMounts[].name</code>, or the Pod is rejected: <code>volumeMounts[0].name: Not found: "data"</code>.</td></tr>
+      <tr><td>persistentVolumeClaim.claimName</td><td>which claim backs the volume</td><td>The Pod is the "first consumer" the class waits for.</td></tr>
+      <tr><td>volumeMounts[].mountPath: /data</td><td>where the volume appears in the container's filesystem</td><td>Whatever the image had at <code>/data</code> is hidden by the mount. Add <code>readOnly: true</code> to mount it read-only.</td></tr>
+      <tr><td>image · command</td><td>the book names the container <code>ubuntu-ctr</code> and snips the rest; here a plain <code>ubuntu</code> that sleeps</td><td>Any long-running container works: the point is the mount.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f prempod.yml
+<span class="out">pod/volpod created</span>
+<span class="pr">$ </span>kubectl get pvc
+<span class="out">NAME       STATUS   VOLUME            CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+pvc-prem   Bound    pvc-796afda3...   10Gi       RWO            premium-rwo    2m30s</span>
+<span class="pr">$ </span>kubectl get pv
+<span class="out">NAME           CAPACITY   MODES   RECLAIM POLICY   STATUS   CLAIM              STORAGECLASS
+pvc-796af...   10Gi       RWO     Delete           Bound    default/pvc-prem   premium-rwo</span>
+<span class="pr">$ </span>kubectl describe pod volpod | grep -A4 Volumes
+<span class="out">Volumes:
+  data:
+    Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    ClaimName:  pvc-prem
+    ReadOnly:   false</span></pre>
+  <p class="muted small">The book's output. Creating the Pod triggered the volume and the PV. <b>On GKE:</b> a new persistent disk with the same name as the PV shows in the Google Cloud Console under Compute Engine &gt; Disks.
+    <b>Here:</b> the "disk" is a folder; find it with <code>kubectl get pv -o jsonpath='{.items[0].spec.hostPath.path}'</code> and the node in <code>.spec.nodeAffinity</code>.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl exec volpod -- bash -c 'echo "written by volpod" &gt; /data/file.txt; ls -l /data'     <span class="cm"># not in the book: put data on it</span>
+<span class="out">total 4
+-rw-r--r-- 1 root root 18 Dec  2 10:07 file.txt</span>
+<span class="pr">$ </span>kubectl delete pod volpod
+<span class="out">pod "volpod" deleted</span>
+<span class="pr">$ </span>kubectl delete pvc pvc-prem
+<span class="out">persistentvolumeclaim "pvc-prem" deleted</span>
+<span class="pr">$ </span>kubectl get pv
+<span class="out">No resources found</span></pre>
+  <p class="muted small">"The Pod will take a few seconds to delete gracefully." Deleting the claim also deleted the PV and the volume behind it: the class's reclaim policy is <code>Delete</code>.
+    On GKE, check the Disks tab: the disk is gone. On kind the folder is removed by a short-lived helper Pod.</p>
+
+  <h3 id="new-class">Create and use a new StorageClass</h3>
+  <p class="code-label">sc-gke-fast-repl.yml (the book's)</p>
+  <pre class="code"><span class="k">apiVersion</span>: storage.k8s.io/v1
+<span class="k">kind</span>: StorageClass
+<span class="k">metadata</span>:
+  <span class="k">name</span>: sc-fast-repl
+<span class="k">provisioner</span>: pd.csi.storage.gke.io           <span class="cm"># here, on kind: rancher.io/local-path</span>
+<span class="k">parameters</span>:                                  <span class="cm"># here: no parameters at all</span>
+  <span class="k">type</span>: pd-ssd
+  <span class="k">replication-type</span>: regional-pd
+<span class="k">volumeBindingMode</span>: WaitForFirstConsumer
+<span class="k">reclaimPolicy</span>: Retain</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Field</th><th>The book's meaning</th><th>Default</th><th>Here, on kind</th></tr>
+      <tr><td>parameters.type: pd-ssd</td><td>fast SSD storage</td><td>driver's own</td><td>Left out: one folder is as fast as the next.</td></tr>
+      <tr><td>parameters.replication-type: regional-pd</td><td>replicated: a regional persistent disk, copied between two zones of the region</td><td>zonal</td><td>Left out: a folder on one node is not replicated. This is why the book needs a <b>regional</b> GKE cluster.</td></tr>
+      <tr><td>volumeBindingMode: WaitForFirstConsumer</td><td>create on demand, where the Pod goes</td><td>Immediate</td><td>The same, and required for node-local storage.</td></tr>
+      <tr><td>reclaimPolicy: Retain</td><td>keep the data when the PVC is deleted</td><td>Delete</td><td>The same: the PV stays as <code>Released</code> and the folder stays on the node.</td></tr>
+    </table>
+  </div>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f sc-gke-fast-repl.yml          <span class="cm"># here: kubectl apply -f sc-kind-retain.yml</span>
+<span class="out">storageclass.storage.k8s.io/sc-fast-repl created</span>
+<span class="pr">$ </span>kubectl get sc
+<span class="out">                                         RECLAIM                          ALLOWVOLUME
+NAME            PROVISIONER              POLICY    VOLUMEBINDINGMODE      EXPANSION
+premium-rwo     pd.csi.storage.gke.io    Delete    WaitForFirstConsumer   true
+sc-fast-repl    pd.csi.storage.gke.io    Retain    WaitForFirstConsumer   true
+…</span></pre>
+  <p class="muted small">The book's output, snipped there too. On kind the two lines are <code>standard (default)</code> and <code>sc-fast-repl</code>, both <code>rancher.io/local-path</code>, with <code>false</code> in the last column.</p>
+
+  <p class="code-label">vol-app.yml (the book's; the Pod is snipped there and completed here as in prempod.yml)</p>
+  <pre class="code"><span class="k">apiVersion</span>: v1
+<span class="k">kind</span>: PersistentVolumeClaim             <span class="cm"># a new PVC</span>
+<span class="k">metadata</span>:
+  <span class="k">name</span>: pvc2                            <span class="cm"># called pvc2</span>
+<span class="k">spec</span>:
+  <span class="k">accessModes</span>:
+  - ReadWriteOnce
+  <span class="k">storageClassName</span>: sc-fast-repl        <span class="cm"># based on this class</span>
+  <span class="k">resources</span>:
+    <span class="k">requests</span>:
+      <span class="k">storage</span>: 20Gi                     <span class="cm"># a 20Gi volume</span>
+---
+<span class="k">apiVersion</span>: v1                          <span class="cm"># this Pod claims it</span>
+<span class="k">kind</span>: Pod
+<span class="k">metadata</span>:
+  <span class="k">name</span>: volpod
+<span class="k">spec</span>:
+  <span class="k">volumes</span>:
+  - <span class="k">name</span>: data
+    <span class="k">persistentVolumeClaim</span>:
+      <span class="k">claimName</span>: pvc2
+  <span class="k">containers</span>:
+  - <span class="k">name</span>: ubuntu-ctr
+    <span class="k">image</span>: ubuntu
+    <span class="k">command</span>: ["/bin/bash", "-c", "sleep infinity"]
+    <span class="k">volumeMounts</span>:
+    - <span class="k">name</span>: data
+      <span class="k">mountPath</span>: /data</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl apply -f vol-app.yml
+<span class="out">persistentvolumeclaim/pvc2 created
+pod/volpod created</span>
+<span class="pr">$ </span>kubectl get pvc,pv                              <span class="cm"># example output, on kind</span>
+<span class="out">NAME                         STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+persistentvolumeclaim/pvc2   Bound    pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c   20Gi       RWO            sc-fast-repl   25s
+
+NAME                                                        CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM          STORAGECLASS
+persistentvolume/pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c   20Gi       RWO            Retain           Bound    default/pvc2   sc-fast-repl</span></pre>
+  <p>The book's summary of what just happened:</p>
+  <ol>
+    <li>You created a StorageClass <code>sc-fast-repl</code> (on GKE: regional persistent disks).</li>
+    <li>From then on, claims that name it are watched for. <span class="muted small">(The book: "the SC controller started watching the API server". The watchers are the PV controller and the driver's provisioner: lesson <a href="04-01-storage-theory.html">04-01</a>.)</span></li>
+    <li>You deployed an app whose PVC names the class and asks for 20 GiB.</li>
+    <li>The claim was seen, and the driver created the external volume and the PV.</li>
+  </ol>
+
+  <h3 id="cleanup">Clean up: what <code>Retain</code> leaves behind</h3>
+  <pre class="code"><span class="pr">$ </span>kubectl delete -f vol-app.yml
+<span class="out">persistentvolumeclaim "pvc2" deleted
+pod "volpod" deleted</span>
+<span class="pr">$ </span>kubectl get pv                                  <span class="cm"># not in the book: look before you delete</span>
+<span class="out">NAME                                       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS     CLAIM          STORAGECLASS
+pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c   20Gi       RWO            Retain           Released   default/pvc2   sc-fast-repl</span>
+<span class="pr">$ </span>kubectl delete pv pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c
+<span class="out">persistentvolume "pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c" deleted</span>
+<span class="pr">$ </span>kubectl delete sc sc-fast-repl
+<span class="out">storageclass.storage.k8s.io "sc-fast-repl" deleted</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Step</th><th>What it does</th><th>Good to know</th></tr>
+      <tr><td>delete -f vol-app.yml</td><td>deletes the Pod and the claim, by the file that made them</td><td>"Even though you've deleted the Pod and the PVC, the PV and external storage still exist!" The policy was <code>Retain</code>.</td></tr>
+      <tr><td>get pv → Released</td><td>the PV outlived its claim</td><td>The CLAIM column still names <code>default/pvc2</code>: the old owner. Nothing new binds to it.</td></tr>
+      <tr><td>delete pv &lt;name&gt;</td><td>removes the PV <b>object</b> only</td><td>Use the name from your own cluster.</td></tr>
+      <tr><td>delete the storage itself</td><td><b>GKE:</b> delete the disk in Compute Engine &gt; Disks; it "will show as not in use" and has the PV's name. "Failure to delete it… will incur unwanted charges!"</td><td><b>kind:</b> the folder stays on the node. Remove it with <code>podman exec &lt;node&gt; rm -rf /var/local-path-provisioner/&lt;folder&gt;</code>, or let <code>kind delete cluster</code> take it.</td></tr>
+      <tr><td>delete sc sc-fast-repl</td><td>removes the class</td><td>Existing PVs made by it would stay; deleting a class never touches volumes.</td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>GKE teardown check: nothing billable left</strong>
+    After the cleanup, on Google Cloud: <code>gcloud compute disks list --filter="name~^pvc-"</code> must print nothing (or check Compute Engine &gt; Disks in the console). A regional SSD you forget keeps its price every hour until it is deleted.
+    If you built the cluster only for this lesson, delete the cluster too (lesson <a href="../01-big-picture/01-05-cluster-cloud.html">01-05</a>, teardown).
+  </div>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A Pod that cannot go where its volume is</strong>
+    <p>With <code>volpod</code> running on its claim, start a second Pod on the <b>same claim</b>, pinned to the <b>other</b> worker (<code>nodeSelector: kubernetes.io/hostname: k8s-lab-worker2</code>).</p>
+    <pre class="code"><span class="pr">$ </span>kubectl get pod volpod2
+<span class="out">NAME      READY   STATUS    RESTARTS   AGE
+volpod2   0/1     Pending   0          40s</span>
+<span class="pr">$ </span>kubectl describe pod volpod2 | tail -2
+<span class="out">  Warning  FailedScheduling  41s  default-scheduler  0/3 nodes are available: 1 node(s) didn't match Pod's node affinity/selector,
+  1 node(s) had untolerated taint(s), 1 node(s) had volume node affinity conflict. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.</span></pre>
+    The volume lives on one node (its PV says so in <code>nodeAffinity</code>), and the Pod insists on another. No node satisfies both, so the Pod stays <code>Pending</code>.
+    <b>On a cloud</b> the same mistake looks different: the Pod is scheduled, then hangs in <code>ContainerCreating</code> with
+    <code>Multi-Attach error for volume "pvc-…": Volume is already used by pod(s) volpod</code>, because an RWO disk is attached to one node at a time.
+    <b>Fix:</b> remove the pin, so the scheduler puts the Pod on the volume's node (RWO allows several Pods on one node). To really share across nodes you need RWX storage.
+    <span class="muted small">Example output; the order of the reasons can differ.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. Grow a claim whose class does not allow it</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl patch pvc pvc-prem -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'
+<span class="out">Error from server (Forbidden): persistentvolumeclaims "pvc-prem" is forbidden: only dynamically provisioned pvc can be resized and the storageclass that provisions the pvc must support resize</span></pre>
+    kind's <code>standard</code> has no <code>allowVolumeExpansion: true</code>. <b>Fix:</b> on a class that supports it, the same patch works. On kind: a new, bigger claim and a copy of the data. <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. Delete a claim that a Pod still uses</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pvc pvc-prem --wait=false
+<span class="pr">$ </span>kubectl get pvc pvc-prem
+<span class="out">NAME       STATUS        VOLUME         CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+pvc-prem   Terminating   pvc-796af...   10Gi       RWO            standard       6m</span></pre>
+    The claim is protected while in use (finalizer <code>kubernetes.io/pvc-protection</code>). It disappears the moment the Pod is deleted, and then the reclaim policy runs. <b>Fix:</b> none needed, but know that the delete is only postponed.
+    <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>D. Expect a Released volume to come back</strong>
+    <p>After <code>kubectl delete -f vol-app.yml</code> (class <code>sc-fast-repl</code>, <code>Retain</code>), apply the file again. <code>pvc2</code> is <code>Bound</code>, but to a <b>new</b> PV, and <code>/data</code> is empty. <code>kubectl get pv</code> shows two PVs: the old one <code>Released</code>, the new one <code>Bound</code>.
+      <b>Fix (to get the old data):</b> delete the new claim; <code>kubectl patch pv &lt;old&gt; --type json -p '[{"op":"remove","path":"/spec/claimRef"}]'</code> makes the old PV <code>Available</code>; a claim with <code>volumeName: &lt;old&gt;</code> then binds to it.</p>
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>This lesson on one page: the order of events with <code>WaitForFirstConsumer</code>, and the two endings. Each number is a step of <a href="#claim-flow">the scene in section 1</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><code>kubectl get sc</code>: name (and <code>(default)</code>), provisioner, reclaim policy, binding mode, expansion. <code>kubectl describe sc</code> adds the parameters.</li>
+      <li><code>WaitForFirstConsumer</code>: the claim stays <code>Pending</code> until a Pod uses it; then scheduler → node → volume → PV → <code>Bound</code> → mount.</li>
+      <li>Pod → <code>volumes[].persistentVolumeClaim.claimName</code> → <code>volumeMounts[].mountPath</code>. Delete the Pod and the data stays with the claim.</li>
+      <li>Delete the claim: <code>Delete</code> removes PV and storage; <code>Retain</code> leaves a <code>Released</code> PV and the storage. On a cloud, delete the disk too or keep paying.</li>
+      <li>RWO = one node. A second Pod elsewhere: <code>volume node affinity conflict</code> (node-local) or <code>Multi-Attach error</code> (cloud disk).</li>
+      <li>Grow by editing the claim's size, only up, only if the class allows expansion. <code>Gi</code> = 1024³ bytes, <code>G</code> = 1000³.</li>
+      <li>kind's local-path: a folder on one node, size not enforced, no expansion, gone with the cluster.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/04-02_storage_hands_on/</code></strong>
+    You run both of the book's demos on kind: the claim <code>pvc-prem</code> on the existing class with the Pod <code>volpod</code>, then your own class <code>sc-fast-repl</code> with <code>Retain</code> and <code>vol-app.yml</code>.
+    You write a file, replace the Pod, find the folder on the node, pin a second Pod to the wrong node and read the scheduler's answer, and clean up a <code>Released</code> PV.
+    The book's four GKE files are in the lab's <code>gke/</code> folder for the optional cloud run. <code>check.py</code> reads the class, the claims, the PVs and the Pods.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 11: "Kubernetes storage", "Hands-on" (pages 168–175)</strong>
+    This lesson covers "Use an existing StorageClass", "Create and use a new StorageClass" and "Clean up" with the book's files and outputs, and repeats every step on kind.
+    Added here, beyond the book: why the claim is Pending (the event), writing data and proving it survives the Pod, the <code>Released</code> phase, volume expansion, static provisioning, <code>hostPath</code> / <code>local</code> / <code>emptyDir</code>, snapshots, units, and the four break-its.
+    Changed since the book and labeled in place: the in-tree <code>kubernetes.io/gce-pd</code> plugin.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 11 ·
+      <a href="https://kubernetes.io/docs/concepts/storage/storage-classes/">kubernetes.io: Storage Classes</a> (volume binding mode; "do not use nodeName… the PVC will remain in pending state"; default class; expansion; local volumes) ·
+      <a href="https://kubernetes.io/docs/concepts/storage/persistent-volumes/">kubernetes.io: Persistent Volumes</a> (reclaiming: Retain, Delete, the manual steps; phases; expanding claims "Stable since Kubernetes v1.24", "does not support shrinking"; in-use protection; node affinity; snapshots) ·
+      <a href="https://kubernetes.io/docs/concepts/storage/volumes/">kubernetes.io: Volumes</a> (emptyDir, hostPath, local) ·
+      <a href="https://kubernetes.io/docs/concepts/storage/volume-snapshots/">kubernetes.io: Volume Snapshots</a> ·
+      <a href="https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/build/nodeimage/const_storage.go">kind v0.33.0: its default StorageClass</a> ·
+      <a href="https://github.com/rancher/local-path-provisioner">local-path-provisioner README</a> (node-bound volumes, capacity not enforced).</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="04-01-storage-theory.html"><small>◀ Back</small>04-01 · Storage: PV, PVC, StorageClass and CSI</a>
+    <a class="next" href="04-03-configmaps.html"><small>Next ▶</small>04-03 · ConfigMaps: decouple config from apps</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="04-02-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 1. the scene: the book's two demos on kind (K8sLab.scene) ──
+     pvc-prem on the class standard (WaitForFirstConsumer, Delete), then sc-fast-repl (Retain) with pvc2. */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const PV1 = "pvc-796afda3", PV2 = "pvc-f36b3771", PV3 = "pvc-0c2d91ab";
+    const hide = { hidden: true }, show = { hidden: false };
+    const nums = (pvc, pv, pod, data) => ({ pvc, pv, pod, data });
+    const DETAIL = [
+      `${S("sys", "$ kubectl apply -f pvc-kind-standard.yml")}
+persistentvolumeclaim/pvc-prem created
+${S("sys", "$ kubectl get pvc,pv")}
+NAME       STATUS    VOLUME   CAPACITY   STORAGECLASS
+pvc-prem   ${S("spec", "Pending")}                       standard
+${S("sys", "$ kubectl describe pvc pvc-prem | tail -1")}
+  Normal  ${S("spec", "WaitForFirstConsumer")}  persistentvolume-controller
+          waiting for first consumer to be created before binding`,
+      `${S("sys", "$ kubectl apply -f prempod.yml")}
+pod/volpod created
+${S("sys", "scheduler")}  volpod uses claim pvc-prem (unbound, WaitForFirstConsumer)
+  nodes that fit the Pod:  worker 1, worker 2
+  picks:  ${S("ok", "worker 1")}
+  writes on the claim:
+    volume.kubernetes.io/selected-node: ${S("spec", "k8s-lab-worker")}`,
+      `${S("sys", "local-path-provisioner")}  claim pvc-prem, class standard, node k8s-lab-worker
+  starts a short-lived helper Pod on that node:
+    mkdir /var/local-path-provisioner/${PV1}_default_pvc-prem
+  creates the PV:
+    ${S("ok", PV1)}   10Gi  RWO  Delete
+    hostPath.path:  /var/local-path-provisioner/${PV1}_default_pvc-prem
+    nodeAffinity:   kubernetes.io/hostname in [${S("ok", "k8s-lab-worker")}]`,
+      `${S("sys", "$ kubectl get pvc,pv")}
+NAME       STATUS   VOLUME         CAPACITY   ACCESS MODES   STORAGECLASS
+pvc-prem   ${S("ok", "Bound")}    ${PV1}   10Gi       RWO            standard
+NAME           CAPACITY   RECLAIM POLICY   STATUS   CLAIM
+${PV1}   10Gi       Delete           ${S("ok", "Bound")}    default/pvc-prem
+${S("sys", "$ kubectl get pod volpod -o wide")}
+volpod   1/1   ${S("ok", "Running")}   k8s-lab-worker`,
+      `${S("sys", "$ kubectl exec volpod -- bash -c 'echo written by volpod > /data/file.txt'")}
+${S("sys", "$ kubectl delete pod volpod")}
+pod "volpod" deleted
+${S("sys", "$ kubectl get pvc,pv")}
+pvc-prem       ${S("ok", "Bound")}    ${PV1}   10Gi   RWO   standard
+${PV1}   10Gi   Delete   ${S("ok", "Bound")}    default/pvc-prem
+${S("sys", "the folder on worker 1 still holds file.txt")}`,
+      `${S("sys", "$ kubectl apply -f prempod.yml")}
+pod/volpod created
+${S("sys", "scheduler")}  the claim is Bound; its PV allows only k8s-lab-worker
+${S("sys", "$ kubectl get pod volpod -o wide")}
+volpod   1/1   ${S("ok", "Running")}   ${S("ok", "k8s-lab-worker")}
+${S("sys", "$ kubectl exec volpod -- cat /data/file.txt")}
+${S("ok", "written by volpod")}`,
+      `${S("sys", "# volpod2: the same claim, pinned to the other worker")}
+${S("bad", "  nodeSelector: { kubernetes.io/hostname: k8s-lab-worker2 }")}
+${S("sys", "$ kubectl get pod volpod2")}
+volpod2   0/1   ${S("bad", "Pending")}
+${S("sys", "$ kubectl describe pod volpod2 | tail -1")}
+  Warning  FailedScheduling  0/3 nodes are available:
+    1 node(s) didn't match Pod's node affinity/selector,
+    1 node(s) had untolerated taint(s),
+    ${S("bad", "1 node(s) had volume node affinity conflict.")}`,
+      `${S("sys", "$ kubectl delete pod volpod2")}
+${S("sys", "# volpod2.yml: the nodeSelector removed")}
+${S("sys", "$ kubectl apply -f volpod2.yml; kubectl get pods -o wide")}
+volpod    1/1   Running   k8s-lab-worker
+volpod2   1/1   ${S("ok", "Running")}   ${S("ok", "k8s-lab-worker")}
+${S("sys", "$ kubectl exec volpod2 -- cat /data/file.txt")}
+written by volpod          ${S("sys", "# RWO: one node, both Pods")}`,
+      `${S("sys", "$ kubectl delete pod volpod volpod2")}
+${S("sys", "$ kubectl delete pvc pvc-prem")}
+persistentvolumeclaim "pvc-prem" deleted
+${S("sys", "$ kubectl get pv")}
+No resources found
+${S("sys", "reclaim policy Delete: a helper Pod removed the folder")}
+${S("sys", "(on GKE: the persistent disk is gone from Compute Engine > Disks)")}`,
+      `${S("sys", "$ kubectl apply -f sc-kind-retain.yml")}
+storageclass.storage.k8s.io/sc-fast-repl created
+${S("sys", "$ kubectl apply -f vol-app.yml")}
+persistentvolumeclaim/pvc2 created
+pod/volpod created
+${S("sys", "$ kubectl get pv")}
+NAME           CAPACITY   RECLAIM POLICY   STATUS   CLAIM          STORAGECLASS
+${PV2}   20Gi       ${S("spec", "Retain")}           ${S("ok", "Bound")}    default/pvc2   sc-fast-repl`,
+      `${S("sys", "$ kubectl delete -f vol-app.yml")}
+${S("sys", "$ kubectl get pv")}
+${PV2}   20Gi   Retain   ${S("bad", "Released")}   default/pvc2   sc-fast-repl
+${S("sys", "$ kubectl apply -f vol-app.yml          # \"my data will come back\"")}
+${S("sys", "$ kubectl get pv")}
+${PV2}   20Gi   Retain   ${S("bad", "Released")}   default/pvc2
+${PV3}   20Gi   Retain   Bound      default/pvc2   ${S("sys", "# a NEW, empty volume")}
+${S("sys", "$ kubectl exec volpod -- ls /data")}        ${S("bad", "# empty")}`,
+      `${S("sys", "$ kubectl delete -f vol-app.yml")}
+${S("sys", "$ kubectl delete pv " + PV2 + " " + PV3)}
+persistentvolume "${PV2}" deleted
+persistentvolume "${PV3}" deleted
+${S("sys", "the storage itself:")}
+  kind:  podman exec k8s-lab-worker rm -rf /var/local-path-provisioner/pvc-*
+  GKE:   delete the disks in Compute Engine > Disks ${S("sys", "(or keep paying)")}
+${S("sys", "$ kubectl delete sc sc-fast-repl")}
+${S("sys", "$ kubectl get pv,pvc")}
+${S("ok", "No resources found")}`,
+    ];
+    K8sLab.scene($("claim-scene"), {
+      id: "claim", label: "kubectl; the provisioner; a control plane with API server and scheduler; worker node 1 with a Pod and a folder; worker node 2 with a second Pod; the objects StorageClass, PVC and PV",
+      size: { w: 624, h: 690 }, narrow: { layout: "column", gap: 92 }, labelFit: "wrap",
+      groups: [
+        { id: "cluster", label: "Cluster", members: ["lps", "cp", "w1", "w2", "objs"] },
+        { id: "lps", label: "Namespace local-path-storage", members: ["prov"], narrow: { label: "local-path-storage" } },
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["api", "sched"], narrow: { label: "Control plane" } },
+        { id: "w1", label: "Worker node 1", members: ["pod", "dir"] },
+        { id: "w2", label: "Worker node 2", members: ["pod2"] },
+        { id: "objs", label: "Objects in the API", members: ["sc", "pvc", "pv"], narrow: { label: "API objects" } },
+      ],
+      nodes: [
+        { id: "kubectl", x: 320, y: 36, kind: "plumbing", icon: "kubectl", label: "kubectl", sub: "you", labelAt: "right" },
+        { id: "prov", x: 130, y: 174, kind: "plumbing", icon: "tool", label: "Provisioner", sub: "local-path" },
+        { id: "api", x: 320, y: 174, kind: "plumbing", icon: "apiserver", label: "API server", sub: "kube-apiserver" },
+        { id: "sched", x: 460, y: 174, kind: "plumbing", icon: "scheduler", label: "Scheduler", sub: "picks the node" },
+        { id: "pod", x: 150, y: 366, kind: "workload", icon: "pod", label: "Pod", sub: "volpod · /data" },
+        { id: "dir", x: 300, y: 366, kind: "actual", icon: "db", shape: "cylinder", label: "Folder", sub: "on this node's disk" },
+        { id: "pod2", x: 480, y: 366, kind: "workload", icon: "pod", label: "Pod", sub: "volpod2" },
+        { id: "sc", x: 150, y: 580, kind: "plumbing", icon: "knobs", label: "StorageClass", sub: "standard · Delete" },
+        { id: "pvc", x: 300, y: 580, kind: "spec", icon: "doc", label: "PVC", sub: "pvc-prem · 10Gi" },
+        { id: "pv", x: 450, y: 580, kind: "actual", icon: "volume", label: "PV", sub: PV1 },
+      ],
+      wires: [
+        { id: "k-api", from: "kubectl", to: "api", both: true },
+        { id: "api-sched", from: "api", to: "sched", both: true },
+        { id: "api-prov", from: "api", to: "prov", both: true },
+        { id: "api-pod", from: "api", to: "pod" },
+        { id: "api-pod2", from: "api", to: "pod2" },
+        { id: "prov-dir", from: "prov", to: "dir", labelOffset: [10, -12] },
+        { id: "pod-dir", from: "pod", to: "dir", both: true, labelOffset: [0, -12] },
+        { id: "pod-pvc", from: "pod", to: "pvc", dashed: true, via: [[150, 470], [290, 470]] },
+        { id: "pod2-pvc", from: "pod2", to: "pvc", dashed: true, via: [[480, 470], [310, 470]] },
+        { id: "pvc-sc", from: "pvc", to: "sc", dashed: true, labelOffset: [0, -12] },
+        { id: "pvc-pv", from: "pvc", to: "pv", both: true, labelOffset: [0, -12] },
+        { id: "pv-dir", from: "pv", to: "dir", dashed: true, via: [[450, 500], [330, 500]], labelAt: 0.3, labelOffset: [44, 0] },
+      ],
+      packets: {
+        obj: { kind: "spec", label: "an object is written (desired state)" },
+        watch: { kind: "plumbing", label: "a watch event, or a call that does the work" },
+        ok: { kind: "actual", label: "data read or written" },
+      },
+      metrics: [
+        { id: "pvc", label: "PVC", kind: "spec" },
+        { id: "pv", label: "PV", kind: "actual" },
+        { id: "pod", label: "Pod" },
+        { id: "data", label: "Data" },
+      ],
+      detailTitle: "Commands and answers", detailClass: "wire",
+      state: { nodes: { pod: hide, pod2: hide, dir: hide, pv: hide } },
+      steps: [
+        { name: "Claim", title: "A claim alone: Pending, and that is fine",
+          body: ["You apply only the claim <code>pvc-prem</code>: 10 GiB, read-write-once, from the class.", "Nothing is created. The class says <code>WaitForFirstConsumer</code>: do not make a volume before a Pod needs it.", "<code>kubectl describe pvc</code> says so in plain words: \"waiting for first consumer to be created before binding\"."],
+          changes: [["+", "PVC <code>pvc-prem</code>, Pending"]],
+          metrics: nums("Pending", "–", "–", "–"), detail: DETAIL[0],
+          state: { focus: ["kubectl", "api", "pvc", "sc"], nodes: { pvc: { badge: "Pending: waiting for a Pod", badgeTone: "spec" } },
+            wires: { "pvc-sc": { label: "class", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.4 }] } },
+        { name: "Pod", title: "The first consumer: the scheduler picks its node",
+          body: ["Now the Pod <code>volpod</code>, whose volume <code>data</code> names the claim.", "The scheduler chooses a node for the Pod as usual (room, taints, selectors) and writes that node on the claim: <code>volume.kubernetes.io/selected-node</code>.", "The Pod is not started yet. It waits for its volume."],
+          tip: { label: "Why this order", html: "On a cloud, the node's zone decides where the disk is created. With <code>Immediate</code> it is the other way round, and a Pod can end up with no node in its disk's zone." },
+          changes: [["+", "Pod <code>volpod</code>"], ["~", "the claim is marked: selected node = worker 1"]],
+          metrics: nums("Pending", "–", "Pending", "–"), detail: DETAIL[1],
+          state: { focus: ["kubectl", "api", "sched", "pod", "pvc"], nodes: { pod: { hidden: false, badge: "waits for its volume", badgeTone: "spec" }, pvc: { badge: "selected-node: worker 1", badgeTone: "spec" }, sched: { badge: "volpod → worker 1", badgeTone: "plumbing" } },
+            wires: { "pod-pvc": { label: "claimName", narrow: { label: "" } }, "pod-dir": hide },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-sched", packet: "watch", once: true, delay: 1.3, period: 1 }, { wire: "-api-sched", packet: "obj", once: true, delay: 2.4, period: 1 }] } },
+        { name: "Provision", title: "The provisioner makes the volume on that node",
+          body: ["The provisioner watches claims of its classes. It sees the selected node and creates the volume there.", "On kind: a helper Pod on worker 1 makes a folder under <code>/var/local-path-provisioner/</code>. On GKE: the driver creates a 10 GiB SSD disk in that node's zone.", "Then it writes the <b>PV</b>: size, mode, policy <code>Delete</code> from the class, where the data is, and which node may use it."],
+          changes: [["+", "a folder on worker 1"], ["+", `PV <code>${PV1}</code>`]],
+          metrics: nums("Pending", "Available", "Pending", "–"), detail: DETAIL[2],
+          state: { focus: ["api", "prov", "dir", "pv", "pvc"], nodes: { pod: { hidden: false, badge: "waits for its volume", badgeTone: "spec" }, dir: { hidden: false, badge: "created", badgeTone: "actual" }, pv: { hidden: false, badge: "new", badgeTone: "actual" }, pvc: { badge: "Pending", badgeTone: "spec" } },
+            wires: { "prov-dir": { label: "mkdir", narrow: { label: "" } }, "pv-dir": { label: "path + node", narrow: { label: "" } }, "pod-dir": hide },
+            cycle: 7, flows: [{ wire: "api-prov", packet: "watch", once: true, period: 1.2 }, { wire: "prov-dir", packet: "watch", once: true, delay: 1.3, period: 1.4 }, { wire: "-api-prov", packet: "obj", once: true, delay: 2.9, period: 1.2 }] } },
+        { name: "Bound", title: "Bound, mounted, Running",
+          body: ["Claim and PV are bound. The claim shows the PV's name and the capacity.", "The kubelet on worker 1 mounts the folder into the Pod at <code>/data</code> and the container starts.", "<code>kubectl get pv</code>: <code>10Gi · RWO · Delete · Bound · default/pvc-prem</code>."],
+          changes: [["~", "PVC Pending → Bound"], ["~", "Pod Pending → Running on worker 1"]],
+          metrics: nums("Bound", "Bound", "Running", "empty"), detail: DETAIL[3],
+          state: { focus: ["api", "pod", "dir", "pvc", "pv"], nodes: { pod: { hidden: false, badge: "Running", badgeTone: "actual" }, dir: show, pv: { hidden: false, badge: "Bound", badgeTone: "actual" }, pvc: { badge: "Bound", badgeTone: "actual" } },
+            wires: { "pod-dir": { label: "/data", narrow: { label: "" } }, "pvc-pv": { label: "bound" }, "pod-pvc": { label: "claimName", narrow: { label: "" } } },
+            cycle: 6, flows: [{ wire: "api-pod", packet: "watch", once: true, period: 1.3 }] } },
+        { name: "Pod gone", tag: "idea", title: "Write a file, delete the Pod: the data stays",
+          body: ["The Pod writes <code>/data/file.txt</code>. The bytes land in the volume, not in the container.", "<code>kubectl delete pod volpod</code>. The Pod is gone. The claim is still <code>Bound</code>, the PV is still there, the file is still in the folder.", "A claim has its own life. Deleting Pods never deletes data."],
+          changes: [["+", "<code>/data/file.txt</code>"], ["-", "Pod <code>volpod</code>"]],
+          metrics: nums("Bound", "Bound", "deleted", "file.txt"), detail: DETAIL[4],
+          state: { focus: ["dir", "pvc", "pv"], nodes: { dir: { hidden: false, badge: "file.txt", badgeTone: "actual" }, pv: { hidden: false, badge: "Bound", badgeTone: "actual" }, pvc: { badge: "Bound · used by nobody", badgeTone: "actual" } },
+            wires: { "pvc-pv": { label: "bound" }, "pv-dir": { label: "path + node", narrow: { label: "" } } } } },
+        { name: "Again", title: "A new Pod on the same claim sees the same file",
+          body: ["Apply <code>prempod.yml</code> again: a brand-new Pod, same name, same claim.", "The claim is already bound, and its PV allows one node only. So the scheduler has no choice: worker 1.", "<code>cat /data/file.txt</code> prints what the first Pod wrote."],
+          tip: { label: "On a cloud", html: "The new Pod may land on another node <b>in the disk's zone</b>. The disk is detached from the old node and attached to the new one first." },
+          changes: [["+", "a new Pod <code>volpod</code>, on worker 1 again"]],
+          metrics: nums("Bound", "Bound", "Running", "file.txt"), detail: DETAIL[5],
+          state: { focus: ["api", "sched", "pod", "dir", "pv"], nodes: { pod: { hidden: false, badge: "new Pod, old data", badgeTone: "actual" }, dir: { hidden: false, badge: "file.txt", badgeTone: "actual" }, pv: { hidden: false, badge: "only on worker 1", badgeTone: "actual" }, pvc: { badge: "Bound", badgeTone: "actual" } },
+            wires: { "pod-dir": { label: "/data", narrow: { label: "" } }, "pvc-pv": { label: "bound" } },
+            flows: [{ wire: "pod-dir", packet: "ok", count: 1, period: 2.4 }] } },
+        { name: "Wrong node", tag: "problem", title: "Break it: a second Pod, pinned to the other node",
+          body: ["A second Pod <code>volpod2</code> names the same claim, with a <code>nodeSelector</code> for worker 2.", "The volume is on worker 1 and cannot move. The selector says worker 2. No node satisfies both: <b>Pending</b>, with <code>volume node affinity conflict</code>.", "On a cloud the Pod would be scheduled and then hang in <code>ContainerCreating</code> with a <code>Multi-Attach error</code>: an RWO disk is attached to one node at a time."],
+          tip: { label: "How to see it", html: "<code>kubectl describe pod volpod2</code>, the last event. It lists why <b>each</b> node was rejected." },
+          changes: [["!", "Pod <code>volpod2</code>: Pending, 0/3 nodes are available"]],
+          metrics: nums("Bound", "Bound", { value: "1 Pending", tone: "fail" }, "file.txt"), detail: DETAIL[6],
+          state: { focus: ["sched", "pod2", "pvc", "pv", "dir"], groups: { w2: { tone: "fail" } },
+            nodes: { pod: { hidden: false, badge: "Running", badgeTone: "actual" }, pod2: { hidden: false, tone: "fail", badge: "Pending", badgeTone: "fail" }, dir: { hidden: false, badge: "file.txt", badgeTone: "actual" }, pv: { hidden: false, badge: "only on worker 1", badgeTone: "actual" }, pvc: { badge: "Bound", badgeTone: "actual" }, sched: { badge: "0/3 nodes fit", badgeTone: "fail" } },
+            wires: { "pod-dir": { label: "/data", narrow: { label: "" } }, "pod2-pvc": { tone: "fail", label: "same claim", narrow: { label: "" } }, "api-pod2": hide } } },
+        { name: "Same node", tag: "fix", title: "Fix: let the Pod go where the volume is",
+          body: ["Remove the <code>nodeSelector</code>. The scheduler puts <code>volpod2</code> on worker 1.", "<code>ReadWriteOnce</code> counts nodes, not Pods: both Pods mount the volume and see the same file.", "To share one volume across nodes you need storage that supports <code>ReadWriteMany</code>, such as an NFS share."],
+          changes: [["~", "<code>volpod2</code>: Pending → Running on worker 1"]],
+          metrics: nums("Bound", "Bound", "2 Running", "file.txt"), detail: DETAIL[7],
+          state: { focus: ["pod", "pod2", "dir", "pvc"], 
+            nodes: { pod: { hidden: false, badge: "2 Pods: volpod, volpod2", badgeTone: "actual", sub: "both on worker 1" }, pod2: hide, dir: { hidden: false, badge: "file.txt", badgeTone: "actual" }, pv: show, pvc: { badge: "Bound · used by 2 Pods", badgeTone: "actual" } },
+            wires: { "pod-dir": { label: "/data", narrow: { label: "" } }, "pvc-pv": { label: "bound" } },
+            flows: [{ wire: "pod-dir", packet: "ok", count: 2, period: 2.4 }] } },
+        { name: "Delete", title: "Delete the claim: policy Delete removes everything",
+          body: ["Delete the Pods, then <code>kubectl delete pvc pvc-prem</code>.", "The PV was created with the class's policy, <code>Delete</code>: the PV object is removed and the provisioner deletes the folder (on GKE: the disk).", "<code>kubectl get pv</code>: <code>No resources found</code>. The file is gone for good."],
+          changes: [["-", "Pods, PVC, PV"], ["-", "the folder and <code>file.txt</code>"]],
+          metrics: nums("deleted", "deleted", "deleted", "gone"), detail: DETAIL[8],
+          state: { focus: ["kubectl", "api", "prov", "pvc"], nodes: { pvc: { badge: "deleted", badgeTone: "plumbing" }, prov: { badge: "removes the folder", badgeTone: "plumbing" } },
+            cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-prov", packet: "watch", once: true, delay: 1.3, period: 1.2 }] } },
+        { name: "Retain", title: "A class of your own, with Retain",
+          body: ["You create the class <code>sc-fast-repl</code>: the same provisioner, <code>WaitForFirstConsumer</code>, and <code>reclaimPolicy: Retain</code>.", "<code>vol-app.yml</code> holds a claim <code>pvc2</code> (20 GiB, this class) and the Pod. One apply: claim, Pod, volume, PV.", "The PV's policy column now says <code>Retain</code>."],
+          changes: [["+", "StorageClass <code>sc-fast-repl</code>, Retain"], ["+", "PVC <code>pvc2</code>, a PV, Pod <code>volpod</code>"]],
+          metrics: nums("Bound", "Bound", "Running", "empty"), detail: DETAIL[9],
+          state: { nodes: { sc: { sub: "sc-fast-repl · Retain", badge: "new class", badgeTone: "spec" }, pvc: { sub: "pvc2 · 20Gi", badge: "Bound", badgeTone: "actual" }, pv: { hidden: false, sub: PV2, badge: "Retain", badgeTone: "spec" }, pod: { hidden: false, badge: "Running", badgeTone: "actual" }, dir: show },
+            wires: { "pvc-sc": { label: "class", narrow: { label: "" } }, "pvc-pv": { label: "bound" }, "pod-dir": { label: "/data", narrow: { label: "" } } },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+        { name: "Leftover", tag: "problem", title: "Break it: the claim is gone, the volume is not, and it does not come back",
+          body: ["<code>kubectl delete -f vol-app.yml</code> removes Pod and claim. The PV stays, in the phase <b>Released</b>, and the data stays on the node (on a cloud: a disk that keeps costing money).", "You apply the file again, expecting your data. <code>pvc2</code> is a <b>new</b> claim: it gets a <b>new, empty</b> volume. The Released PV still belongs to the old claim's UID.", "Now there are two PVs and two folders."],
+          changes: [["!", `PV <code>${PV2}</code>: Released, not reused`], ["+", `a second PV <code>${PV3}</code>, empty`]],
+          metrics: nums("Bound", { value: "1 Released", tone: "fail" }, "Running", { value: "empty", tone: "fail" }), detail: DETAIL[10],
+          state: { focus: ["pvc", "pv", "dir", "pod"], nodes: { sc: { sub: "sc-fast-repl · Retain" }, pvc: { sub: "pvc2 · the new one", badge: "Bound to a new PV", badgeTone: "spec" }, pv: { hidden: false, tone: "fail", sub: PV2, badge: "Released: left behind", badgeTone: "fail" }, pod: { hidden: false, badge: "Running · /data empty", badgeTone: "fail" }, dir: { hidden: false, badge: "old data, unused", badgeTone: "fail" } },
+            wires: { "pvc-pv": { cut: true, tone: "fail" }, "pv-dir": { label: "still there", narrow: { label: "" } }, "pod-dir": hide } } },
+        { name: "Clean up", tag: "fix", title: "Fix: with Retain, cleanup has three parts",
+          body: ["<b>1.</b> The claim (and its Pod). <b>2.</b> The PV object: <code>kubectl delete pv</code>. <b>3.</b> The storage itself: the folder on the node, or the disk in the cloud console.", "Then delete the class. <code>kubectl get pv,pvc</code> must print <code>No resources found</code>.", "To <b>reuse</b> a retained volume instead: clear the PV's <code>claimRef</code> so it becomes <code>Available</code>, and bind a claim to it by <code>volumeName</code>."],
+          changes: [["-", "both PVs, both folders, the class"]],
+          metrics: nums("deleted", "deleted", "deleted", "gone"), detail: DETAIL[11],
+          state: { focus: ["kubectl", "api", "sc", "pvc"], nodes: { sc: { sub: "sc-fast-repl", badge: "deleted last", badgeTone: "plumbing" }, pvc: { sub: "pvc2", badge: "deleted", badgeTone: "plumbing" } },
+            flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
+      ],
+    });
+  }
+
+  K8sLab.onePicture($("one-picture-figure"), "04-02");
+
+  /* ── 4. Gi and G: a "👁 See it" explainer (figure kind "ladder") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const GIB = 1024 ** 3;
+    K8sLab.explain($("unit-rule"), {
+      says: `<code>Gi</code> counts in powers of 1024, <code>G</code> in powers of 1000. The same number with the other suffix is about <b>7% less</b> (or more) storage.`,
+      readAloud: [
+        [{ say: "ten gibibytes", key: "gi" }, "is ten times 1024 cubed", { say: "bytes,", key: "bytes" }, "which is 10.74", { say: "gigabytes", key: "gb" }],
+        [{ say: "ten G", key: "g" }, "is ten times 1000 cubed bytes, which is 9.31", { say: "gibibytes", key: "gi" }],
+      ],
+      symbolsTitle: "Units",
+      symbols: [
+        { symbol: P("spec", "Gi"), name: "gibibyte", say: "gibibytes", key: "gi", means: "1024 × 1024 × 1024 bytes. The binary unit: what the book's YAML uses.", example: "10Gi = 10,737,418,240 bytes" },
+        { symbol: P("spec", "G"), name: "gigabyte", say: "gigabytes", key: "g", means: "1000 × 1000 × 1000 bytes. The decimal unit.", example: "10G = 10,000,000,000 bytes" },
+        { symbol: P("plumbing", "Mi · Ki · Ti"), name: "the same idea", means: "Mi = 1024², Ki = 1024, Ti = 1024⁴. Without the i: powers of 1000.", example: "500Mi = 524,288,000 bytes" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> an <code>i</code> in the suffix means binary. Write <code>Gi</code> and <code>Mi</code> everywhere and you never have to think about it.`,
+      parts: [
+        { key: "gi", fig: "gi", means: "What you write in the claim.", depends: "you" },
+        { key: "bytes", fig: "bytes", means: "What Kubernetes compares and passes to the driver.", depends: "the number × 1024³" },
+        { key: "gb", fig: "gb", means: "The same amount in decimal gigabytes: what many disk labels and price lists use.", depends: "bytes ÷ 1000³" },
+        { key: "g", fig: "g lost", means: "The same number with the suffix G: fewer bytes.", depends: "the number × 1000³" },
+      ],
+      figureTitle: "Watch it compute",
+      figure: { kind: "ladder", data: () => ({ n: 10 }), digits: 2,
+        rows: [
+          { key: "gi", label: "request, in Gi", kind: "spec", unit: "gib", digits: 0, calc: (d) => d.n, how: (d, v, t) => `storage: ${t(d.n)}Gi` },
+          { key: "bytes", label: "bytes", kind: "actual", digits: 0, calc: (d) => d.n * GIB, how: (d, v, t) => `${t(d.n)} × 1024³`, format: (value) => Math.round(value).toLocaleString("en-US") },
+          { key: "gb", label: "in decimal GB", kind: "plumbing", digits: 2, calc: (d, v) => v.bytes / 1e9, how: () => `bytes ÷ 1000³` },
+          { key: "g", label: "same number, G", kind: "spec", unit: "gib", digits: 2, calc: (d) => d.n * 1e9 / GIB, how: (d, v, t) => `${t(d.n)} × 1000³ ÷ 1024³ GiB` },
+          { key: "lost", label: "difference", kind: "plumbing", unit: "gib", digits: 2, total: true, calc: (d, v) => v.gi - v.g, how: () => `Gi − G, in GiB` },
+        ],
+        results: [{ token: "gb", label: "GB", kind: "plumbing", digits: 2 }, { token: "lost", label: "GiB less with G", kind: "spec", digits: 2 }] },
+      steps: [
+        { stage: "gi", title: "The request", html: `The claim says <code>storage: {n|0}Gi</code>.` },
+        { stage: "bytes", title: "In bytes", html: `{n|0} × 1024³ = <b>{bytes.text}</b> bytes.` },
+        { stage: "gb", title: "In decimal GB", html: `That is <b>{gb}</b> GB: more than the number in the YAML suggests.` },
+        { stage: "g", title: "Written with G", html: `<code>{n|0}G</code> would be only <b>{g}</b> GiB.` },
+        { stage: "lost", title: "The gap", html: `<b>{lost}</b> GiB less: the price of one missing letter.` },
+      ],
+      whatIf: [
+        { label: "the book's pvc2: 20Gi", set: { n: 20 }, step: 4, html: `20Gi = <b>{bytes.text}</b> bytes = {gb} GB. Written as 20G you would get {g} GiB: <b>{lost}</b> GiB less (before: {lost.before}).` },
+        { label: "the book's mypvc: 50Gi", set: { n: 50 }, step: 4, html: `50Gi = {gb} GB. The gap grows with the size: <b>{lost}</b> GiB.` },
+        { label: "1Gi", set: { n: 1 }, step: 4, html: `1Gi = <b>{bytes.text}</b> bytes = {gb} GB. The gap: {lost} GiB, about 70 MiB.` },
+      ],
+      whatIfReset: "Back to the book's 10Gi",
+      whatIfHint: "Pick a size. The rows are recomputed.",
+      why: [
+        `<b>Why two families of units?</b> Memory and filesystems count in powers of two; disk makers and network people in powers of ten. Kubernetes accepts both and never converts silently.`,
+        `<b>Why does it matter for storage?</b> A database told "10 GB free" on a <code>10G</code> volume is short by 0.69 GiB. And a cloud rounds your request <b>up</b> to its own smallest step, so you may get (and pay for) more than you asked.`,
+      ],
+      again: [
+        { href: "#existing", label: "pvc-gke-premium.yml", note: "<code>storage: 10Gi</code>, which the book's text calls \"10GB\"." },
+        { href: "#claim-4", label: "Scene, step 4", note: "the claim reports the capacity it got." },
+      ],
+    });
+  }
+
+  /* ── 4. Which reclaim policy? A "👁 See it" explainer (figure kind "chain") ── */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    K8sLab.explain($("reclaim-rule"), {
+      says: `Only the <b>PV's own</b> policy field decides what happens when its claim is deleted. The class's value is copied into the PV once, when the volume is created; if the class says nothing, that value is <code>Delete</code>.`,
+      readAloud: ["the policy of a volume is", { say: "the PV's own reclaim policy, if someone changed it,", key: "pvp" }, "else what was copied from", { say: "the class's reclaim policy,", key: "scp" }, "else", { say: "Delete", key: "dflt" }],
+      symbolsTitle: "Fields",
+      symbols: [
+        { symbol: P("actual", "persistentVolumeReclaimPolicy"), name: "on the PV", key: "pvp", means: "<code>spec.persistentVolumeReclaimPolicy</code>. Can be patched on a live PV.", example: "kubectl patch pv … Retain" },
+        { symbol: P("plumbing", "reclaimPolicy"), name: "on the StorageClass", key: "scp", means: "Copied into every PV the class creates. Changing the class later does not change existing PVs (and the field cannot be updated anyway).", example: "sc-fast-repl: Retain" },
+        { symbol: P("plumbing", "Delete"), name: "the default", key: "dflt", means: "What a class without the field gives its PVs.", example: "premium-rwo, standard" },
+      ],
+      parts: [
+        { key: "pvp", fig: "pvp", means: "The last word.", depends: "an admin's patch" },
+        { key: "scp", fig: "scp", means: "The tier's rule.", depends: "whoever wrote the class" },
+        { key: "dflt", fig: "dflt", means: "The fallback: tidy, and dangerous for data.", depends: "Kubernetes" },
+      ],
+      figureTitle: "Ask in order",
+      figure: { kind: "chain", label: "Which reclaim policy a PersistentVolume has: a patch on the PV, the class's reclaimPolicy, or the default Delete",
+        data: () => ({ patched: "", cls: "" }),
+        command: () => `kubectl delete pvc pvc-prem`,
+        rows: [
+          { key: "pvp", label: "the PV was patched", kind: "actual", value: (d) => d.patched, none: "not patched" },
+          { key: "scp", label: "the class's reclaimPolicy", kind: "plumbing", value: (d) => d.cls, none: "not written" },
+          { key: "dflt", label: "default", kind: "plumbing", value: () => "Delete" },
+        ],
+        result: { key: "policy", label: "The PV's policy", kind: "actual",
+          value: (d, row, said) => (said === "Retain" ? "Retain: PV Released, storage kept" : "Delete: PV and storage removed"),
+          why: (d, row) => ({ pvp: "the PV's own field was changed after creation", scp: "copied from the class when the volume was made", dflt: "the class does not set reclaimPolicy" })[row.key] },
+        note: "The first row that says something wins." },
+      steps: [
+        { stage: "pvp", title: "A patch on the PV?", html: `<b>{pvp}</b>.` },
+        { stage: "scp", title: "The class?", html: `<b>{scp}</b>.` },
+        { stage: "dflt", title: "Result", html: `<b>{policy}</b> ({policy.why}).` },
+      ],
+      whatIf: [
+        { label: "class sc-fast-repl: reclaimPolicy: Retain", set: { cls: "Retain" }, step: 2, html: `<b>{policy}</b> (before: {policy.before}). The claim is gone, the data is not: scene step 11.` },
+        { label: "kubectl patch pv … Retain", set: { patched: "Retain" }, step: 2, html: `A volume made by a <code>Delete</code> class, rescued before the claim is deleted: <b>{policy}</b>.` },
+        { label: "a Retain PV patched to Delete", set: { cls: "Retain", patched: "Delete" }, step: 2, html: `The patch wins over what the class once said: <b>{policy}</b>.` },
+      ],
+      whatIfReset: "Back to a class without reclaimPolicy",
+      whatIfHint: "Pick one. The winning row turns green.",
+      why: [
+        `<b>Why is the default Delete?</b> Dynamic volumes are created without asking anyone, so they are also removed without asking anyone. Otherwise every test would leave a disk behind.`,
+        `<b>Why copy the policy into the PV?</b> So a volume's fate does not change when someone replaces the class. And so one precious volume can be switched to <code>Retain</code> on its own.`,
+      ],
+      again: [
+        { href: "#claim-9", label: "Scene, step 9", note: "Delete." },
+        { href: "#claim-11", label: "Scene, step 11", note: "Retain, and its leftovers." },
+        { href: "04-01-storage-theory.html#reclaim", label: "04-01: reclaim policy", note: "the two policies and the PV phases." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>

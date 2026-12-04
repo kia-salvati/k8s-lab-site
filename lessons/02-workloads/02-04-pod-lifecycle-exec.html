@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02-04 · Pod lifecycle, restart policies, exec and immutability</title>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <style>
+    /* Page colors follow STUDY.md. A phase is observed state: green. Red only where something is wrong. */
+    .phases .box { min-width: 120px; }
+    .formula.rule { font-size: 1.05rem; text-align: left; line-height: 1.6; }
+    .formula.rule .eq { display: block; white-space: normal; margin: 0; }
+    .rp td, .rp th { text-align: center; }
+    .rp td:first-child, .rp th:first-child { text-align: left; font-weight: 700; }
+  </style>
+  <link rel="manifest" href="../../manifest.webmanifest">
+  <meta name="theme-color" content="#0f1419">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="K8s Lab">
+  <link rel="icon" type="image/svg+xml" href="../../assets/pwa/icon.svg">
+  <link rel="apple-touch-icon" href="../../assets/pwa/apple-touch-icon.png">
+  <link rel="stylesheet" href="../../assets/pwa/pwa.css">
+  <script defer src="../../assets/pwa/pwa.js"></script>
+</head>
+<body>
+<nav class="topbar">
+  <a class="brand" href="../../index.html">K8s Lab</a>
+  <a href="../../index.html#roadmap">Roadmap</a>
+  <a href="../glossary.html">Glossary</a>
+  <a href="02-01-pod-theory.html">02-01 Pods</a>
+  <a href="02-02-multi-container-pods.html">02-02 Multi-container</a>
+  <a href="02-03-pod-manifests.html">02-03 Pod manifests</a>
+  <a href="02-04-pod-lifecycle-exec.html">02-04 Lifecycle</a>
+  <a href="02-05-namespaces.html">02-05 Namespaces</a>
+  <a href="02-06-deployment-theory.html">02-06 Deployments</a>
+  <a href="02-07-deployments-scale.html">02-07 Create + scale</a>
+  <a href="02-08-rolling-updates.html">02-08 Rolling updates</a>
+</nav>
+
+<main>
+  <span class="lesson-tag">Module 02 · Lesson 04 · ~50 min</span>
+  <h1>Pod lifecycle, restart policies, exec and immutability</h1>
+  <p class="lede">A Pod is created, runs, and ends. On the way its <b>containers</b> may be restarted many times, by the kubelet, on the same node.
+    The <b>Pod</b> itself is never restarted and hardly ever changed: it is replaced. This lesson follows one Pod through its life, then steps inside it with <code>kubectl exec</code> and tries to change it.</p>
+
+  <div class="colorkey">
+    <span class="chip c-workload">your workload: Pods, containers</span>
+    <span class="chip c-spec">desired state: the spec, restartPolicy</span>
+    <span class="chip c-actual">actual state: the phase, Running, Succeeded</span>
+    <span class="chip c-fail">failure (only where something is wrong)</span>
+    <span class="chip c-controller">control loops: controllers</span>
+    <span class="chip c-plumbing">plumbing: API server, kubelet</span>
+  </div>
+  <p class="muted small">Follows the book's chapter 4, "Working with Pods": "Pod lifecycle", "Restart Policies", "Static Pods vs controllers",
+    and from the hands-on part "kubectl exec", "Pod hostnames" and "Check Pod immutability".</p>
+
+  <!-- ─────────────────────────────── 1 -->
+  <h2 id="phases">1. See it: the phases of a Pod</h2>
+  <p>Every Pod object carries one word that says where it is in its life: <code>status.phase</code>.</p>
+  <div class="card" data-anim>
+    <div class="flow phases">
+      <div class="box c-plumbing a" style="--i:0"><b>Pending</b><small>accepted; waiting for a node,<br>then for its images</small></div>
+      <span class="arrow a" style="--i:1">→</span>
+      <div class="box c-actual a" style="--i:2"><b>Running</b><small>on a node, containers created;<br>a long-lived app stays here</small></div>
+      <span class="arrow a" style="--i:3">→</span>
+      <div class="box c-actual a" style="--i:4"><b>Succeeded</b><small>a short-lived Pod:<br>all containers completed</small></div>
+    </div>
+    <div class="flow phases">
+      <div class="box c-plumbing a" style="--i:5"><b>Failed</b><small>all containers ended, at least one in failure, and it will not be restarted</small></div>
+      <div class="box c-plumbing a" style="--i:6"><b>Unknown</b><small>the Pod's state cannot be obtained: usually its node cannot be reached</small></div>
+    </div>
+    <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
+    <p class="muted small">Top row: the book's Figure 4.3, redrawn. You post the Pod; it is <b>Pending</b> while the scheduler finds a node and the kubelet has the runtime start its containers.
+      Once all containers are created and at least one is running it is <b>Running</b>, and a web server stays there indefinitely. A batch job enters <b>Succeeded</b> as soon as all its containers complete their task.
+      Bottom row: the two phases the book leaves out.</p>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Phase</th><th>Exactly</th><th>kubectl's STATUS usually shows</th></tr>
+      <tr><td>Pending</td><td>The cluster accepted the Pod, but one or more containers are not set up yet: time waiting to be scheduled, and time pulling images.</td><td><code>Pending</code>, <code>ContainerCreating</code>, <code>Init:0/1</code>, <code>ImagePullBackOff</code></td></tr>
+      <tr><td>Running</td><td>The Pod is bound to a node and all containers have been created. At least one is running, starting or restarting.</td><td><code>Running</code>, also <code>CrashLoopBackOff</code></td></tr>
+      <tr><td>Succeeded</td><td>All containers terminated in success (exit code 0) and will not be restarted.</td><td><code>Completed</code></td></tr>
+      <tr><td>Failed</td><td>All containers terminated, at least one in failure (non-zero exit, or killed by the system), and none will be restarted.</td><td><code>Error</code>, <code>OOMKilled</code></td></tr>
+      <tr><td>Unknown</td><td>The state of the Pod could not be obtained, typically because the node cannot be reached.</td><td><code>Unknown</code>; more often the old status, then <code>Terminating</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small"><b>STATUS is not the phase.</b> The STATUS column is kubectl's summary for people: it mixes the phase with container states and reasons. <code>CrashLoopBackOff</code> and <code>Terminating</code> are not phases.
+    The phase itself: <code>kubectl get pod &lt;name&gt; -o jsonpath='{.status.phase}'</code>.</p>
+
+  <!-- ─────────────────────────────── 2 -->
+  <h2 id="life-flow">2. See it: containers are restarted, Pods are replaced</h2>
+  <p>One Pod on one node. Watch who reacts when something ends: the kubelet next to the Pod, or a controller far away.</p>
+  <div class="card">
+    <div id="life-scene"></div>
+    <p class="muted small">Steps 1, 2 and 6 are the book's Figure 4.3; steps 3 and 9 are its "Restart Policies" section. Added here: the crash loop with its growing waits (steps 4 and 5), the Failed phase (7), and what you really see when a node is lost (8).
+      Timings are Kubernetes defaults.</p>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Restart policies are about containers</h4><p>The book says Pods "augment apps with restart policies". They apply to the Pod's <b>containers</b>, not to the Pod.
+      The local kubelet restarts a container in place: same Pod, same UID, same IP, same node.</p></div>
+    <div class="card"><h4>Kubernetes never restarts a Pod</h4><p>When a Pod fails, is scaled away, updated or rolled back, the old Pod is <b>deleted</b> and a new one is created.
+      Whenever someone says "restart the Pod" or "update the Pod", they mean: replace it.</p></div>
+    <div class="card"><h4>A replacement is a stranger</h4><p>It is built from the same Pod spec, but it has a <b>new UID, a new IP address and no state</b>. The same happens when a node evicts Pods for maintenance or to free resources.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 3 -->
+  <h2 id="why">3. Real-world why</h2>
+  <div class="grid">
+    <div class="card"><h4>The problem before</h4><p>A process died at 3 a.m. Someone had written a systemd unit or a supervisor config to restart it, differently on every server.
+      And when the whole server died, the restart rule died with it.</p></div>
+    <div class="card"><h4>Why it was built this way</h4><p>Two layers. The <b>kubelet</b> handles the cheap, local case: a crashed process is restarted in seconds on the same node.
+      A <b>controller</b> handles the big case: the node is gone, so a new Pod is made elsewhere. Neither repairs anything; both start fresh copies.</p></div>
+    <div class="card"><h4>Where you meet it</h4><p>In the RESTARTS column of every <code>kubectl get pods</code>. In <code>CrashLoopBackOff</code>, the most common status of a broken app.
+      In every rollout: a new version means new Pods with new IPs.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 4 -->
+  <h2 id="restart-policies">4. Restart policies</h2>
+  <p>The kubelet restarts containers according to one field of the Pod: <code>spec.restartPolicy</code>. It is <b>Pod-wide</b>: one value for all app containers.</p>
+  <div class="table-scroll">
+    <table class="fields rp" style="min-width: 520px">
+      <tr><th>The container exits with…</th><th>Always <span class="muted">(default)</span></th><th>OnFailure</th><th>Never</th></tr>
+      <tr><td>code 0 (it completed)</td><td>restart</td><td>leave it</td><td>leave it</td></tr>
+      <tr><td>a non-zero code (it failed)</td><td>restart</td><td>restart</td><td>leave it</td></tr>
+      <tr><td>Pod ends up in phase</td><td>Running, for good</td><td>Succeeded, once all exit 0</td><td>Succeeded or Failed</td></tr>
+      <tr><td>Use it for</td><td>long-living apps: web servers, data stores, message queues</td><td>batch-style work that should finish: retry only if it fails</td><td>run once; you do not care about (or want to inspect) a failure</td></tr>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card"><h4>Long-living containers</h4><p>They host apps that run indefinitely. If one stops, for whatever reason, you want it back: <code>Always</code>.
+      It is also the only value a Deployment accepts for its Pods.</p></div>
+    <div class="card"><h4>Short-living containers</h4><p>They run a task through to completion. Finishing is the goal, so restart only on failure: <code>OnFailure</code>. If a failure should not be retried: <code>Never</code>.
+      Jobs (Module 07) build on exactly these two.</p></div>
+    <div class="card"><h4>And init containers?</h4><p>The book says the policy does not apply to them. More exactly: a failing init container is run again unless the Pod's policy is <code>Never</code> (then the whole Pod is Failed);
+      a <b>successful</b> one is never run again, even under <code>Always</code>. Native sidecars are always restarted.</p></div>
+  </div>
+  <p class="muted small"><b>Today, beyond the book:</b> since Kubernetes 1.35 (beta, on by default) a single container can carry its own <code>restartPolicy</code> and <code>restartPolicyRules</code> (for example "restart only on exit code 42") that override the Pod's. The Pod-wide field is still what you will see almost everywhere.</p>
+
+  <h3 id="backoff">The wait between restarts: CrashLoopBackOff</h3>
+  <p>A container that fails right after every start would burn CPU in a tight loop. So the kubelet waits before each new try, and doubles the wait every time.</p>
+  <div class="formula wrap" id="backoff-formula">
+    <span class="eq"><span class="s-plumbing" data-sym="wait">wait</span> = min( 10 s × 2<sup>(<span class="s-workload" data-sym="n">n</span> − 1)</sup> , <span class="s-plumbing" data-sym="cap">300 s</span> )</span>
+  </div>
+  <p class="muted small"><span class="s-workload">n</span> = which wait this is: 1st, 2nd, 3rd… The series is 10 s, 20 s, 40 s, 80 s, 160 s, then 300 s (5 minutes) every time.
+    Once a container has run for <b>10 minutes</b> without a problem, the kubelet resets its timer: the next crash starts at 10 s again. The very first restart after a crash usually happens at once.</p>
+
+  <!-- ─────────────────────────────── 5 -->
+  <h2 id="two-ways">5. Two ways to deploy a Pod</h2>
+  <div class="pair">
+    <div class="card comp c-workload" id="bare-pods">
+      <h4>Directly, from a Pod manifest <code>rare</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>You post a Pod object yourself, as in lesson <a href="02-03-pod-manifests.html">02-03</a>. The book calls the result a <b>static Pod</b>.</dd>
+        <dt>How</dt><dd>It is managed only by the kubelet of the node it runs on. A kubelet can restart containers on its own node, nothing more.</dd>
+        <dt>Breaks</dt><dd>No self-healing, no scaling, no rolling updates. If the node fails, the kubelet fails with it and can do nothing for the Pod.</dd>
+        <dt>Where</dt><dd>Learning, debugging, one-off experiments.</dd>
+        <dt>Not for</dt><dd>Anything that must stay up.</dd>
+      </dl>
+    </div>
+    <div class="card comp c-controller" id="controller-pods">
+      <h4>Through a workload resource <code>most common</code></h4>
+      <dl class="q5">
+        <dt>What</dt><dd>You post a Deployment, StatefulSet, DaemonSet or Job. Its <b>controller</b> creates the Pods from the template inside.</dd>
+        <dt>How</dt><dd>The controller runs on the highly available control plane and keeps watching. The local kubelet still restarts failed containers; if the node fails or the Pod is evicted, the controller creates a replacement on another node.</dd>
+        <dt>Gives</dt><dd>Self-healing, scaling when demand changes, rolling updates, versioned rollbacks.</dd>
+        <dt>Where</dt><dd>Everything real. The next lessons (Deployments) are about this.</dd>
+        <dt>Not for</dt><dd>Keeping one particular Pod alive: "restart it on another node" means a new Pod there.</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="book-vs"><b>The book; elsewhere</b> The book uses "static Pod" for any Pod created directly from a Pod manifest. In the Kubernetes documentation (and lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>) a <b>static Pod</b> is something narrower:
+    a Pod the kubelet starts from a file in a folder on its own node (<code>staticPodPath</code>), with no API server involved; that is how the control plane itself starts. A Pod you post to the API without a controller is usually called a <b>bare Pod</b> (or naked Pod).
+    Same warning either way: nothing recreates it.</div>
+  <div class="book-vs"><b>The book; more exactly</b> "The Deployment controller notices the failed node, deletes the Pod, and replaces it." Three control loops share that work:
+    the <b>node controller</b> marks the silent node NotReady (after 50 s) and taints it; the Pods on it are <b>evicted</b> (marked for deletion) once their 5-minute toleration runs out;
+    the <b>ReplicaSet controller</b> behind the Deployment sees a Pod missing and creates the replacement. The result is what the book says.</div>
+
+  <!-- ─────────────────────────────── 6 -->
+  <h2 id="questions">6. Questions</h2>
+  <div class="grid">
+    <div class="card"><h4>How do I tell a restart from a replacement?</h4><p>A <b>restart</b>: same Pod name, RESTARTS goes up, AGE keeps growing, same IP. A <b>replacement</b>: a new name ending (with controllers), AGE starts at 0, RESTARTS 0, new IP.</p></div>
+    <div class="card"><h4>Why is a crash-looping Pod "Running"?</h4><p>The phase Running only says: bound to a node, containers created, at least one running <b>or restarting</b>. Whether the app works is what READY and STATUS tell you.</p></div>
+    <div class="card"><h4>Where do finished Pods go?</h4><p>Nowhere by themselves. A Succeeded or Failed Pod stays in the API (so you can read its logs) until its controller, you, or the garbage collector removes it. The collector only starts when thousands have piled up (default threshold: 12,500).</p></div>
+    <div class="card"><h4>What is <code>exec</code> NOT for?</h4><p>Not for fixing or configuring a running app. Whatever you change inside a container is gone with the next restart or replacement, and no file records that you did it.
+      Use it to look, never to repair.</p></div>
+  </div>
+
+  <!-- ─────────────────────────────── 7 -->
+  <h2 id="hands-on">7. Hands-on: step inside a Pod, then try to change it</h2>
+  <div class="book-vs"><b>The book; here</b> The book works with <code>hello-pod</code> from its <code>pod.yml</code> on Docker Desktop; here the same Pod runs on kind. If you deleted it: <code>kubectl apply -f pod.yml</code> (lesson <a href="02-03-pod-manifests.html">02-03</a>).</div>
+
+  <h3 id="exec">kubectl exec, way 1: run one command</h3>
+  <p><b>Remote command execution</b>: you send a command from your shell, the container runs it, the output comes back to your terminal.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl exec hello-pod -- ps
+<span class="out">PID   USER     TIME  COMMAND
+    1 root      0:00 node ./app.js
+   17 root      0:00 ps aux</span>
+<span class="pr">$ </span>kubectl exec hello-pod -- curl localhost:8080
+<span class="out">OCI runtime exec failed:...... "curl": executable file not found in $PATH</span></pre>
+  <p class="muted small">The book's output. PID 1 is the app, a Node.js program: the container's main process. The second command fails for a simple reason: <code>curl</code> is not in the image. You can only run what the image contains.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>exec &lt;pod&gt;</td><td>starts a new process inside a running container of that Pod, through the API server and the node's kubelet</td><td></td><td></td></tr>
+      <tr><td>--</td><td>ends kubectl's own options. Everything after it is the command for the container, with its flags</td><td>none</td><td>Required. <code>kubectl exec hello-pod ps</code> is an error today ("not supported anymore"), and flags like <code>-l</code> would be read by kubectl.</td></tr>
+      <tr><td>ps</td><td>the command to run. Any program installed in the container</td><td></td><td></td></tr>
+      <tr><td>-c, --container &lt;name&gt;</td><td>which container of the Pod</td><td>the first container</td><td>In a multi-container Pod you land in the first one; kubectl says which.</td></tr>
+    </table>
+  </div>
+
+  <h3>kubectl exec, way 2: an interactive session</h3>
+  <p>An <b>exec session</b> connects your terminal to a shell inside the container. It feels like being logged on to it.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl exec -it hello-pod -- sh
+<span class="pr"># </span>apk add curl
+<span class="out">&lt;Snip&gt;</span>
+<span class="pr"># </span>curl localhost:8080
+<span class="out">&lt;html&gt;&lt;head&gt;&lt;title&gt;K8s rocks!&lt;/title&gt;&lt;link rel="stylesheet" href="http://netdna....</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Without it</th></tr>
+      <tr><td>-i, --stdin</td><td>keeps your keyboard input connected to the process in the container</td><td>off</td><td>The shell gets no input and exits at once.</td></tr>
+      <tr><td>-t, --tty</td><td>gives the process a terminal, so you get a prompt, line editing, colors</td><td>off</td><td>It works, but with no prompt.</td></tr>
+      <tr><td>sh</td><td>the command: a shell. The prompt changes (<code>#</code>): you are now typing inside the container</td><td></td><td>Many small images have no <code>bash</code>; some have no shell at all (then see <code>kubectl debug</code> below).</td></tr>
+      <tr><td>apk add curl</td><td>installs curl. <code>apk</code> is the package manager of Alpine Linux, which this image is built on. Needs internet access from the Pod</td><td></td><td></td></tr>
+      <tr><td>curl localhost:8080</td><td>asks the app, from inside its own Pod, on the port from <code>pod.yml</code></td><td></td><td>The answer: the app's web page, title "K8s rocks!".</td></tr>
+    </table>
+  </div>
+  <div class="callout warn">
+    <strong>You just did something you should not do</strong>
+    You changed a live container: it now has a program its image does not have. Pods are designed to be immutable, and this is an <b>anti-pattern</b>; the book allows it for demonstration only.
+    The curl you installed disappears with the next container restart. For real debugging without touching the app's container, Kubernetes has <code>kubectl debug</code>, which attaches a temporary helper container with its own tools (the debugging lesson in Module 07).
+  </div>
+
+  <h3 id="hostname">The Pod's name is every container's hostname</h3>
+  <pre class="code"><span class="pr"># </span>env | grep HOSTNAME                   <span class="cm"># still inside the exec session. Case-sensitive</span>
+<span class="out">HOSTNAME=hello-pod</span>
+<span class="pr"># </span>exit                                  <span class="cm"># leaves the session; you are back in your own shell</span></pre>
+  <p>A Pod gets its name from <code>metadata.name</code>, and Kubernetes uses it as the hostname of <b>every</b> container in the Pod (they share the UTS namespace, lesson <a href="02-01-pod-theory.html">02-01</a>). In a multi-container Pod all containers report the same hostname.</p>
+  <p>That is why Pod names must be valid DNS names: lowercase letters <code>a-z</code>, digits <code>0-9</code>, the minus sign and the period, starting and ending with a letter or digit, at most 253 characters.
+    <span class="muted">For a clean hostname keep it to 63 characters and no periods: a longer name is cut to 63 for the hostname.</span></p>
+
+  <h3 id="immutability">Check Pod immutability</h3>
+  <p>Immutability has two levels.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Level</th><th>What must not change</th><th>Who enforces it</th></tr>
+      <tr><td>Object immutability (the Pod)</td><td>the running Pod's configuration</td><td><b>Kubernetes</b>: the API server rejects the change.</td></tr>
+      <tr><td>App immutability (the containers)</td><td>the app and the filesystem inside the containers</td><td><b>You</b>: Kubernetes cannot always stop you (you just ran <code>apk add</code>). Build containers that are stateless and are replaced, not patched.</td></tr>
+    </table>
+  </div>
+  <p>Try the first level. The book asks you to change any of: the Pod name, the container name, the container port, the resource requests and limits.</p>
+  <pre class="code"><span class="pr">$ </span>kubectl edit pod hello-pod
+
+<span class="out"># Please edit the object below. Lines beginning with a '#' will be ignored...
+apiVersion: v1
+kind: Pod
+metadata:
+  &lt;Snip&gt;
+  labels:
+    version: v1
+    zone: prod
+  name: hello-pod                    </span><span class="cm"># try to change this</span><span class="out">
+  namespace: default
+  resourceVersion: "432621"
+  uid: a131fb37-ceb4-4484-9e23-26c0b9e7b4f4
+spec:
+  containers:
+  - image: nigelpoulton/k8sbook:1.0
+    imagePullPolicy: IfNotPresent
+    name: hello-ctr                  </span><span class="cm"># try to change this</span><span class="out">
+    ports:
+    - containerPort: 8080            </span><span class="cm"># try to change this</span><span class="out">
+      protocol: TCP
+    resources:
+      limits:
+        cpu: 500m                    </span><span class="cm"># try to change this</span><span class="out">
+        memory: 256Mi                </span><span class="cm"># try to change this</span><span class="out">
+      requests:
+        cpu: 500m                    </span><span class="cm"># try to change this</span><span class="out">
+        memory: 256Mi                </span><span class="cm"># try to change this</span></pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it is</th><th>Good to know</th></tr>
+      <tr><td>kubectl edit pod hello-pod</td><td>fetches the <b>live</b> object, opens it in your default editor, and sends your changes when you save and close</td><td>Run it from your own terminal, not inside the exec session. Editor: <code>vi</code> on Linux and macOS, usually <code>notepad.exe</code> on Windows; choose another with <code>KUBE_EDITOR=nano kubectl edit …</code>. Stuck in vi: type <code>:q</code> and press Return (<code>:q!</code> to throw changes away).</td></tr>
+      <tr><td>resourceVersion</td><td>the object's change counter</td><td>If someone else changed the object while your editor was open, your save is refused instead of overwriting theirs.</td></tr>
+      <tr><td>uid</td><td>the unique id of this one Pod</td><td>A replacement with the same name gets a new one.</td></tr>
+      <tr><td>protocol: TCP</td><td>a default the API server added to the port</td><td></td></tr>
+      <tr><td>limits and requests, 500m / 256Mi</td><td>your limits; and requests the API server set to the same values</td><td><code>0.5</code> CPU is shown as <code>500m</code>.</td></tr>
+    </table>
+  </div>
+  <p>Change the container name or the port, save, close. The API server answers:</p>
+  <pre class="code"><span class="out">error: pods "hello-pod" is invalid
+# pods "hello-pod" was not valid:
+# * spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,
+#   `spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),
+#   `spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)</span></pre>
+  <p class="muted small">Example output, wrapped and shortened (a diff of your change follows it). kubectl reopens the editor with this message on top; leave without saving to give up. Changing <code>metadata.name</code> fails even earlier, in kubectl itself: a name change would be a different object.
+    The message is also the list of what a <b>plain update</b> of a live Pod's spec may change: container images, and a few rarely used settings (<code>activeDeadlineSeconds</code>, <code>terminationGracePeriodSeconds</code>, adding tolerations, removing scheduling gates). Separate <b>subresources</b> allow a little more: resources (<code>resize</code>, below) and debug containers (<code>ephemeralcontainers</code>, used by <code>kubectl debug</code>). Labels and annotations (metadata) can always be changed.</p>
+
+  <h3 id="resize">Resources: the book's "forbidden", and today's in-place resize</h3>
+  <div class="book-vs"><b>The book; today</b> The book (Kubernetes 1.29) includes CPU and memory requests and limits in the list of things you cannot change on a running Pod.
+    Through a plain <code>kubectl edit</code> that is still true: you get the same "Forbidden" as above. But since <b>Kubernetes 1.35</b>, <b>in-place Pod resize</b> is stable:
+    CPU and memory requests and limits of a running Pod can be changed through a separate door of the API, the Pod's <code>resize</code> subresource, usually <b>without restarting</b> the container.</div>
+  <pre class="code"><span class="pr">$ </span>kubectl patch pod hello-pod --subresource resize --patch \
+    '{"spec":{"containers":[{"name":"hello-ctr","resources":{"requests":{"cpu":"250m"},"limits":{"cpu":"250m"}}}]}}'
+<span class="out">pod/hello-pod patched</span>
+<span class="pr">$ </span>kubectl get pod hello-pod -o jsonpath='{.spec.containers[0].resources.limits.cpu}{"  "}{.status.containerStatuses[0].resources.limits.cpu}{"  "}{.status.containerStatuses[0].restartCount}{"\n"}'
+<span class="out">250m  250m  0</span></pre>
+  <p class="muted small">Example output: desired limit, the limit the kubelet has applied, and the restart count (still 0: nothing was restarted). Not yet run on a cluster.</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
+      <tr><td>patch pod hello-pod</td><td>changes only the fields you send, instead of the whole object</td><td></td><td></td></tr>
+      <tr><td>--subresource resize</td><td>sends the change to <code>/pods/hello-pod/resize</code>, the only endpoint that accepts new resources for a running Pod</td><td>the main object</td><td>Without it: the "Forbidden" from above. Needs kubectl 1.32 or newer. <code>kubectl edit pod hello-pod --subresource resize</code> works too.</td></tr>
+      <tr><td>--patch '{…}'</td><td>the change, as JSON: container <code>hello-ctr</code>, CPU request and limit 250m</td><td></td><td><code>hello-pod</code> has requests = limits (the class "Guaranteed"), and a resize may not change that class: both values must move together.</td></tr>
+      <tr><td>resizePolicy (in the container spec)</td><td>per resource: <code>NotRequired</code> (apply without a restart) or <code>RestartContainer</code></td><td>NotRequired</td><td>Set <code>RestartContainer</code> for memory if your app reads its memory size only at start.</td></tr>
+    </table>
+  </div>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>If the node cannot do it</th><th>You see (in <code>status.conditions</code>)</th></tr>
+      <tr><td>The new size will never fit on this node</td><td><code>PodResizePending</code>, reason <code>Infeasible</code></td></tr>
+      <tr><td>It does not fit right now, but might later</td><td><code>PodResizePending</code>, reason <code>Deferred</code>; the kubelet retries</td></tr>
+      <tr><td>Accepted, still being applied</td><td><code>PodResizeInProgress</code></td></tr>
+    </table>
+  </div>
+  <p class="muted small">Limits of the feature: only CPU and memory; not on Windows Pods; requests and limits can be changed but not removed. Everything else about a Pod stays immutable, and the idea stays the same:
+    the Pod is still never <b>moved</b> or <b>repaired</b>. Requests, limits and the classes are a full lesson in Module 07.</p>
+
+  <h3 id="break-it">Break it → fix it</h3>
+  <div class="tryit">
+    <strong>A. A crash loop (the scene's steps 4 and 5)</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f crash-pod.yml          <span class="cm"># Pod "crash": busybox running  sh -c 'echo starting &amp;&amp; cat /config/app.conf &amp;&amp; sleep 3600'</span>
+<span class="pr">$ </span>kubectl get pod crash --watch
+<span class="out">NAME    READY   STATUS             RESTARTS      AGE
+crash   0/1     Error              0             3s
+crash   0/1     Error              1 (2s ago)    4s
+crash   0/1     CrashLoopBackOff   1 (13s ago)   16s
+crash   0/1     Error              2 (15s ago)   18s
+crash   0/1     CrashLoopBackOff   2 (12s ago)   29s
+crash   0/1     Error              3 (26s ago)   43s
+crash   0/1     CrashLoopBackOff   3 (15s ago)   57s</span>
+<span class="pr">$ </span>kubectl get pod crash -o jsonpath='{.status.phase}{"\n"}'
+<span class="out">Running</span>
+<span class="pr">$ </span>kubectl logs crash --previous
+<span class="out">starting
+cat: can't open '/config/app.conf': No such file or directory</span>
+<span class="pr">$ </span>kubectl describe pod crash
+<span class="out">…
+    State:          Waiting
+      Reason:       CrashLoopBackOff
+    Last State:     Terminated
+      Reason:       Error
+      Exit Code:    1
+…
+  Warning  BackOff  12s (x4 over 55s)  kubelet  Back-off restarting failed container app in pod crash_default(…)</span></pre>
+    The container starts, cannot read its config file, exits with code 1. Policy <code>Always</code>: the kubelet restarts it, and waits longer before each try. Same Pod all along (AGE keeps counting), phase <b>Running</b>.
+    <code>--previous</code> shows the log of the run that just died; without it you may catch the new run before it has printed anything.
+    <b>Fix:</b> the command is not a field you can change in place. <code>kubectl delete pod crash</code>, correct the path in the file (the lab's TODO), apply again → <code>1/1 Running</code>, RESTARTS 0.
+    <span class="muted small">Example output; your timings will differ a little.</span>
+  </div>
+  <div class="tryit">
+    <strong>B. The wrong policy for a task</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl apply -f task-pod.yml           <span class="cm"># Pod "task": prints "working", sleeps 5 s, prints "done", exits 0. restartPolicy: Always</span>
+<span class="pr">$ </span>kubectl get pod task --watch
+<span class="out">NAME   READY   STATUS             RESTARTS      AGE
+task   1/1     Running            0             2s
+task   0/1     Completed          0             7s
+task   1/1     Running            1 (2s ago)    8s
+task   0/1     Completed          1 (7s ago)    13s
+task   0/1     CrashLoopBackOff   1 (12s ago)   25s</span></pre>
+    Nothing fails here. The task completes with exit code 0, and <code>Always</code> means "restart after <b>any</b> exit". So a finished job is run again and again, and ends up in <code>CrashLoopBackOff</code> without ever crashing.
+    <b>Fix:</b> <code>kubectl delete pod task</code>, set <code>restartPolicy: OnFailure</code> (the policy cannot be changed on a live Pod), apply → STATUS <code>Completed</code>, RESTARTS 0, phase <code>Succeeded</code>. The Pod stays listed until you delete it; <code>kubectl logs task</code> still works.
+    <span class="muted small">Example output.</span>
+  </div>
+  <div class="tryit">
+    <strong>C. Clean up</strong>
+    <pre class="code"><span class="pr">$ </span>kubectl delete pod hello-pod crash task</pre>
+    The book's own clean-up of the chapter is in lesson <a href="02-03-pod-manifests.html">02-03</a> (<code>kubectl delete pod …</code> and <code>kubectl delete -f …</code>).
+  </div>
+
+  <!-- ─────────────────────────────── one picture -->
+  <h2 id="one-picture">One picture</h2>
+  <p>The whole lesson on one page: the phases, who restarts what, and what you can and cannot change. Each number is a step of <a href="#life-flow">the scene in section 2</a>.</p>
+  <div id="one-picture-figure"></div>
+
+  <!-- ─────────────────────────────── recap -->
+  <div class="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li><b>Phases:</b> Pending → Running → Succeeded (short-lived Pods), plus Failed and Unknown. The STATUS column is a summary, not the phase.</li>
+      <li><b>Kubernetes never restarts a Pod.</b> Fail, scale, update, roll back, evict: the old Pod is deleted, a new one is created, with a new UID, a new IP and no state.</li>
+      <li>The <b>kubelet restarts containers</b>, on the same node, per <code>spec.restartPolicy</code>: <code>Always</code> (default; long-living apps), <code>OnFailure</code> (batch work), <code>Never</code>.</li>
+      <li><b>CrashLoopBackOff</b> = the kubelet is waiting before the next restart: 10 s, 20 s, 40 s … capped at 5 minutes; reset after 10 clean minutes. Read <code>kubectl logs --previous</code>.</li>
+      <li>A Pod created directly (the book: "static Pod"; elsewhere: bare Pod) has no self-healing. Pods created through a controller are replaced, scaled and updated for you.</li>
+      <li><code>kubectl exec &lt;pod&gt; -- &lt;command&gt;</code> runs one command; <code>kubectl exec -it &lt;pod&gt; -- sh</code> opens a session. Only programs in the image exist. Changing a live container is an anti-pattern.</li>
+      <li>The Pod's name is the hostname of all its containers, so it must be a valid DNS name.</li>
+      <li><b>Immutable:</b> <code>kubectl edit</code> may change a Pod's images and little else. The book: resources too. Today: CPU and memory can be resized in place through <code>--subresource resize</code> (stable since 1.35).</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    <strong>🧪 Lab: <code>labs/02-04_pod_lifecycle_exec/</code></strong>
+    You exec into <code>hello-pod</code> both ways, read its hostname, and watch <code>kubectl edit</code> refuse your changes. You resize its CPU in place.
+    You run a task Pod to <code>Succeeded</code> with the right restart policy, and you debug and fix a Pod in <code>CrashLoopBackOff</code>. <code>check.py</code> reads the live cluster and prints ✓ for each part.
+    <p class="muted small lab-private">The labs are part of the private course repo and aren't included on this site.</p>
+  </div>
+
+  <div class="callout book">
+    <strong>The book, chapter 4: "Working with Pods" (pages 41–43 and 52–55)</strong>
+    This lesson covers: "Pod lifecycle" (the phases and Figure 4.3), "Restart Policies", "Static Pods vs controllers", "kubectl exec", "Pod hostnames" and "Check Pod immutability".
+    The section "Resource requests and resource limits" (page 56) is taught in Module 07; the mortal-and-immutable idea itself is in lesson <a href="02-01-pod-theory.html">02-01</a>.
+    Added here, beyond the book: the phases Failed and Unknown, STATUS versus phase, the restart table, CrashLoopBackOff and its timing, the three control loops behind a node failure, the exact error of <code>kubectl edit</code>, in-place resize, and the break-it cases.
+    <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 4 ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">kubernetes.io: Pod Lifecycle</a> (phases, restart policy, back-off 10 s to 300 s, reset after 10 minutes, per-container restart rules) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/">kubernetes.io: Pod termination</a> (garbage collection of terminated Pods) ·
+      <a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/">kubernetes.io: kube-controller-manager flags</a> (<code>terminated-pod-gc-threshold</code>, <code>node-monitor-grace-period</code>) ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/init-containers/">kubernetes.io: Init Containers</a> (restart behavior) ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/">kubernetes.io: Create static Pods</a> ·
+      <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_exec/">kubernetes.io: kubectl exec</a> ·
+      <a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/names/">kubernetes.io: Object Names and IDs</a> ·
+      <a href="https://kubernetes.io/docs/concepts/workloads/pods/">kubernetes.io: Pods</a> (Pod update and replacement) ·
+      <a href="https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/">kubernetes.io: Resize CPU and Memory Resources assigned to Containers</a> ·
+      <a href="https://kubernetes.io/blog/2025/12/19/kubernetes-v1-35-in-place-pod-resize-ga/">kubernetes.io: In-Place Pod Resize graduates to stable (v1.35)</a>.</p>
+  </div>
+
+  <div class="next-prev">
+    <a href="02-03-pod-manifests.html"><small>◀ Back</small>02-03 · Pod manifests</a>
+    <a class="next" href="02-05-namespaces.html"><small>Next ▶</small>02-05 · Namespaces</a>
+  </div>
+</main>
+
+<script src="../../assets/lab.js"></script>
+<script src="02-04-picture.js"></script>
+<script>
+  K8sLab.markCurrentNav();
+  K8sLab.wireAnimations();
+  const { $ } = K8sLab;
+
+  /* ── 2. one Pod's life: a stepped system scene (K8sLab.scene). Timings are defaults: back-off 10 s doubling to 300 s; NotReady after 50 s; eviction after 300 s more. ── */
+  {
+    const S = (cls, text) => `<span class="${cls}">${text}</span>`;
+    const IP1 = "10.244.1.9", IP2 = "10.244.2.4";
+    const nums = (phase, restarts, wait, ip) => ({ phase, restarts, wait, ip });
+    const GET = (name, ready, status, restarts, age) => `${S("sys", "$ kubectl get pods")}
+NAME        READY   STATUS             RESTARTS       AGE
+${name.padEnd(11)} ${ready}     ${status}   ${restarts}   ${age}`;
+
+    const DETAIL = [
+      `${GET("hello-pod", "0/1", "ContainerCreating", "0           ", "4s")}
+
+${S("sys", "status.phase:")} Pending
+${S("sys", "accepted by the cluster; a node is chosen; the image is being pulled")}`,
+      `${GET("hello-pod", S("ok", "1/1"), S("ok", "Running") + "          ", "0           ", "40s")}
+
+${S("sys", "status.phase:")} ${S("ok", "Running")}        uid: a131fb37…        podIP: ${IP1}
+${S("sys", "spec.restartPolicy:")} ${S("spec", "Always")}   ${S("sys", "(the default)")}`,
+      `${S("sys", "the app process exits with code 1")}
+
+${S("sys", "kubelet, on the same node")}
+  restartPolicy ${S("spec", "Always")} → start the container again
+${GET("hello-pod", S("ok", "1/1"), S("ok", "Running") + "          ", "1 (3s ago)  ", "6m")}
+${S("sys", "same Pod: uid a131fb37…, podIP " + IP1 + ", AGE keeps counting")}`,
+      `${GET("hello-pod", S("bad", "0/1"), S("bad", "CrashLoopBackOff") + " ", "5 (40s ago) ", "9m")}
+
+${S("sys", "kubelet waits before each new try")}
+  10 s → 20 s → 40 s → 80 s → ${S("bad", "160 s")} → 300 s → 300 s …
+${S("sys", "status.phase:")} Running   ${S("sys", "(yes: a container that is \"restarting\" counts)")}`,
+      `${S("sys", "$ kubectl logs hello-pod --previous")}     ${S("sys", "# what the last run said before it died")}
+${S("bad", "Error: cannot open /config/app.conf")}
+
+${S("sys", "fix the cause, replace the Pod (or apply a fixed image)")}
+${GET("hello-pod", S("ok", "1/1"), S("ok", "Running") + "          ", "0           ", "25s")}
+${S("sys", "10 minutes without a crash: the back-off timer is reset")}`,
+      `${S("sys", "a batch Pod:")}  ${S("spec", "restartPolicy: OnFailure")}
+${S("sys", "its container finishes the task and exits with code 0")}
+
+${GET("task", "0/1", S("ok", "Completed") + "        ", "0           ", "12s")}
+${S("sys", "status.phase:")} ${S("ok", "Succeeded")}
+${S("sys", "not restarted. The object stays; kubectl logs task still works")}`,
+      `${S("sys", "another run:")}  ${S("spec", "restartPolicy: Never")}
+${S("sys", "its container exits with code 1")}
+
+${GET("task", "0/1", S("bad", "Error") + "            ", "0           ", "9s")}
+${S("sys", "status.phase:")} ${S("bad", "Failed")}
+${S("sys", "with OnFailure the kubelet would have tried again instead")}`,
+      `${S("sys", "$ kubectl get nodes")}
+worker-1   ${S("bad", "NotReady")}        ${S("sys", "# 50 s after the last heartbeat")}
+
+${S("sys", "5 minutes later the Pod is evicted (marked for deletion)")}
+${GET("hello-pod", "1/1", S("bad", "Terminating") + "      ", "0           ", "3h")}
+${S("sys", "A Pod you created directly: nobody makes a new one.")}`,
+      `${S("ctl", "ReplicaSet controller (behind a Deployment)")}
+  wants:  1 Pod      sees:  0 healthy
+  does:   ${S("spec", "creates a NEW Pod")}
+
+NAME                     READY   STATUS    RESTARTS   IP           NODE
+hello-7c5ddbdf54-x8f9z   ${S("ok", "1/1")}     ${S("ok", "Running")}   0          ${IP2}   worker-2
+${S("sys", "new name, new uid, new IP, RESTARTS 0, no state")}`,
+    ];
+
+    K8sLab.scene($("life-scene"), {
+      id: "life", label: "A Pod on worker 1: its kubelet restarts the Pod's container on the same node; when the node is lost, a controller creates a new Pod on worker 2",
+      size: { w: 624, h: 560 }, narrow: { layout: "column", gap: 94 },
+      groups: [
+        { id: "cp", label: "Control plane node", kind: "plumbing", members: ["ctl", "api"], narrow: { label: "Control plane" } },
+        { id: "w1", label: "Worker 1", members: ["kubelet", "podf"] },
+        { id: "podf", label: "Pod", kind: "workload", members: ["ctr"] },
+        { id: "w2", label: "Worker 2", members: ["k2", "pod2"] },
+      ],
+      nodes: [
+        { id: "ctl", x: 60, y: 110, kind: "controller", icon: "controller", label: "Controller", sub: "owns Pods", labelAt: "above" },
+        { id: "api", x: 180, y: 110, kind: "plumbing", icon: "apiserver", label: "API server", sub: "the Pod object", labelAt: "above" },
+        { id: "kubelet", x: 150, y: 400, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "node agent" },
+        { id: "ctr", x: 420, y: 400, kind: "workload", icon: "container", label: "container", sub: "your app" },
+        { id: "k2", x: 452, y: 110, kind: "plumbing", icon: "kubelet", label: "kubelet", sub: "+ containerd" },
+        { id: "pod2", x: 560, y: 110, kind: "workload", icon: "pod", label: "new Pod", sub: "same spec" },
+      ],
+      wires: [
+        { id: "api-ctl", from: "api", to: "ctl", both: true },
+        { id: "api-kubelet", from: "api", to: "kubelet", both: true },
+        { id: "api-k2", from: "api", to: "k2", both: true },
+        { id: "kubelet-ctr", from: "kubelet", to: "ctr", labelOffset: [0, -14] },
+        { id: "wait", from: "kubelet", to: "kubelet", loop: "left" },
+        { id: "k2-pod2", from: "k2", to: "pod2" },
+      ],
+      packets: {
+        watch: { kind: "controller", label: "watch event: wakes a control loop" },
+        spec: { kind: "spec", label: "an object is written (desired state)" },
+        cri: { kind: "workload", label: "container work: start, restart" },
+        timer: { kind: "plumbing", label: "the kubelet waits (back-off)" },
+        status: { kind: "actual", label: "status: what really happened" },
+      },
+      metrics: [
+        { id: "phase", label: "Pod phase", kind: "actual" },
+        { id: "restarts", label: "Restarts" },
+        { id: "wait", label: "Next wait" },
+        { id: "ip", label: "Pod IP", kind: "podnet" },
+      ],
+      detailTitle: "What you would see", detailClass: "wire",
+      state: { nodes: { pod2: { hidden: true } }, wires: { wait: { hidden: true } } },
+      steps: [
+        { name: "Pending", title: "Pending: accepted, not running yet",
+          body: ["You posted the Pod; the API server stored it. The scheduler finds a node; that node's kubelet has the runtime pull the image and create the container.", "All of that time the phase is <b>Pending</b>.", "A Pod that stays Pending has no node (nothing fits) or cannot get its image."],
+          metrics: nums("Pending", 0, "–", "–"), detail: DETAIL[0],
+          state: { focus: ["api", "kubelet", "ctr"], nodes: { ctr: { badge: "creating", badgeTone: "workload" } },
+            flows: [{ wire: "api-kubelet", packet: "watch", count: 2, period: 2.4 }, { wire: "kubelet-ctr", packet: "cri", count: 2, period: 2, phase: 0.5 }] } },
+        { name: "Running", title: "Running: where a long-lived Pod stays",
+          body: ["All containers are created and at least one is running: the phase is <b>Running</b>.", "A web server, a database, a message queue stay in this phase indefinitely.", "The kubelet keeps watching the container and reports changes."],
+          changes: [["~", "Pod phase Pending → Running"], ["~", `Pod IP – → ${IP1}`]],
+          metrics: nums("Running", 0, "–", IP1), detail: DETAIL[1],
+          state: { groups: { podf: { lit: true } }, nodes: { ctr: { badge: "Running", badgeTone: "actual" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }] } },
+        { name: "Restart", title: "A container exits: the kubelet restarts it",
+          body: ["The app process crashes. Its container has exited with code 1.", "The kubelet on the same node looks at <code>spec.restartPolicy</code>. It says <code>Always</code>, so the kubelet starts the container again.", "It is the <b>same Pod</b>: same UID, same IP, same node. Only RESTARTS went up. No controller was involved."],
+          tip: { label: "Good to know", html: "Files the container wrote into its own filesystem are gone: a restart begins from the image. Files in the Pod's volumes survive." },
+          changes: [["~", "Restarts 0 → 1"], ["~", "Pod IP: unchanged"]],
+          metrics: nums("Running", 1, "–", IP1), detail: DETAIL[2],
+          state: { focus: ["kubelet", "ctr"], nodes: { kubelet: { badge: "policy: Always", badgeTone: "spec" }, ctr: { badge: "restarted", badgeTone: "actual" } }, wires: { "kubelet-ctr": { label: "restart" } },
+            flows: [{ wire: "kubelet-ctr", packet: "cri", count: 2, period: 1.8 }] } },
+        { name: "CrashLoop", tag: "problem", title: "Break it: it crashes every time (CrashLoopBackOff)",
+          body: ["The cause is still there (a missing config file, a bad flag), so each new start fails within seconds.", "The kubelet does not give up, but it <b>backs off</b>: it waits 10 s before a retry, then 20 s, 40 s, 80 s, 160 s, and from then on 5 minutes.", "STATUS shows <b>CrashLoopBackOff</b> during the waits. The phase is still Running, and READY is 0/1."],
+          tip: { label: "How to see it", html: "RESTARTS keeps growing while AGE is one long number. <code>kubectl describe pod</code>: <code>Last State: Terminated</code>, the exit code, and <code>Back-off restarting failed container</code> events." },
+          changes: [["!", "start → fail → wait → start → fail…"], ["~", "Restarts 1 → 5"], ["~", "Next wait – → 160 s"]],
+          metrics: nums("Running", { value: 5, tone: "fail" }, { value: "160 s", tone: "fail" }, IP1), detail: DETAIL[3],
+          state: { focus: ["kubelet", "ctr"], groups: { podf: { tone: "fail", label: "Pod · CrashLoopBackOff" } },
+            nodes: { kubelet: { badge: "waiting 160 s", badgeTone: "plumbing" }, ctr: { tone: "fail", badge: "exit code 1", badgeTone: "fail" } },
+            wires: { "kubelet-ctr": { tone: "fail" }, wait: { hidden: false, label: "back-off" } },
+            flows: [{ wire: "wait", packet: "timer", count: 3, period: 3 }, { wire: "kubelet-ctr", packet: "cri", count: 1, period: 3 }] } },
+        { name: "Fix cause", tag: "fix", title: "Fix: find the cause, replace the Pod",
+          body: ["Waiting will not help: the kubelet would retry forever. Read what the container said before it died: <code>kubectl logs &lt;pod&gt; --previous</code>.", "Fix the cause. A wrong command or config means a <b>new Pod</b> (those fields cannot be edited); a wrong image can be corrected in place.", "After the container has run for 10 minutes without a problem, the kubelet resets the back-off: the next crash would wait 10 s again."],
+          changes: [["~", "Restarts 5 → 0 (a new Pod)"], ["~", "Next wait 160 s → –"]],
+          metrics: nums("Running", 0, "–", "10.244.1.10"), detail: DETAIL[4],
+          state: { groups: { podf: { lit: true, label: "Pod · a new one" } }, nodes: { ctr: { badge: "Running", badgeTone: "actual" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 2, period: 2.6 }] } },
+        { name: "Succeeded", title: "Succeeded: a short-lived Pod completes",
+          body: ["A different Pod now: a batch task with <code>restartPolicy: OnFailure</code>.", "Its container finishes the work and exits with <b>code 0</b>. Under OnFailure (or Never) a successful container is left alone.", "All containers completed: the phase is <b>Succeeded</b>, kubectl shows <code>Completed</code>. The Pod is over. It is not restarted, and it stays listed until someone deletes it."],
+          tip: { label: "Trap", html: "The same task with the default <code>Always</code> would be restarted after every successful run, forever (<a href=\"#break-it\">break-it B</a>)." },
+          changes: [["~", "Pod phase Running → Succeeded"]],
+          metrics: nums("Succeeded", 0, "–", "10.244.1.11"), detail: DETAIL[5],
+          state: { focus: ["kubelet", "ctr", "api"], groups: { podf: { lit: true, label: "Pod task · Succeeded" } },
+            nodes: { kubelet: { badge: "policy: OnFailure", badgeTone: "spec" }, ctr: { badge: "exit code 0", badgeTone: "actual", sub: "a batch task" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 1, period: 2.6 }] } },
+        { name: "Failed", title: "Failed: it ended badly and may not be restarted",
+          body: ["Same task, but <code>restartPolicy: Never</code>, and this time it exits with <b>code 1</b>.", "Never means the kubelet does not try again. All containers have terminated, one in failure: the phase is <b>Failed</b>.", "The Pod stays for you to inspect: <code>kubectl logs</code>, <code>kubectl describe</code>."],
+          changes: [["~", "Pod phase → Failed"]],
+          metrics: nums({ value: "Failed", tone: "fail" }, 0, "–", "10.244.1.12"), detail: DETAIL[6],
+          state: { focus: ["kubelet", "ctr", "api"], groups: { podf: { label: "Pod task · Failed" } },
+            nodes: { kubelet: { badge: "policy: Never", badgeTone: "spec" }, ctr: { badge: "exit code 1", badgeTone: "fail", sub: "a batch task" } },
+            flows: [{ wire: "-api-kubelet", packet: "status", count: 1, period: 2.6 }] } },
+        { name: "Node lost", tag: "problem", title: "Break it: the node dies, and the kubelet with it",
+          body: ["Back to the long-lived Pod. Worker 1 loses power. The kubelet that could restart containers is gone too: <b>a kubelet can only help on its own node</b>.", "The control plane cannot learn the Pod's state any more (that is what the phase <b>Unknown</b> is for). After 50 s the node is NotReady; 5 minutes later the Pod is evicted and shows <code>Terminating</code>.", "If you created this Pod directly, that is the end. Nothing recreates it."],
+          changes: [["!", "worker 1 is down: no kubelet, no restarts"], ["-", `the Pod and its IP ${IP1}`]],
+          metrics: nums({ value: "Unknown", tone: "fail" }, 0, "–", { value: "–", tone: "fail" }), detail: DETAIL[7],
+          state: { focus: ["api", "kubelet", "ctr"], groups: { w1: { tone: "fail", label: "Worker 1 · down" }, podf: { tone: "fail", label: "Pod · lost" } },
+            nodes: { kubelet: { tone: "fail", badge: "silent", badgeTone: "fail" }, ctr: { badge: "?", badgeTone: "fail" } },
+            wires: { "api-kubelet": { cut: true, tone: "fail" } } } },
+        { name: "Replaced", tag: "fix", title: "Fix: a controller creates a new Pod on another node",
+          body: ["A Pod deployed through a workload resource has a <b>controller</b> on the control plane. It sees one Pod too few and creates a new Pod object from the same template.", "The scheduler binds it to worker 2, whose kubelet starts it.", "New name, <b>new UID, new IP, no state</b>. This is what \"restarting a Pod\" always means in Kubernetes: replacing it."],
+          changes: [["+", "a new Pod on worker 2"], ["~", `Pod IP – → ${IP2}`], ["~", "Pod phase → Running"]],
+          metrics: nums("Running", 0, "–", IP2), detail: DETAIL[8],
+          state: { focus: ["ctl", "api", "k2", "pod2"], groups: { w2: { lit: true } },
+            nodes: { ctl: { badge: "wants 1, sees 0", badgeTone: "controller" }, pod2: { hidden: false, badge: IP2, badgeTone: "podnet" } },
+            cycle: 7, flows: [{ wire: "api-ctl", packet: "watch", once: true, period: 1.2 }, { wire: "-api-ctl", packet: "spec", once: true, delay: 1.4, period: 1.2 }, { wire: "api-k2", packet: "watch", once: true, delay: 2.8, period: 1.4 }, { wire: "k2-pod2", packet: "cri", once: true, delay: 4.3, period: 1 }, { wire: "-api-k2", packet: "status", once: true, delay: 5.4, period: 1.4 }] } },
+      ],
+    });
+  }
+
+  /* ── One picture (data in 02-04-picture.js) ── */
+  K8sLab.onePicture($("one-picture-figure"), "02-04");
+
+  /* ── 4. the back-off wait: a "👁 See it" explainer (K8sLab.explain, figure kind "ladder") ──
+     n = which wait this is (1st, 2nd …). Defaults from kubernetes.io Pod Lifecycle: 10 s, doubling, capped at 300 s. The start is the scene's step 4: the 5th wait. */
+  {
+    const P = (cls, text) => `<span class="s-${cls}">${text}</span>`;
+    const waitOf = (k, cap) => Math.min(10 * 2 ** (k - 1), cap);
+    const total = (n, cap) => { let sum = 0; for (let k = 1; k <= Math.round(n); k++) sum += waitOf(k, cap); return sum; };
+    const secs = (value) => { const s = Math.round(value); return s >= 120 ? `${s} s (${K8sLab.num(s / 60, 1)} min)` : `${s} s`; };
+    K8sLab.explain($("backoff-formula"), {
+      says: `Each time a container fails again, the kubelet waits <b>twice as long</b> before the next restart, starting at 10 seconds and never more than 5 minutes.`,
+      readAloud: [
+        [{ say: "The wait", key: "wait" }, "equals", "ten seconds, doubled", { say: "n minus one times", key: "n" }, "but never more than", { say: "three hundred seconds", key: "cap" }],
+      ],
+      symbolsTitle: "Symbols",
+      symbols: [
+        { symbol: P("workload", "n"), name: "the number of the wait", say: "n", key: "n", means: "1 for the first back-off wait, 2 for the second…", example: "5" },
+        { symbol: "2<sup>n−1</sup>", name: "doubling", say: "two to the power of n minus one", means: "Multiply by 2, n − 1 times.", example: "2⁴ = 16" },
+        { symbol: "min", name: "minimum", say: "the smaller of", means: "Take the smaller of the two numbers: this is the cap.", example: "min(320, 300) = 300" },
+        { symbol: P("plumbing", "300 s"), name: "the cap", say: "three hundred seconds", key: "cap", means: "The longest wait: 5 minutes. A kubelet setting can lower it.", example: "300 s" },
+        { symbol: P("plumbing", "wait"), name: "back-off delay", say: "the wait", key: "wait", means: "How long the kubelet lets the container rest before it starts it again. STATUS shows CrashLoopBackOff meanwhile.", example: "160 s" },
+      ],
+      symbolsRule: `<b>Reading rule:</b> "back-off" does not mean "gave up". The kubelet will keep trying for as long as the Pod exists.`,
+      parts: [
+        { key: "n", fig: "n", means: "Grows by one with every failed start.", depends: "how often the container has failed in a row" },
+        { key: "wait", fig: "raw wait", means: "The delay before the next start.", depends: "n and the cap" },
+        { key: "cap", fig: "cap", means: "Keeps the doubling from growing without end.", depends: "the kubelet's configuration (default 300 s)" },
+      ],
+      buildTitle: "How the wait is built",
+      buildSteps: [
+        { math: `${P("workload", "n")} = 5`, caption: "The fifth wait in a row.", step: 0, key: "n" },
+        { math: `10 s × 2<sup>(5 − 1)</sup> = 10 × 16 = 160 s`, caption: "Doubled four times: 10, 20, 40, 80, 160.", step: 1 },
+        { math: `${P("plumbing", "wait")} = min(160 s, ${P("plumbing", "300 s")}) = 160 s`, caption: "Still under the cap.", step: 3, key: "wait" },
+        { math: `waited so far = 10 + 20 + 40 + 80 + 160 = 310 s`, caption: "Over five minutes of doing nothing, after only five waits.", step: 4 },
+      ],
+      figure: { kind: "ladder", label: "From the number of the wait to the doubled delay, the cap, the real wait and the total time waited", digits: 0,
+        data: () => ({ n: 5, cap: 300 }),
+        rows: [
+          { key: "n", label: "wait number n", kind: "workload", calc: (d) => d.n, full: () => 10 },
+          { key: "raw", label: "10 s doubled", kind: "plumbing", unit: "s", calc: (d) => 10 * 2 ** (d.n - 1), format: secs, how: (d, v, t) => `10 × 2<sup>${t(d.n - 1)}</sup>` },
+          { key: "cap", label: "cap", kind: "plumbing", unit: "s", calc: (d) => d.cap, format: secs },
+          { key: "wait", label: "wait", kind: "plumbing", unit: "s", total: true, calc: (d, v) => Math.min(v.raw, d.cap), format: secs, how: (d, v, t) => `min(${t(v.raw)}, ${t(d.cap)})` },
+          { key: "sum", label: "waited so far", kind: "plumbing", calc: (d) => total(d.n, d.cap), full: () => 2200, format: secs },
+        ],
+        results: [{ token: "wait", label: "this wait", kind: "plumbing" }, { token: "sum", label: "waited so far", kind: "plumbing" }] },
+      steps: [
+        { stage: "n", title: "Which wait", html: `The container has failed again. This is wait number <b>{n}</b>.` },
+        { stage: "raw", title: "Double it", html: `10 s doubled {n} − 1 times = <b>{raw.text}</b>.` },
+        { stage: "cap", title: "The cap", html: `No wait is longer than <b>{cap.text}</b>.` },
+        { stage: "wait", title: "The wait", html: `The smaller of the two: the kubelet waits <b>{wait.text}</b>, then starts the container again.` },
+        { stage: "sum", title: "Waited so far", html: `All {n} waits together: <b>{sum.text}</b>.` },
+      ],
+      whatIf: [
+        { label: "The 1st wait", set: { n: 1 }, step: 3, html: `No doubling yet: <b>{wait.text}</b> (before: {wait.text.before}).` },
+        { label: "The 6th wait", set: { n: 6 }, step: 3, html: `Doubling gives {raw.text}. That is over the cap, so the wait is <b>{wait.text}</b>. From here on every wait is the same.` },
+        { label: "The 10th wait", set: { n: 10 }, step: 4, html: `Doubling alone would give {raw.text}. The cap holds it at <b>{wait.text}</b>. Waited so far: <b>{sum.text}</b>.` },
+        { label: "Kubelet cap set to 60 s", set: { cap: 60 }, step: 4, html: `With <code>crashLoopBackOff.maxContainerRestartPeriod: 60s</code> in the kubelet's configuration, the 5th wait is <b>{wait.text}</b> (before: {wait.text.before}), and the total drops to <b>{sum.text}</b>.` },
+        { label: "10 clean minutes, then a crash", set: { n: 1 }, step: 3, html: `The container ran for 10 minutes without a problem, so the kubelet reset the timer. The next crash starts over at <b>{wait.text}</b>.` },
+      ],
+      whatIfReset: "Back to the 5th wait",
+      whatIfHint: "Pick one. The bars and the numbers change. The start is the scene's step 4.",
+      why: [
+        `<b>Why wait at all?</b> A container that dies at once and is restarted at once is a tight loop that eats CPU and floods the logs, on a node shared with healthy Pods.`,
+        `<b>Why double?</b> A short glitch (a dependency that is a few seconds late) costs only 10 s. A real bug quickly gets the long wait.`,
+        `<b>Why a cap?</b> So a fixed dependency is noticed within 5 minutes at worst. Node admins can lower the cap (kubelet setting, beta and on by default since 1.35).`,
+      ],
+      again: [
+        { href: "#life-4", label: "Scene, step 4", note: "the crash loop." },
+        { href: "#break-it", label: "Break-it A", note: "watch the waits grow on your cluster." },
+      ],
+    });
+  }
+</script>
+</body>
+</html>
