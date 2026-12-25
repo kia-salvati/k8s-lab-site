@@ -79,6 +79,32 @@
   <p class="lede">A Pod on its own dies and stays dead. A <b>Deployment</b> wraps the Pod and adds four things: <b>self-healing</b>, <b>scaling</b>, <b>rolling updates</b> and <b>rollbacks</b>.
     It does that with a helper you rarely touch, the <b>ReplicaSet</b>, and with one idea: a loop that counts Pods by their <b>labels</b>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the layers Deployment, ReplicaSet, Pod and container, and say what each one does</li>
+      <li>Follow the two control loops when a Pod dies, a number changes or a new version comes</li>
+      <li>Decide whether a label selector selects a given Pod</li>
+      <li>Read a Pod's name: its Deployment, its version, its random ending</li>
+      <li>Explain why old ReplicaSets are kept, and what a rollback does with them</li>
+      <li>Recognize the work that a Deployment is not made for</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../01-big-picture/01-02-architecture.html#control-plane">01-02</a> the control plane: API server, etcd, controllers, scheduler</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#three-words">01-03</a> desired state, observed state, the reconcile loop</li>
+      <li><a href="02-01-pod-theory.html#pod-flow">02-01</a> what a Pod is, and that it is replaced, not repaired</li>
+      <li><a href="02-03-pod-manifests.html#pod-yml">02-03</a> a Pod's YAML: metadata, labels, spec</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-deployment">Deployment</a>: the object that runs identical Pods and changes their version</li>
+      <li><a href="../glossary.html#term-replicaset">ReplicaSet</a>: the object that keeps the number of Pods right</li>
+      <li><a href="../glossary.html#term-label">label</a>: a <code>key: value</code> tag on an object</li>
+      <li><a href="../glossary.html#term-label-selector">label selector</a>: a query for objects with certain labels</li>
+      <li><a href="../glossary.html#term-pod-template-hash">pod-template-hash</a>: the label that ties a Pod to one version of its template</li>
+      <li><a href="../glossary.html#term-rolling-update">rolling update</a>: new Pods in and old Pods out, a few at a time</li>
+      <li><a href="../glossary.html#term-rollback">rollback</a>: back to an earlier version, on the same path</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods, containers</span>
     <span class="chip c-spec">desired state: the Deployment and ReplicaSet objects</span>
@@ -133,7 +159,7 @@ spec:</span>
     Posting this one file creates <b>one Deployment, one ReplicaSet and two identical Pods</b>.</p>
 
   <div class="grid">
-    <div class="card"><h4>One Deployment = one kind of Pod</h4><p>Every Deployment manages one or more <b>identical</b> Pods: same template, same image. An app with a web front end and a shopping cart needs <b>two</b> Deployments.
+    <div class="card"><h4>One Deployment = one kind of Pod</h4><p>A Deployment has one template, so all its Pods are <b>identical</b>: same image, same settings. An app with a web front end and a shopping cart needs <b>two</b> Deployments.
       The book's Figure 6.1: a <code>web</code> Deployment with 4 Pods and a <code>cart</code> Deployment with 2, both watched by the same Deployment controller.</p></div>
     <div class="card"><h4>Change the number, get more Pods</h4><p>The book's Figure 6.2: the YAML says <code>replicas: 4</code>. Change it to <code>6</code> and post it again: Kubernetes adds two more identical Pods and manages all six.
       You never start a Pod yourself.</p></div>
@@ -169,12 +195,12 @@ spec:</span>
   </div>
   <div class="callout why">
     <strong>What does a Deployment add to a Pod?</strong>
-    <b>Pod fails</b> → it is replaced with a new one. <b>Demand rises</b> → more identical Pods. <b>You update the app</b> → the old Pods are replaced by new ones, a few at a time.
-    <b>The update was bad</b> → back to the previous version with one command. The book lists them as: self-healing, scaling, rolling updates, versioned rollbacks.
+    <b>A Pod dies</b> → another one takes its place. <b>Demand rises</b> → more identical Pods. <b>You update the app</b> → the old Pods are replaced by new ones, a few at a time.
+    <b>The update was bad</b> → back to the previous version with one command. The usual names, in the same order: self-healing, scaling, rolling update, rollback.
   </div>
 
   <h3 id="family">The controllers that wrap Pods</h3>
-  <p>You almost never create Pods directly. You create a higher-level object, and its controller creates the Pods. All of these controllers run on the control plane as background watch loops that reconcile observed state with desired state.</p>
+  <p>You almost never create Pods directly. You create a higher-level object, and its controller creates the Pods. They all live on the control plane and do the same thing without end: look at what exists, compare it with what you asked for, and fix the difference.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Object</th><th>For</th><th>Its Pods are</th><th>Taught in</th></tr>
@@ -288,10 +314,10 @@ spec:</span>
   </div>
   <div class="grid">
     <div class="card"><h4>What happens behind it</h4><p>You edit the <b>same</b> Deployment YAML (a new image, say, to fix a vulnerability) and post it again. Desired state now says "5 Pods of the new version"; observed is "5 of the old".
-      To reconcile, the Deployment controller creates a <b>new ReplicaSet</b> for the new template and raises its count step by step while it lowers the old one's.</p></div>
+      The Deployment controller closes the gap: it makes a <b>new ReplicaSet</b> for the new template and raises its count step by step while it lowers the old one's.</p></div>
     <div class="card"><h4>Two rules for your app</h4><p>During a rollout, old and new Pods serve <b>at the same time</b>. That only works when services are <b>loosely coupled through APIs</b>,
       and when each release is <b>backward and forward compatible</b>: old clients can talk to the new version and new clients to the old one.</p></div>
-    <div class="card"><h4>The car analogy</h4><p>A car's "API" is the steering wheel and the pedals. Keep those the same and you can re-map the engine, change the exhaust and fit bigger brakes:
+    <div class="card"><h4>The car analogy</h4><p>A car's "API" is the steering wheel and the pedals. Keep those the same and the garage can tune the motor, swap the exhaust or fit bigger brakes:
       the driver needs no new skills. Keep your service's API stable and you can replace what is behind it at any time.</p></div>
   </div>
 
@@ -310,7 +336,7 @@ spec:</span>
       </div>
     </div>
   </div>
-  <p class="muted small">Own drawing of the book's Figures 6.4 and 6.5. A wound-down ReplicaSet manages no Pods, but its configuration still exists. A rollback is the opposite of a rollout: the old ReplicaSet winds up while the current one winds down.</p>
+  <p class="muted small">Own drawing of the book's Figures 6.4 and 6.5. A wound-down ReplicaSet manages no Pods, but its configuration still exists. A rollback is the same dance with the parts swapped: the kept ReplicaSet gets its Pods back, step by step, and the current one goes down to 0.</p>
   <div class="callout">
     <strong>Fine-grained control</strong>
     A Deployment lets you tune a rollout: insert <b>delays</b>, set the <b>pace</b> (how many Pods at a time), and <b>probe the health</b> of each new replica before going on.
@@ -320,9 +346,6 @@ spec:</span>
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>Why two layers and not one?</h4><p>Because an update needs <b>two counts at once</b>: "3 old, 2 new". One ReplicaSet per version gives exactly that, and each stays a trivial loop. The Deployment only moves the numbers.</p></div>
-    <div class="card"><h4>Where does the Pod's name come from?</h4><p><code>web-6b7f9c5d48-x8f9z</code> = Deployment name + a hash of the Pod template (that is the ReplicaSet's name) + 5 random characters. A replacement Pod gets a new name and a new IP.</p></div>
-    <div class="card"><h4>How does a Pod know its owner?</h4><p>Through <code>metadata.ownerReferences</code>: the Pod points at its ReplicaSet, the ReplicaSet at its Deployment. Delete the Deployment and the garbage collector deletes everything it owns.</p></div>
     <div class="card"><h4>Why keep the YAML in version control?</h4><p>The file <b>is</b> the desired state. Every update is an edit of the same file. In Git you get history, review and an undo for free; tools that apply it for you (GitOps) are lesson <a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>.</p></div>
   </div>
   <div class="callout">
@@ -330,6 +353,10 @@ spec:</span>
     Not for stateful apps: its Pods are interchangeable and share nothing. Not a load balancer: it does not send traffic (a Service does). Not an autoscaler: it keeps the number you give it.
     Not a release pipeline: it will roll out a broken image as calmly as a good one, and it never rolls back by itself. And its ReplicaSets and Pods are not yours to edit.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="hands-on">6. Hands-on: watch the two controllers work</h2>
@@ -500,7 +527,7 @@ web-6b7f9c5d48   6         6         6       12m</span></pre>
     <h2>Recap</h2>
     <ul>
       <li>You deploy Pods through higher-level controllers: <b>Deployments</b> (stateless), StatefulSets, DaemonSets. They run on the control plane as watch loops.</li>
-      <li>A <b>Deployment</b> adds self-healing, scaling, rolling updates and versioned rollbacks. One Deployment per microservice; all its Pods are identical.</li>
+      <li>A <b>Deployment</b> gives Pods what they lack alone: replacement after a failure, more or fewer copies, updates without a gap, and a way back. One Deployment per microservice; all its Pods are identical.</li>
       <li>Every part of Kubernetes is a <b>resource</b> (here: Deployment, in <code>apps/v1</code>) plus a <b>controller</b> that reconciles observed state with desired state.</li>
       <li>Containers ⊂ Pods ⊂ <b>ReplicaSet</b> ⊂ Deployment. The ReplicaSet does the self-healing and scaling; the Deployment adds rollouts and rollbacks. Manage only the Deployment.</li>
       <li>The ReplicaSet controller counts Pods by <b>label selector</b>: too few → create, too many → delete. 10 wanted, 8 there → 2 new, whatever the reason.</li>
@@ -798,6 +825,79 @@ ${S("ok", `${RS1}   6         6         6`)}     ${S("sys", "the old one, back u
       ],
     });
   }
+
+  /* ── 5. Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "You apply one file: a Deployment with <code>replicas: 4</code>. Which new objects are in the cluster a moment later?", options: [
+      { text: "One Deployment, one ReplicaSet and four Pods", correct: true, explain: "Yes. You write one object, and two controllers make the rest: the Deployment controller creates the ReplicaSet, the ReplicaSet controller creates the Pods." },
+      { text: "One Deployment and four Pods that it counts itself", explain: "A Deployment never counts Pods. It hands the number and the template to a ReplicaSet, and that one does the counting." },
+      { text: "One Deployment, four ReplicaSets and four Pods", explain: "One ReplicaSet looks after all Pods of one version. A second one appears only when the Pod template changes." },
+      { text: "One ReplicaSet and four Pods, made from the file", explain: "The Deployment is an object of its own, stored in etcd. It stays, so that later changes of the number or the version have an owner." },
+    ] },
+    { tag: "why", prompt: "Why does a Deployment use ReplicaSets, and doesn't simply count its Pods itself?", options: [
+      { text: "During an update two counts are needed at once, one for each version", correct: true, explain: "Right: \"3 old, 2 new\". One ReplicaSet per version gives exactly that, and each of them stays a very simple loop. The Deployment only moves the two numbers." },
+      { text: "A ReplicaSet can spread its Pods over the nodes, a Deployment can't", explain: "Neither of them chooses nodes. That is the scheduler's job, for every Pod, whoever created it." },
+      { text: "With two controllers, one can take over when the other one fails", explain: "They are no backup for each other, because their jobs differ: one sets the sizes of ReplicaSets, the other creates and deletes Pods." },
+      { text: "The number of Pods and the Pod template don't fit into one object", explain: "They do: a Deployment holds both, and so does a ReplicaSet. What one ReplicaSet can't hold is two versions with a number each." },
+    ] },
+    { tag: "what", prompt: "<code>kubectl get pods</code> shows <code>web-6b7f9c5d48-gk7xl</code>. What does the middle part, <code>6b7f9c5d48</code>, tell you?", options: [
+      { text: "Which version of the Pod template the Pod was made from", correct: true, explain: "It is a hash of the template. The name reads: Deployment <code>web</code>, template hash (together the ReplicaSet's name), then 5 random characters for this one Pod. A replacement gets a new ending and a new IP." },
+      { text: "Which node the Pod runs on, as a short hash of its name", explain: "The name says nothing about the node: Pods with the same hash run on both workers in the scene. <code>kubectl get pods -o wide</code> shows the node." },
+      { text: "Which Pod it has replaced, so that its history can be read", explain: "A new Pod knows nothing about the dead one. It is made from the template, just as the first ones were." },
+      { text: "Which container image it runs, as the image's short digest", explain: "Close: a new image does give a new hash. But so does every other change under <code>template</code>, a label for example, and the image can't be read from it." },
+    ] },
+    { tag: "how", prompt: "A selector has <code>matchLabels: {app: web}</code> and two <code>matchExpressions</code>: <code>tier In [frontend, backend]</code> and <code>track DoesNotExist</code>. Which Pod does it select?", options: [
+      { text: "The Pod with the labels <code>app=web, tier=backend, size=big</code>", correct: true, explain: "It passes all three lines. <code>size</code> isn't named in the selector, so it doesn't matter." },
+      { text: "The Pod with the labels <code>app=web, size=big, track=stable</code>", explain: "It fails twice: <code>In</code> needs the key <code>tier</code> with one of the values, and <code>track</code> may not be there at all, whatever its value." },
+      { text: "The Pod with the labels <code>app=web, tier=frontend, track=beta</code>", explain: "Two lines of three are not enough. All lines are joined with AND, and <code>track</code> must not exist." },
+      { text: "The Pod with the labels <code>app=shop, tier=backend, size=big</code>", explain: "<code>matchLabels</code> wants <code>app</code> to be exactly <code>web</code>. A match in the other lines doesn't make up for it: there is no OR between keys." },
+    ] },
+    { tag: "how", prompt: "Open \"👁 See it\" under the <a href='#selector-rule'>selector rule</a>: the ReplicaSet wants 3 Pods and has 3. Now you change the label of one of them from <code>app=web</code> to <code>app=debug</code>. What happens?", options: [
+      { text: "A new Pod is created, and the relabeled one runs on without an owner", correct: true, explain: "The controller counts 2 and creates 1. It never looks at the Pod that no longer matches. That is a real trick: take a sick Pod out, keep it running, and examine it in peace. You have to delete it yourself later." },
+      { text: "The relabeled Pod is deleted, and a new one is created in its place", explain: "The controller deletes only Pods that it <i>selects</i>, and only when there are too many. This one is no longer selected, so nobody touches it." },
+      { text: "The old label is written back, since the Pod's template asks for it", explain: "The template is used once, when a Pod is created. No loop compares a running Pod's labels with it." },
+      { text: "Nothing, since three Pods of this ReplicaSet are running all the time", explain: "Three are running, but only two carry the labels that the ReplicaSet asks for. It counts by labels, not by origin." },
+    ] },
+    { tag: "how", prompt: "You change only <code>replicas: 4</code> to <code>6</code> and apply the file. What does <code>kubectl get rs</code> show for this app afterwards?", options: [
+      { text: "The same ReplicaSet as before, now with 6 Pods", correct: true, explain: "Only a change under <code>spec.template</code> makes a new ReplicaSet. The number stands outside the template, so the hash stays, and so do the four running Pods." },
+      { text: "A new ReplicaSet with 6 Pods, the old one with 0", explain: "That is the picture after a new <i>version</i>. Scaling isn't an update: nothing is replaced." },
+      { text: "The old ReplicaSet with 4 Pods, a new one with 2", explain: "Two ReplicaSets share the Pods only during a rollout, because then there are two templates. Here there is one." },
+      { text: "The same ReplicaSet with 4 Pods and 2 without one", explain: "Nobody creates Pods outside the ReplicaSet. The Deployment controller copies the 6 into it, and its controller creates the 2 missing Pods." },
+    ] },
+    { tag: "how", prompt: "In <a href='#heal-8'>step 8 of the scene</a> worker 2 loses power. For more than five minutes only 3 of 6 Pods are Ready, and no new Pod is created. Why does it take so long?", options: [
+      { text: "The node is NotReady after 50 s, and its Pods are given up five minutes later", correct: true, explain: "Yes. Until then they still count for the ReplicaSet, since the node might come back: a short network problem shouldn't move every Pod. Once they are marked for deletion, three new ones appear at once." },
+      { text: "The ReplicaSet controller counts its Pods only once every five minutes", explain: "It watches all the time: in steps 5 and 6 it notices the missing Pod and replaces it right away. What is late here is the news, not the loop." },
+      { text: "The scheduler holds the new Pods back until worker 2 is there again", explain: "There are no new Pods yet that it could place. As soon as they exist, it puts them on the healthy worker 1 (step 9)." },
+      { text: "Worker 1 may not run more than three Pods of one Deployment at a time", explain: "There is no such limit. In step 9 all six run on worker 1. Spreading over nodes is something the scheduler tries, not something it insists on." },
+    ] },
+    { tag: "where", prompt: "Where does the loop run that notices a missing Pod and creates a new one?", options: [
+      { text: "In <code>kube-controller-manager</code>, on the control plane", correct: true, explain: "The ReplicaSet controller lives there, next to the Deployment controller and many others. It sees the cluster only through the API server." },
+      { text: "In the kubelet of the worker node on which the Pod ran", explain: "The kubelet restarts <i>containers</i> in the Pods of its own node. If the whole node dies, it dies too: it couldn't replace anything." },
+      { text: "In the API server, which counts at every request it gets", explain: "The API server checks and stores objects and tells the watchers about changes. It never creates Pods on its own." },
+      { text: "In a small extra Pod that every ReplicaSet starts for it", explain: "A ReplicaSet is only a stored object, without a process. One controller looks after all ReplicaSets of the cluster." },
+    ] },
+    { tag: "notfor", prompt: "For which of these is a Deployment the <b>wrong</b> tool?", options: [
+      { text: "A database with three copies, each with its own disk and a fixed name", correct: true, explain: "The Pods of a Deployment are interchangeable: random names, nothing of their own. Fixed names with a disk each are what a StatefulSet is for (<a href='../04-state-and-config/04-05-statefulset-theory.html'>04-05</a>)." },
+      { text: "A web API with twelve copies, each of which can answer any request", explain: "The classic case: stateless, all copies identical. Which one answers makes no difference." },
+      { text: "The cluster's own DNS service, which every other app depends on", explain: "Kubernetes itself does it this way: <code>coredns</code> in <code>kube-system</code> is a Deployment. Being important doesn't make an app stateful." },
+      { text: "Five workers that take jobs from a queue and keep nothing themselves", explain: "A good fit: what has to be kept is in the queue. If a worker dies, its replacement goes on with the next job." },
+    ] },
+    { tag: "scenario", prompt: "Traffic doubles. A colleague types <code>kubectl scale rs web-6b7f9c5d48 --replicas=12</code>, reads <code>scaled</code>, and a moment later there are 6 Pods again. What should he do?", options: [
+      { text: "Set 12 in the Deployment's YAML and apply it: the Deployment owns the number", correct: true, explain: "Changes go to the top of the chain, and the Deployment controller passes them down. In a hurry: <code>kubectl scale deployment web --replicas=12</code>, and then put 12 into the file too, or the next apply takes it back." },
+      { text: "Delete the Deployment, so that nothing overwrites the ReplicaSet any longer", explain: "That stops the app. Every Pod names its ReplicaSet as its owner (<code>metadata.ownerReferences</code>), and the ReplicaSet names the Deployment. Delete the Deployment, and the garbage collector deletes everything it owns." },
+      { text: "Start six more Pods by hand, with the label <code>app=web</code> on each of them", explain: "The ReplicaSet doesn't count them, since they lack the <code>pod-template-hash</code>. So they are bare Pods: if one dies, nobody replaces it, and the next update passes them by." },
+      { text: "Repeat the command until the cluster has enough free resources to accept it", explain: "Resources aren't the problem: the change was accepted, that is what <code>scaled</code> means. Then the Deployment controller saw 12 where it wants 6, and wrote 6 back. It will do so every time." },
+    ] },
+    { tag: "scenario", prompt: "In a new version the <code>cart</code> API renames a field, and <code>web</code> gets a new version that reads the new name. Both roll out at the same time. For two minutes some requests fail, then all is well. What went wrong?", options: [
+      { text: "Old and new Pods served side by side, and the old ones don't know the new name", correct: true, explain: "In a rolling update both versions are there for a while, so an old <code>web</code> meets a new <code>cart</code> and the other way round. Each release has to understand its neighbor's old <i>and</i> new version: send both names first, remove the old one in a later release." },
+      { text: "Too few Pods were running in between, and the rest couldn't carry the traffic", explain: "The rollout keeps enough Pods serving: with the defaults at least 4 of 5. And overload makes answers slow everywhere. Here exactly the pairs of old and new fail." },
+      { text: "Traffic still went to the Pods of the old ReplicaSet when it was already at 0", explain: "A ReplicaSet at 0 has no Pods, so nothing can be sent there. It only keeps the old template, for a rollback." },
+      { text: "The Pods had one old and one new container each until the update was complete", explain: "A Pod is never half updated. It is made from one template, and an update replaces whole Pods. The mixture is between Pods, not in them." },
+    ] },
+    { tag: "scenario", prompt: "At night a pipeline rolls out version 2. All Pods are Running, but every request ends with an error: the image has a bug. Does Kubernetes go back to version 1 by itself? What do you do first, and what must happen after that so that the bug doesn't return?",
+      hint: "What is left of version 1 in the cluster? And what does the YAML in Git say?",
+      reveal: "<b>No.</b> A Deployment rolls out a bad image as calmly as a good one, and it never rolls back by itself. For its controllers all is well: as many Pods run as you asked for.<br><br><b>First:</b> <code>kubectl rollout undo deployment web</code>. The old ReplicaSet still exists with 0 Pods and the complete old template. It scales up while the new one scales down (<a href='#heal-13'>step 13</a>).<br><br><b>After that:</b> put the old image back into the YAML in Git, too. The file still says version 2, and the next apply would bring the bug back. Later a fixed version 3 goes the normal way.<br><br>To let the rollout notice such a bug itself, it needs a health check that really asks the app: <a href='../07-beyond-the-book/07-01-probes-lifecycle.html'>07-01</a>." },
+  ]);
 
   /* ── One picture ── */
   K8sLab.onePicture($("one-picture-figure"), "02-06");

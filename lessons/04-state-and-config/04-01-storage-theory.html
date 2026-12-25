@@ -106,7 +106,7 @@
           CSI drivers are <b>out-of-tree</b>: the vendor ships and patches them on its own schedule.</dd>
         <dt>Where</dt><dd>Clouds pre-install the drivers for their own storage. Third-party drivers you install yourself, usually with a Helm chart or a YAML file from the provider. A list: <code>kubernetes-csi.github.io/docs/drivers.html</code>.</dd>
         <dt>How</dt><dd>The driver runs <b>as Pods</b> in your cluster and answers a fixed set of calls: create volume, attach, mount, expand, snapshot, delete.</dd>
-        <dt>Not for</dt><dd>Crossing platforms: you cannot mount AWS EBS disks in a cluster on Azure. And a Pod usually has to be in the same region or zone as its disk.</dd>
+        <dt>Not for</dt><dd>Crossing platforms: an AWS EBS disk is of no use to a cluster on Azure. Even inside one cloud, disk and Pod usually must share a region or zone.</dd>
       </dl>
     </div>
     <div class="card">
@@ -121,10 +121,10 @@
             <td><code>node-driver-registrar</code>: tells the kubelet the driver exists. The kubelet then calls the driver over a Unix socket</td></tr>
         </table>
       </div>
-      <p class="muted small">Not in the book, which says only "the plugin runs as a set of Pods". The split explains two different failures: "volume not created" is a controller-side problem, "volume created but not mounted" is a node-side one.</p>
+      <p class="muted small">Not in the book, which says only that the plugin runs in Pods. The split explains two different failures: "volume not created" is a controller-side problem, "volume created but not mounted" is a node-side one.</p>
     </div>
   </div>
-  <div class="book-vs"><b>The book; more exactly</b> The book says CSI plugins "usually run as a set of Pods in the <code>kube-system</code> Namespace". Many do (GKE's persistent disk driver, for one).
+  <div class="book-vs"><b>The book; more exactly</b> In the book, CSI plugins are Pods, normally in the <code>kube-system</code> Namespace. Many are (GKE's persistent disk driver, for one).
     Many others use their own Namespace, and kind's provisioner lives in <code>local-path-storage</code>. Find yours with <code>kubectl get pods -A | grep -i csi</code> and <code>kubectl get csidrivers</code>.</div>
 
   <!-- ─────────────────────────────── 4 -->
@@ -132,9 +132,9 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Object</th><th>What it is</th><th>Who makes it</th><th>Scope · short name</th><th>The book's one-liner</th></tr>
-      <tr><td><b class="s-actual">PersistentVolume</b></td><td>one real, external volume, described as a Kubernetes object: size, access modes, the driver's volume ID, reclaim policy</td><td>the provisioner (dynamic), or an admin by hand (static)</td><td>cluster-wide · <code>pv</code></td><td>"PVs map to external volumes"</td></tr>
-      <tr><td><b class="s-spec">PersistentVolumeClaim</b></td><td>a request for storage, and afterwards the ticket to use one PV: size, access mode, class</td><td>you, next to your Pod</td><td>a Namespace · <code>pvc</code></td><td>"PVCs grant access to PVs"</td></tr>
-      <tr><td><b class="s-plumbing">StorageClass</b></td><td>a tier of storage: which driver, which parameters, what happens on delete, when to bind</td><td>the cluster admin, or the platform at install time</td><td>cluster-wide · <code>sc</code> · group <code>storage.k8s.io/v1</code></td><td>"SCs make it all automatic and dynamic"</td></tr>
+      <tr><td><b class="s-actual">PersistentVolume</b></td><td>one real, external volume, described as a Kubernetes object: size, access modes, the driver's volume ID, reclaim policy</td><td>the provisioner (dynamic), or an admin by hand (static)</td><td>cluster-wide · <code>pv</code></td><td>stands for one real volume outside</td></tr>
+      <tr><td><b class="s-spec">PersistentVolumeClaim</b></td><td>a request for storage, and afterwards the ticket to use one PV: size, access mode, class</td><td>you, next to your Pod</td><td>a Namespace · <code>pvc</code></td><td>your ticket for one PV</td></tr>
+      <tr><td><b class="s-plumbing">StorageClass</b></td><td>a tier of storage: which driver, which parameters, what happens on delete, when to bind</td><td>the cluster admin, or the platform at install time</td><td>cluster-wide · <code>sc</code> · group <code>storage.k8s.io/v1</code></td><td>with it, nobody has to create PVs by hand</td></tr>
     </table>
   </div>
   <div class="grid">
@@ -157,7 +157,7 @@
 <span class="k">apiVersion</span>: storage.k8s.io/v1
 <span class="k">metadata</span>:
   <span class="k">name</span>: fast-local
-<span class="k">provisioner</span>: ebs.csi.aws.com         <span class="cm"># AWS Elastic Block Store CSI plugin</span>
+<span class="k">provisioner</span>: ebs.csi.aws.com         <span class="cm"># the CSI driver for AWS EBS disks</span>
 <span class="k">parameters</span>:
   <span class="k">encrypted</span>: "true"                  <span class="cm"># create encrypted volumes (the book prints true without quotes)</span>
   <span class="k">type</span>: io1                          <span class="cm"># AWS SSD drives</span>
@@ -184,12 +184,12 @@
   <div class="book-vs"><b>The book; more exactly</b> Three details.
     <b>1.</b> The book's comment calls <code>eu-west-1a</code> "Ireland AWS region". <code>eu-west-1</code> is the region (Ireland); <code>eu-west-1a</code> is one <b>zone</b> inside it, and the key is a zone key.
     <b>2.</b> The book prints <code>encrypted: true</code>. <code>parameters</code> is a map of strings, so a bare <code>true</code> (a YAML boolean) does not fit; the quoted form above is what the driver's own examples use.
-    <b>3.</b> "StorageClass objects are immutable: once you deploy them, you can't modify them." More exactly: the fields that define what gets provisioned (<code>provisioner</code>, <code>parameters</code>, <code>reclaimPolicy</code>, <code>volumeBindingMode</code>) cannot be updated.
+    <b>3.</b> The book calls a StorageClass immutable: to change one, you delete it and create it again. More exactly: the fields that define what gets provisioned (<code>provisioner</code>, <code>parameters</code>, <code>reclaimPolicy</code>, <code>volumeBindingMode</code>) cannot be updated.
     To change them, create a new class under a new name; existing PVs keep what they were created with.</div>
   <div class="grid">
     <div class="card"><h4>Designing tiers</h4><p>The book's example: a storage system with fast and slow disks and optional remote replication gives four classes:
       <code>fast-local</code>, <code>fast-replicated</code>, <code>slow-local</code>, <code>slow-replicated</code>. Or simply <code>sc-fast</code> (SSD) and <code>sc-slow</code> (mechanical), both on a plugin <code>csi.xyz</code>.</p></div>
-    <div class="card"><h4>The workflow</h4><p><b>1.</b> Install and configure the CSI driver (hosted Kubernetes did this for its own storage). <b>2.</b> Create one or more StorageClasses. <b>3.</b> Deploy Pods with PVCs that name a class.</p></div>
+    <div class="card"><h4>The workflow</h4><p><b>1.</b> The CSI driver goes into the cluster (hosted Kubernetes did this for its own storage). <b>2.</b> You write a StorageClass for each kind of storage you want to offer. <b>3.</b> A Pod uses a PVC, and the PVC names the class.</p></div>
   </div>
 
   <h3 id="which-class">Which class does a claim get?</h3>
@@ -257,7 +257,7 @@
     The Kubernetes documentation has <b>four</b> modes with the abbreviations <b>RWO, ROX, RWX, RWOP</b>, and defines them by who <b>mounts</b>: RWO = one <b>node</b> (so several Pods on that node may share the volume),
     <code>ReadWriteOncePod</code> = one <b>Pod</b> in the whole cluster (stable since Kubernetes 1.29, CSI volumes only). <code>kubectl get pv</code> prints the official abbreviations.</div>
   <div class="grid">
-    <div class="card"><h4>The storage decides, not the YAML</h4><p>An access mode is a promise the storage must be able to keep. <b>File and object storage usually support RWX; block storage usually does not</b> (the book).
+    <div class="card"><h4>The storage decides, not the YAML</h4><p>An access mode is a promise the storage must be able to keep. <b>RWX works with most file and object storage, and seldom with block storage.</b>
       A cloud disk is a block device: it attaches to one VM at a time, so RWO.</p></div>
     <div class="card"><h4>One mode at a time</h4><p>A PV may <b>list</b> several modes it supports, but it is opened in one mode only: you cannot bind a single PV to one claim as ROX and to another as RWX.</p></div>
     <div class="card"><h4>Not a lock in your app</h4><p>Access modes control <b>mounting</b>. They do not make a database safe for two writers, and a volume mounted RWO is not write-protected inside the container.</p></div>
@@ -785,7 +785,7 @@ ${S("sys", `$ kubectl delete pv ${PV}`)}      ${S("sys", "# then delete the disk
         { label: "ReadWriteOncePod", set: { mode: "RWOP" }, step: 4, html: `Only Pod A. Pod B is refused although it sits on the same node: <b>{using}</b> Pod uses the volume (before: {using.before}). This is the mode for "never two writers".` },
         { label: "ReadOnlyMany", set: { mode: "ROX", storage: "file" }, step: 4, html: `All three mount it, on both nodes, and nobody can write. <b>{using}</b> of 3.` },
         { label: "ReadWriteMany on file storage", set: { mode: "RWX", storage: "file" }, step: 4, html: `All three read and write: <b>{using}</b> of 3. The storage (an NFS-style share) handles many clients; your app must still cope with concurrent writers.` },
-        { label: "ReadWriteMany on a cloud disk", set: { mode: "RWX", storage: "block" }, step: 4, html: `The driver cannot provision it: the claim stays Pending and <b>{using}</b> Pods start. "File and object storage usually support this mode, whereas block storage usually doesn't."` },
+        { label: "ReadWriteMany on a cloud disk", set: { mode: "RWX", storage: "block" }, step: 4, html: `The driver cannot provision it: the claim stays Pending and <b>{using}</b> Pods start. Many writers at once is something file and object storage can usually do, and block storage usually cannot.` },
       ],
       whatIfReset: "Back to ReadWriteOnce on a cloud disk",
       whatIfHint: "Pick a mode. A red row is a Pod that cannot use the volume.",

@@ -50,7 +50,7 @@
     <span class="chip c-svcnet">the headless Service and its DNS records</span>
   </div>
   <p class="muted small">Follows the book's chapter 13, "StatefulSets", section "Hands-on with StatefulSets". The theory is <a href="04-05-statefulset-theory.html">lesson 04-05</a>.</p>
-  <div class="book-vs"><b>The book; here</b> The book's demos are "designed and tested on Google Kubernetes Engine (GKE) and a local Docker Desktop cluster". Its StorageClass file for GKE is <code>gcp-sc.yml</code> (driver <code>pd.csi.storage.gke.io</code>, SSD disks);
+  <div class="book-vs"><b>The book; here</b> The book's demos are made for two clusters: GKE and Docker Desktop. Its StorageClass file for GKE is <code>gcp-sc.yml</code> (driver <code>pd.csi.storage.gke.io</code>, SSD disks);
     for Docker Desktop it names <code>dd-sc.yml</code>; for any other cluster it says: create your own class called <code>flash</code>, or change the class name in the claim template.
     Here: a kind cluster, and a class <b>with the same name <code>flash</code></b> on kind's <code>rancher.io/local-path</code> provisioner (the course file <code>storage-flash.yaml</code>), so the book's <code>sts.yml</code> works unchanged.
     The limits of that provisioner apply and are labeled where they show: each volume is a folder on <b>one node</b>, the 10Gi size is <b>not enforced</b>, and volumes <b>cannot be expanded</b>.</div>
@@ -60,11 +60,11 @@
   <p>StorageClass <code>flash</code>, headless Service <code>dullahan</code>, StatefulSet <code>tkb-sts</code> with three replicas of NGINX, and a jump Pod that asks DNS who the members are.</p>
   <div class="card">
     <div id="sts-scene"></div>
-    <p class="muted small">Names, numbers and outputs are the book's (pages 203–213). <b>Added here:</b> the rollout with a broken image (steps 10 and 11): the book describes rollouts in one paragraph and its summary says "rollbacks require manual attention".</p>
+    <p class="muted small">Names, numbers and outputs are the book's (pages 203–213). <b>Added here:</b> the rollout with a broken image (steps 10 and 11): the book describes rollouts in one paragraph and its summary says that a rollback can need your help.</p>
   </div>
   <div class="grid">
     <div class="card"><h4>The template is a stamp</h4><p><code>volumeClaimTemplates</code> is not a claim. It is a pattern from which the controller stamps one claim per Pod: <code>webroot-tkb-sts-0</code>, <code>webroot-tkb-sts-1</code>, <code>webroot-tkb-sts-2</code>.</p></div>
-    <div class="card"><h4>Up creates, down keeps</h4><p>"Each time Kubernetes scales up a StatefulSet, it creates new Pods and PVCs. However, when scaling down, Kubernetes only terminates Pods." The next scale-up reconnects.</p></div>
+    <div class="card"><h4>Up creates, down keeps</h4><p>Scaling up makes Pods and their claims (PVCs). Scaling down removes only the Pods. The next scale-up reconnects.</p></div>
     <div class="card"><h4>Rollouts run backwards</h4><p>A new image is rolled out from the <b>highest</b> ordinal down, one Pod at a time, each waiting for the one before to be Running and Ready.</p></div>
   </div>
 
@@ -78,15 +78,15 @@
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="objects">3. The three objects, file by file</h2>
-  <p>The book deploys and inspects them one at a time: <b>1.</b> a StorageClass · <b>2.</b> a headless Service · <b>3.</b> a StatefulSet. Its repository also has all three in one file, <code>app.yml</code>, for a single <code>kubectl apply</code>.
-    Why a StorageClass at all: "StatefulSets need to create volumes dynamically", and for that they need a StorageClass and a PersistentVolumeClaim (lesson <a href="04-01-storage-theory.html">04-01</a>).</p>
+  <p>The book deploys and inspects them one at a time: first the StorageClass, then the headless Service, then the StatefulSet itself. Its repository also has all three in one file, <code>app.yml</code>, for a single <code>kubectl apply</code>.
+    Why a StorageClass at all: a StatefulSet makes a new volume for every new Pod, and for that it needs a StorageClass and a PersistentVolumeClaim (lesson <a href="04-01-storage-theory.html">04-01</a>).</p>
 
   <h3 id="sc">The StorageClass</h3>
   <p class="code-label">gcp-sc.yml (the book's, for GKE)                              storage-flash.yaml (here, for kind)</p>
   <pre class="code"><span class="k">apiVersion</span>: storage.k8s.io/v1                         <span class="k">apiVersion</span>: storage.k8s.io/v1
 <span class="k">kind</span>: StorageClass                                    <span class="k">kind</span>: StorageClass
 <span class="k">metadata</span>:                                             <span class="k">metadata</span>:
-  <span class="k">name</span>: flash           <span class="cm"># the PVC references this name</span>    <span class="k">name</span>: flash
+  <span class="k">name</span>: flash           <span class="cm"># the claims use this name</span>    <span class="k">name</span>: flash
 <span class="k">provisioner</span>: pd.csi.storage.gke.io                    <span class="k">provisioner</span>: rancher.io/local-path
 <span class="k">volumeBindingMode</span>: WaitForFirstConsumer               <span class="k">volumeBindingMode</span>: WaitForFirstConsumer
 <span class="k">allowVolumeExpansion</span>: true                            <span class="k">reclaimPolicy</span>: Delete
@@ -102,7 +102,7 @@ flash     pd.csi.storage.gke.io    Delete            WaitForFirstConsumer   true
     <table class="fields">
       <tr><th>Field</th><th>The book's file (GKE)</th><th>Here (kind)</th><th>Good to know</th></tr>
       <tr><td>metadata.name: flash</td><td colspan="2">the name the claim template asks for</td><td>The only thing <code>sts.yml</code> knows about storage. Same name on both clusters, so the same <code>sts.yml</code>.</td></tr>
-      <tr><td>provisioner</td><td>the GKE persistent-disk CSI driver. "It only works on GKE or GCP clusters"</td><td>kind's local-path provisioner</td><td>A class whose provisioner does not exist on the cluster: every claim stays Pending, and so does <code>tkb-sts-0</code> (break-it A).</td></tr>
+      <tr><td>provisioner</td><td>the GKE persistent-disk CSI driver. Only for clusters on Google Cloud</td><td>kind's local-path provisioner</td><td>A class whose provisioner does not exist on the cluster: every claim stays Pending, and so does <code>tkb-sts-0</code> (break-it A).</td></tr>
       <tr><td>volumeBindingMode: WaitForFirstConsumer</td><td colspan="2">create each volume when its Pod is scheduled, where the Pod goes</td><td>Lesson <a href="04-02-storage-hands-on.html">04-02</a>. Required for node-local storage.</td></tr>
       <tr><td>allowVolumeExpansion: true</td><td>the claims may be grown later</td><td>left out: local-path cannot grow a volume</td><td>On kind <code>kubectl get sc</code> shows <code>false</code> in the last column, and <code>rancher.io/local-path</code> as provisioner.</td></tr>
       <tr><td>parameters.type: pd-ssd</td><td>SSD persistent disks</td><td>none: a folder has no tiers</td><td></td></tr>
@@ -111,8 +111,8 @@ flash     pd.csi.storage.gke.io    Delete            WaitForFirstConsumer   true
   </div>
 
   <h3 id="headless">The governing headless Service</h3>
-  <p>The book's picture of a Service: a <b>head</b> and a <b>tail</b>. "The head is the stable ClusterIP address, and the tail is the list of Pods it forwards traffic to. A headless Service is just a Service object without a ClusterIP address."
-    Its main purpose here: to create DNS SRV records for the StatefulSet's Pods, so that "clients query DNS for individual Pods and send queries directly to those Pods instead of via the Service's ClusterIP".</p>
+  <p>The name comes from a picture in which a Service is an animal: its <b>head</b> is the fixed ClusterIP, its <b>tail</b> are the Pods behind it. Take the ClusterIP away, and the Service is headless.
+    Its main purpose here: DNS SRV records for the StatefulSet's Pods. A client looks up one certain Pod and talks to it directly, with no ClusterIP in between.</p>
   <p class="code-label">headless-svc.yml (the book's)</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Service          <span class="cm"># a normal Kubernetes Service</span>
@@ -124,7 +124,7 @@ flash     pd.csi.storage.gke.io    Delete            WaitForFirstConsumer   true
   <span class="k">ports</span>:
   - <span class="k">port</span>: 80
     <span class="k">name</span>: web
-  <span class="k">clusterIP</span>: None      <span class="cm"># make this a headless Service</span>
+  <span class="k">clusterIP</span>: None      <span class="cm"># no virtual IP: headless</span>
   <span class="k">selector</span>:
     <span class="k">app</span>: web</pre>
   <pre class="code"><span class="pr">$ </span>kubectl apply -f headless-svc.yml
@@ -137,7 +137,7 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
       <tr><th>Field</th><th>What it does</th><th>What breaks without it / good to know</th></tr>
       <tr><td>metadata.name: dullahan</td><td>the Service's name, and the middle part of every Pod's DNS name</td><td>Must equal the StatefulSet's <code>spec.serviceName</code>.</td></tr>
       <tr><td>ports: port 80, name web</td><td>the port, with a name</td><td>The name matters: an SRV record is created per <b>named</b> port.</td></tr>
-      <tr><td>clusterIP: None</td><td>"the only difference from a regular Service"</td><td>Cannot be changed later: delete and re-create the Service to switch.</td></tr>
+      <tr><td>clusterIP: None</td><td>this one line makes the Service headless</td><td>Cannot be changed later: delete and re-create the Service to switch.</td></tr>
       <tr><td>selector: app: web</td><td>which Pods get DNS records: those with this label</td><td>Must match the labels in the StatefulSet's Pod template.</td></tr>
     </table>
   </div>
@@ -182,17 +182,17 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
-      <tr><td>metadata.name: tkb-sts</td><td>"will be used to name all Pods and associated volumes"</td><td></td><td></td></tr>
+      <tr><td>metadata.name: tkb-sts</td><td>the first part of every Pod's name and of every claim's name</td><td></td><td></td></tr>
       <tr><td>spec.replicas: 3</td><td>three Pods, <code>tkb-sts-0</code> to <code>tkb-sts-2</code>, created in order, each after the one before is Running and Ready</td><td>1</td><td></td></tr>
       <tr><td>spec.selector · template labels</td><td>the Pods of this StatefulSet: <code>app: web</code></td><td>required</td><td>The same label the Service selects.</td></tr>
-      <tr><td>spec.serviceName: "dullahan"</td><td>the governing Service: "in charge of the DNS subdomain used by the StatefulSet"</td><td></td><td>Immutable. A name with no Service behind it: the Pods run, their DNS names do not exist.</td></tr>
+      <tr><td>spec.serviceName: "dullahan"</td><td>the governing Service: its name is part of every Pod's DNS name</td><td></td><td>Immutable. A name with no Service behind it: the Pods run, their DNS names do not exist.</td></tr>
       <tr><td>template…terminationGracePeriodSeconds: 10</td><td>ten seconds for each Pod to shut down cleanly</td><td>30</td><td>Lesson <a href="04-05-statefulset-theory.html">04-05</a>.</td></tr>
-      <tr><td>containers: ctr-web · nginx:latest · port 80 named web</td><td>the Pod template, "where you define things like which container image to use and which ports to expose"</td><td></td><td><code>:latest</code> is the book's; a fixed tag (<code>nginx:1.29</code>) makes a rollout and a rollback repeatable.</td></tr>
+      <tr><td>containers: ctr-web · nginx:latest · port 80 named web</td><td>the Pod template: image, ports and everything else about the container</td><td></td><td><code>:latest</code> is the book's; a fixed tag (<code>nginx:1.29</code>) makes a rollout and a rollback repeatable.</td></tr>
       <tr><td>volumeMounts: webroot → /usr/share/nginx/html</td><td>mounts the Pod's own volume where NGINX looks for its pages</td><td></td><td>The mount hides the image's default page: an empty volume gives <code>403 Forbidden</code> until you write an <code>index.html</code>. The name refers to the claim template, not to an entry in <code>volumes</code>.</td></tr>
-      <tr><td><b>volumeClaimTemplates[]</b></td><td>"Kubernetes uses this to create unique PVCs for each StatefulSet Pod": three Pods, three claims</td><td>none</td><td>Each claim: <code>&lt;template name&gt;-&lt;Pod name&gt;</code>. Immutable in practice: almost nothing in it can be changed after creation.</td></tr>
+      <tr><td><b>volumeClaimTemplates[]</b></td><td>the pattern for the claims. Every Pod gets one of its own: three Pods, three claims</td><td>none</td><td>Each claim: <code>&lt;template name&gt;-&lt;Pod name&gt;</code>. Immutable in practice: almost nothing in it can be changed after creation.</td></tr>
       <tr><td>…metadata.name: webroot</td><td>the template's name: the first part of each claim's name, and the volume name inside the Pod</td><td>required</td><td></td></tr>
       <tr><td>…accessModes: ["ReadWriteOnce"] · storage: 10Gi</td><td>each Pod gets its own 10 GiB read-write volume</td><td>required</td><td>The book says "10GB". On kind the size is recorded, not enforced.</td></tr>
-      <tr><td>…storageClassName: "flash"</td><td>which class makes the volumes</td><td>the default class</td><td>"If your cluster isn't on the Google Cloud and you're using one of your cloud's built-in StorageClasses, you'll need to edit the sts.yml file and change the storageClassName field. You'll be OK if you created your own StorageClass and called it flash."</td></tr>
+      <tr><td>…storageClassName: "flash"</td><td>which class makes the volumes</td><td>the default class</td><td>The class must exist in your cluster. If you made one named <code>flash</code>, there is nothing to do. If you want to use one that your cloud brings along, write its name here in <code>sts.yml</code>.</td></tr>
     </table>
   </div>
 
@@ -202,8 +202,8 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
   <div class="table-scroll">
     <table class="fields">
       <tr><th>spec.podManagementPolicy</th><th>Scaling behaves like this</th><th>Good to know</th></tr>
-      <tr><td><b>OrderedReady</b> (the default)</td><td>one Pod at a time, waiting for the previous one to be Running and Ready</td><td>The behavior of lesson <a href="04-05-statefulset-theory.html">04-05</a>.</td></tr>
-      <tr><td><b>Parallel</b></td><td>"more like a Deployment": scaling 2 → 5 creates all three new Pods at once; 5 → 2 deletes three in parallel</td><td>"StatefulSet naming rules are still enforced." The book: the setting "only applies to scaling operations and does not impact rollouts and rollbacks". Cannot be changed on an existing StatefulSet.</td></tr>
+      <tr><td><b>OrderedReady</b> (the default)</td><td>strictly in order: the next Pod is made only when the one before is Running and Ready</td><td>The behavior of lesson <a href="04-05-statefulset-theory.html">04-05</a>.</td></tr>
+      <tr><td><b>Parallel</b></td><td>all at once, as a Deployment does it: scaling 2 → 5 creates all three new Pods at once; 5 → 2 deletes three in parallel</td><td>The names stay the same as ever (<code>-0</code>, <code>-1</code> …). Only scaling becomes parallel: updates and rollbacks still go one by one. Cannot be changed on an existing StatefulSet.</td></tr>
     </table>
   </div>
 
@@ -212,8 +212,8 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
     <span class="eq">a rollout updates <span class="s-workload" data-sym="hi">the Pods with ordinal ≥ <span class="s-spec" data-sym="part">partition</span></span>, from the <span class="s-controller" data-sym="order">highest ordinal down, one at a time</span>;
       <span class="s-plumbing" data-sym="lo">Pods below the partition keep the old template</span></span>
   </div>
-  <p>The book: "You update the image version in the YAML file and re-post it to the API server, and the controller replaces the old Pods with new ones. However, it always starts with the highest numbered Pod and works down through the list, one at a time…
-    The controller also waits for each new Pod to be running and ready before replacing the one with the next lowest index ordinal." For more: <code>kubectl explain sts.spec.updateStrategy</code>. That command shows these fields:</p>
+  <p>You change the image in the file and apply it again. The controller then replaces the Pods one by one, and it begins at the end: with the highest number.
+    Before it touches the next lower number, the new Pod must be running and ready. For more: <code>kubectl explain sts.spec.updateStrategy</code>. That command shows these fields:</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
@@ -225,7 +225,7 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
       <tr><td>revisionHistoryLimit</td><td>how many old templates are kept, as <code>ControllerRevision</code> objects</td><td>10</td><td><code>kubectl rollout history sts tkb-sts</code>, <code>kubectl rollout undo sts tkb-sts</code>, <code>kubectl rollout status sts tkb-sts</code> work as for Deployments.</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; more exactly</b> "Rollbacks require manual attention" (the chapter summary). The reason, from the Kubernetes documentation: with the default <code>OrderedReady</code> policy, a rollout to a template whose Pod never becomes Running and Ready
+  <div class="book-vs"><b>The book; more exactly</b> A rollback can need a person, says the chapter summary. The reason, from the Kubernetes documentation: with the default <code>OrderedReady</code> policy, a rollout to a template whose Pod never becomes Running and Ready
     stops and waits. And if you then put the good template back, the controller <b>still waits</b> for the broken Pod to become Ready, which it never will.
     "After reverting the template, you must also delete any Pods that StatefulSet had already attempted to run with the bad configuration." Scene steps 10 and 11.</div>
 
@@ -244,12 +244,12 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How is a Pod's DNS name built?</h4><p>"Kubernetes constructs DNS subdomains as follows": <code>&lt;object-name&gt;.&lt;service-name&gt;.&lt;namespace&gt;.svc.cluster.local</code>. So <code>tkb-sts-0.dullahan.default.svc.cluster.local</code>.
-      <code>cluster.local</code> is the cluster's DNS domain: "you can specify a custom address space when you build your cluster, but most use" this one. From the same Namespace, <code>tkb-sts-0.dullahan</code> is enough (search paths: lesson <a href="../03-networking/03-07-dns-troubleshooting.html">03-07</a>).</p></div>
+    <div class="card"><h4>How is a Pod's DNS name built?</h4><p>Four parts and a fixed ending: <code>&lt;object-name&gt;.&lt;service-name&gt;.&lt;namespace&gt;.svc.cluster.local</code>. So <code>tkb-sts-0.dullahan.default.svc.cluster.local</code>.
+      <code>cluster.local</code> is the cluster's DNS domain. It can be chosen when a cluster is built, but nearly all clusters keep this one. From the same Namespace, <code>tkb-sts-0.dullahan</code> is enough (search paths: lesson <a href="../03-networking/03-07-dns-troubleshooting.html">03-07</a>).</p></div>
     <div class="card"><h4>What is an SRV record?</h4><p>A DNS record that answers "which hosts offer this service, and on which port?". For a headless Service: one SRV record per ready Pod and named port, pointing at the Pod's own DNS name. The A records then give the IPs.</p></div>
     <div class="card"><h4>Why is the new Pod on the same node on kind?</h4><p>Its volume is a folder on that node, and the PV says so (lesson <a href="04-02-storage-hands-on.html">04-02</a>). The Pod can only go back there. With network storage, as in the book's GKE run, it can land on any node in the disk's zone.</p></div>
     <div class="card"><h4>Can I grow the volumes of a running StatefulSet?</h4><p>Grow each <b>claim</b> (<code>kubectl patch pvc webroot-tkb-sts-0 …</code>) if the class allows expansion; that is why the book's class has <code>allowVolumeExpansion: true</code>. The template itself cannot be edited: new Pods would still ask for the old size. Not on kind's local-path.</p></div>
-    <div class="card"><h4>Why did my scale-down do nothing?</h4><p>"Kubernetes puts scale-down operations on hold if any of the Pods are in a failed state. This protects the resiliency of the app and the integrity of any data." Fix the unhealthy Pod first.</p></div>
+    <div class="card"><h4>Why did my scale-down do nothing?</h4><p>Is one Pod unhealthy? Then the scale-down waits. Removing one more member from a cluster that has already lost one could cost you data. Fix the unhealthy Pod first.</p></div>
     <div class="card"><h4>Where does the data go when I delete everything?</h4><p>Pods: gone. Claims: still there, until you delete them (or the retention policy does). Volumes: by the class's reclaim policy, here <code>Delete</code>. On a cloud, forgotten claims are forgotten disks on the bill.</p></div>
   </div>
   <div class="callout">
@@ -276,7 +276,7 @@ webroot-tkb-sts-0   Bound    pvc-1146...f274   10Gi       RWO     flash         
 webroot-tkb-sts-1   Bound    pvc-3026...6bcb   10Gi       RWO     flash           70s
 webroot-tkb-sts-2   Bound    pvc-2ce7...e56d   10Gi       RWO     flash           40s</span></pre>
   <p class="muted small">The book's output, from GKE: about 30 seconds per replica, most of it waiting for a cloud disk to be created and attached. On kind each Pod takes a few seconds once the image is on the node.
-    Each claim "was created at the same time as one of the Pod replicas": look at the AGE column.</p>
+    Each claim is as old as its Pod: compare the AGE columns.</p>
   <div class="table-scroll">
     <table class="fields" style="min-width: 0">
       <tr><th>volumeClaimTemplate name</th><th>Pod name</th><th>PVC name</th></tr>
@@ -287,11 +287,11 @@ webroot-tkb-sts-2   Bound    pvc-2ce7...e56d   10Gi       RWO     flash         
   </div>
 
   <h3 id="dns">Test peer discovery</h3>
-  <p>Three Pods in the Namespace <code>default</code>, governed by <code>dullahan</code>, so three "fully qualified DNS names that are predictable and reliable":</p>
+  <p>Three Pods in the Namespace <code>default</code>, governed by <code>dullahan</code>, so there are three full DNS names, and you can write them down before the Pods exist:</p>
   <pre class="code">tkb-sts-0.dullahan.default.svc.cluster.local
 tkb-sts-1.dullahan.default.svc.cluster.local
 tkb-sts-2.dullahan.default.svc.cluster.local</pre>
-  <p>"It's the job of the headless Service to register these Pods and their IPs against the <code>dullahan.default.svc.cluster.local</code> name." The book tests it from a jump Pod that has the <code>dig</code> utility.</p>
+  <p>The headless Service puts them into DNS: a lookup of <code>dullahan.default.svc.cluster.local</code> returns all three Pods with their IPs. The book tests it from a jump Pod that has the <code>dig</code> utility.</p>
   <pre class="code"><span class="pr">$ </span>kubectl apply -f jump-pod.yml
 <span class="out">pod/jump-pod created</span>
 <span class="pr">$ </span>kubectl exec -it jump-pod -- bash
@@ -315,7 +315,7 @@ tkb-sts-1.dullahan.default.svc.cluster.local. 30 IN A 10.60.2.12
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Piece</th><th>What it tells you</th><th>Good to know</th></tr>
-      <tr><td>jump-pod.yml</td><td>a Pod "with the dig utility pre-installed"</td><td>The book does not print the file. Here: a Pod <code>jump-pod</code> with the image <code>registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7</code> (the DNS test image of the book's chapter 10) that sleeps.</td></tr>
+      <tr><td>jump-pod.yml</td><td>a Pod whose image contains <code>dig</code></td><td>The book does not print the file. Here: a Pod <code>jump-pod</code> with the image <code>registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7</code> (the DNS test image of the book's chapter 10) that sleeps.</td></tr>
       <tr><td>exec -it jump-pod -- bash</td><td>a shell in the Pod; the prompt changes</td><td>DNS questions must be asked from <b>inside</b> the cluster: the names exist only in cluster DNS.</td></tr>
       <tr><td>dig SRV &lt;name&gt;</td><td>asks for the SRV records of the Service's name</td><td>Use the full name with dig: it does not apply the search paths by default.</td></tr>
       <tr><td>QUESTION SECTION</td><td>what was asked: SRV records for <code>dullahan.default.svc.cluster.local</code></td><td></td></tr>
@@ -343,7 +343,7 @@ webroot-tkb-sts-1    Bound     pvc-d62c...v701   10Gi       RWO     flash       
 webroot-tkb-sts-2    Bound     pvc-2e2f...5f95   10Gi       RWO     flash          12h</span>
 <span class="pr">$ </span>kubectl describe pvc webroot-tkb-sts-2 | grep "Used By"
 <span class="out">Used By:       &lt;none&gt;</span></pre>
-  <p class="muted small">The book's output (your list also shows <code>jump-pod</code>). Kubernetes "deleted the one with the highest index ordinal", and "you still have 3 PVCs… scaling a StatefulSet down does not delete PVCs". All three show <code>Bound</code>; the third is used by nobody.</p>
+  <p class="muted small">The book's output (your list also shows <code>jump-pod</code>). The Pod with the highest number is gone. But there are still three claims: a scale-down leaves them alone. All three show <code>Bound</code>; the third is used by nobody.</p>
   <p>Now <code>replicas: 2</code> → <code>3</code> again, and re-post:</p>
   <pre class="code"><span class="pr">$ </span>kubectl apply -f sts.yml
 <span class="out">statefulset.apps/tkb-sts configured</span>
@@ -352,7 +352,7 @@ webroot-tkb-sts-2    Bound     pvc-2e2f...5f95   10Gi       RWO     flash       
 tkb-sts   3/3     12h</span>
 <span class="pr">$ </span>kubectl describe pod tkb-sts-2 | grep ClaimName
 <span class="out">    ClaimName:  webroot-tkb-sts-2</span></pre>
-  <p class="muted small">"The new Pod automatically connected to the correct volume." Windows: <code>Select-String -Pattern 'ClaimName'</code> instead of <code>grep ClaimName</code>. The imperative twin is <code>kubectl scale sts tkb-sts --replicas=2</code>; the book edits the file, so the file keeps saying what runs.</p>
+  <p class="muted small">The new Pod has the claim of the old one, and you did nothing for it. Windows: <code>Select-String -Pattern 'ClaimName'</code> instead of <code>grep ClaimName</code>. The imperative twin is <code>kubectl scale sts tkb-sts --replicas=2</code>; the book edits the file, so the file keeps saying what runs.</p>
 
   <h3 id="rollout">Roll out a new image <span class="muted small">(the book describes it; the commands are added here)</span></h3>
   <pre class="code"><span class="pr">$ </span>kubectl set image sts tkb-sts ctr-web=nginx:1.29       <span class="cm"># or: edit the image in sts.yml and apply</span>
@@ -395,9 +395,9 @@ tkb-sts-0   0/1     ContainerCreating   0           0s
 tkb-sts-0   1/1     Running             0           8s</span>
 <span class="pr">$ </span>kubectl describe pod tkb-sts-0 | grep ClaimName
 <span class="out">    ClaimName:  webroot-tkb-sts-0</span></pre>
-  <p class="muted small">The book's output. "This was a clean failure, and the StatefulSet controller immediately created the replacement Pod": the same name, and the original claim. "It worked."
-    On node failures the book repeats its theory: "a lot more complex… modern Kubernetes clusters are far better at automatically replacing Pods from failed nodes, whereas older versions require manual intervention.
-    This was to prevent Kubernetes from misdiagnosing transient events as catastrophic node failures." The details and today's numbers are in <a href="04-05-statefulset-theory.html#volumes">lesson 04-05</a>.</p>
+  <p class="muted small">The book's output. The Pod was gone for certain, so the controller made a new one at once: the same name, and the original claim.
+    A dead <b>node</b> is harder. From outside, a node that is only cut off for a moment looks the same as a dead one, so older versions left the decision to a person.
+    Newer ones replace such Pods much better by themselves. The details and today's numbers are in <a href="04-05-statefulset-theory.html#volumes">lesson 04-05</a>.</p>
 
   <h3 id="delete">Delete the StatefulSet</h3>
   <pre class="code"><span class="pr">$ </span>kubectl scale sts tkb-sts --replicas=0
@@ -407,8 +407,8 @@ tkb-sts-0   1/1     Running             0           8s</span>
 tkb-sts   0/0     13h</span>
 <span class="pr">$ </span>kubectl delete sts tkb-sts
 <span class="out">statefulset.apps "tkb-sts" deleted</span></pre>
-  <p class="muted small">"Kubernetes doesn't terminate Pods in order when you delete a StatefulSet. Therefore, if your applications are sensitive to ordered shutdown, you should scale the StatefulSet to zero before deleting it."
-    Then exec into the jump Pod and run the <code>dig</code> again: the ANSWER section is gone. Kubernetes "also deleted the SRV records from the cluster DNS".</p>
+  <p class="muted small">With this command all Pods stop at once, in no order. If your app needs an orderly stop, scale to 0 first, as here, and delete then.
+    Then exec into the jump Pod and run the <code>dig</code> again: the ANSWER section is gone. No Pods, no DNS records.</p>
 
   <h3 id="cleanup">Clean up</h3>
   <pre class="code"><span class="pr">$ </span>kubectl delete pod jump-pod
@@ -419,8 +419,8 @@ tkb-sts   0/0     13h</span>
 <span class="out">No resources found</span></pre>
   <div class="callout warn">
     <strong>The claims are the part that costs money</strong>
-    "The jump Pod, headless Service, volumes, and StorageClass still exist… Failure to do this will incur unexpected cloud costs." Deleting the PVCs "will delete the associated PVs and backend storage on the Google Cloud" (the class's policy is <code>Delete</code>).
-    "If you used your own StorageClass you should check your storage backend to confirm the external volumes also get deleted." On kind nothing is billed, but three folders stay on the nodes until the claims are deleted.
+    After the StatefulSet is gone, four things are left: the jump Pod, the headless Service, the volumes and the class. In a cloud, forgotten volumes stay on the bill. When you delete the PVCs, the PVs and the cloud disks go with them (the class's policy is <code>Delete</code>).
+    With a class of your own, look into the storage system itself: are the disks really gone? On kind nothing is billed, but three folders stay on the nodes until the claims are deleted.
     Delete the class last: after the claims that use it.
   </div>
 
@@ -742,19 +742,19 @@ ${S("ok", "No resources found")}`,
             wires: { ...links(true, true, true), "jump-dns": { label: "dig SRV", narrow: { label: "" } } },
             flows: [{ wire: "jump-dns", packet: "dns", count: 1, period: 2 }, { wire: "-jump-dns", packet: "dns", count: 1, period: 2, phase: 0.5 }] } },
         { name: "Scale down", title: "replicas: 2. The Pod goes, the claim stays",
-          body: ["Edit <code>sts.yml</code> to 2 replicas and apply. The Pod with the highest ordinal, <code>tkb-sts-2</code>, is terminated.", "<code>kubectl get pvc</code> still lists three Bound claims. <code>describe</code> on the third: <code>Used By: &lt;none&gt;</code>.", "\"Scaling a StatefulSet down does not delete PVCs.\""],
+          body: ["Edit <code>sts.yml</code> to 2 replicas and apply. The Pod with the highest ordinal, <code>tkb-sts-2</code>, is terminated.", "<code>kubectl get pvc</code> still lists three Bound claims. <code>describe</code> on the third: <code>Used By: &lt;none&gt;</code>.", "The claim is kept on purpose: the data may be needed again."],
           changes: [["-", "Pod <code>tkb-sts-2</code>"], ["~", "PVC <code>webroot-tkb-sts-2</code>: Bound, used by nobody"]],
           metrics: nums(2, 2, 3, "latest"), detail: DETAIL[5],
           state: { focus: ["kubectl", "api", "ctl", "v2"], nodes: { ...all(pod("Ready"), pod("Ready"), hide, vol(), vol(), vol("Used By: <none>")), jump: { hidden: false } }, wires: links(true, true, false),
             flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
         { name: "Scale up", title: "replicas: 3. Only a Pod is needed",
-          body: ["Back to 3 and apply. The controller creates <code>tkb-sts-2</code>. The claim with the matching name already exists, so nothing new is provisioned.", "<code>kubectl describe pod tkb-sts-2 | grep ClaimName</code> → <code>webroot-tkb-sts-2</code>.", "\"The new Pod automatically connected to the correct volume.\""],
+          body: ["Back to 3 and apply. The controller creates <code>tkb-sts-2</code>. The claim with the matching name already exists, so nothing new is provisioned.", "<code>kubectl describe pod tkb-sts-2 | grep ClaimName</code> → <code>webroot-tkb-sts-2</code>.", "Nobody had to tell the Pod which volume is its own: the name says it."],
           changes: [["+", "Pod <code>tkb-sts-2</code>, on the old claim"]],
           metrics: nums(3, 3, 3, "latest"), detail: DETAIL[6],
           state: { focus: ["ctl", "p2", "v2"], groups: { id2: { lit: true } }, nodes: { ...all(pod("Ready"), pod("Ready"), pod("Ready"), vol(), vol(), vol("reused")), jump: { hidden: false } }, wires: links(true, true, true),
             cycle: 6, flows: [{ wire: "c-p2", packet: "make", once: true, period: 1.4 }, { wire: "p2-v2", packet: "data", once: true, delay: 1.6, period: 1.2 }] } },
         { name: "Pod deleted", title: "Test a failure: delete tkb-sts-0",
-          body: ["<code>kubectl delete pod tkb-sts-0</code>, with a watch on the Pods: Terminating, then a new Pod Pending, ContainerCreating, Running.", "The same name. And <code>grep ClaimName</code> shows the original claim, <code>webroot-tkb-sts-0</code>.", "The book: \"a clean failure, and the StatefulSet controller immediately created the replacement Pod\"."],
+          body: ["<code>kubectl delete pod tkb-sts-0</code>, with a watch on the Pods: Terminating, then a new Pod Pending, ContainerCreating, Running.", "The same name. And <code>grep ClaimName</code> shows the original claim, <code>webroot-tkb-sts-0</code>.", "The API server knew that the Pod was gone, so the controller did not have to wait."],
           changes: [["-", "the old Pod <code>tkb-sts-0</code>"], ["+", "a new <code>tkb-sts-0</code>, same claim"]],
           metrics: nums(3, 3, 3, "latest"), detail: DETAIL[7],
           state: { focus: ["ctl", "p0", "v0"], groups: { id0: { lit: true } }, nodes: { ...all(pod("new Pod", "spec"), pod("Ready"), pod("Ready"), vol("same claim")), jump: { hidden: false } }, wires: links(true, true, true),

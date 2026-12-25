@@ -79,16 +79,16 @@
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
     <div class="card"><h4>The problem before</h4><p>Images run as root by default, runtimes hand out a default set of privileges, and Kubernetes accepts any Pod spec RBAC lets you create. Each team had to know a dozen fields, and one forgotten field was a path to the node.</p></div>
-    <div class="card"><h4>Why it was built</h4><p>The book: "Pod Security Standards (PSS) are policies that specify required Pod security settings" and "Pod Security Admission (PSA) enforces one or more PSS policies when Pods are created". Together: "effective centralized enforcement of Pod security". They replaced PodSecurityPolicy, which was powerful but so confusing that it was removed in Kubernetes 1.25.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Two parts that belong together. The <b>Pod Security Standards</b> (PSS) say which settings a Pod must have. <b>Pod Security Admission</b> (PSA) checks each new Pod against them. So one place looks after the whole cluster. They replaced PodSecurityPolicy, which was powerful but so confusing that it was removed in Kubernetes 1.25.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>A <code>Forbidden: violates PodSecurity</code> error the first time you deploy into a hardened Namespace; warnings from <code>kubectl apply</code>; the <code>securityContext</code> block in every well-kept Helm chart; managed clusters that enforce <code>baseline</code> for you.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="protecting-pods">3. Protecting Pods: four settings in <code>securityContext</code></h2>
-  <p>The book's four: "Preventing processes from running as root · Dropping capabilities · Filtering syscalls · Preventing privilege escalation". Its reminder: "a Pod is just an execution environment for one or more containers. Some of the terminology used will refer to Pods and containers interchangeably, but usually we will mean container."</p>
+  <p>The book's four: no root process, fewer capabilities, fewer syscalls, no way to gain rights later. All four protect against what a <b>container</b> does. The Pod is only the wrapping around it, even when people say "Pod security".</p>
 
   <h3 id="non-root">1. Do not run processes as root</h3>
-  <p>"The root user is the most powerful user on a Linux system and is always User ID 0 (UID 0)." Root in the container has "full access to the container", and worse: "the root user of a container sometimes has unrestricted root access to the host system as well."</p>
+  <p>On Linux, root is the user with the number 0 (UID 0), and it may do everything. Root in a container owns the whole container. In some setups it is worse: that root is also root on the node.</p>
   <div class="formula wrap rule" id="uid-rule">
     <span class="eq">the process runs as: <span class="s-spec" data-sym="ctr">container <code>runAsUser</code></span> → else <span class="s-spec" data-sym="pod">Pod <code>runAsUser</code></span> → else <span class="s-workload" data-sym="img">the image's <code>USER</code></span> → else <span class="s-fail" data-sym="root">root (UID 0)</span></span>
   </div>
@@ -98,7 +98,7 @@
 <span class="k">metadata</span>:
   <span class="k">name</span>: demo
 <span class="k">spec</span>:
-  <span class="k">securityContext</span>:      <span class="cm"># &lt;&lt;==== Applies to all containers in this Pod</span>
+  <span class="k">securityContext</span>:      <span class="cm"># &lt;&lt;==== counts for every container</span>
     <span class="k">runAsUser</span>: 1000     <span class="cm"># &lt;&lt;==== Non-root user</span>
   <span class="k">containers</span>:
   - <span class="k">name</span>: demo
@@ -108,20 +108,20 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Field</th><th>Level</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
-      <tr><td>runAsUser: 1000</td><td>Pod and container</td><td>the UID of the container's first process</td><td>the image's <code>USER</code>; root if the image names none</td><td>The Pod-level value "applies to all containers in this Pod"; a container's own value "overrides the Pod-level setting". The UID needs no entry in the image's <code>/etc/passwd</code>, but the app's files must be readable by it.</td></tr>
+      <tr><td>runAsUser: 1000</td><td>Pod and container</td><td>the UID of the container's first process</td><td>the image's <code>USER</code>; root if the image names none</td><td>A value at the Pod level counts for every container; a container's own value wins over it. The UID needs no entry in the image's <code>/etc/passwd</code>, but the app's files must be readable by it.</td></tr>
       <tr><td>runAsNonRoot: true</td><td>Pod and container</td><td>the kubelet refuses to start the container if it would run as UID 0</td><td>false</td><td>A check, not a setting: it changes no UID. With an image whose <code>USER</code> is a name or missing, the container fails with <code>CreateContainerConfigError</code> (break-it B). Not in the book; required by the <code>restricted</code> standard.</td></tr>
       <tr><td>runAsGroup: 3000</td><td>Pod and container</td><td>the primary group ID of the process</td><td>the image's; else 0</td><td>Not in the book.</td></tr>
       <tr><td>fsGroup: 2000</td><td>Pod only</td><td>volumes are made writable for this group, and the process gets it as an extra group</td><td>none</td><td>Not in the book. The usual fix for "permission denied" on a volume after switching to non-root.</td></tr>
     </table>
   </div>
-  <p class="muted small">The book: "the runAsUser property is one of many settings that fall under the category of PodSecurityContext". The image <code>example.io/simple:1.0</code> is the book's placeholder, not a real image.</p>
+  <p class="muted small"><code>runAsUser</code> is one field of many: in the API, the whole block is called PodSecurityContext. The image <code>example.io/simple:1.0</code> is the book's placeholder, not a real image.</p>
   <div class="grid">
-    <div class="card"><h4>Same UID, different Pods</h4><p>The book's warning: two Pods with the same <code>runAsUser</code> "run with the same security context and potentially have access to the same resources". Fine for replicas of one app. For different apps on a shared volume: "data corruption", and "a compromised container tampering with a dataset it shouldn't have access to".</p></div>
-    <div class="card"><h4>The book's two ways out</h4><p>"Maintaining a map of UID usage": a list of which app owns which UID, so that none collide. Or <b>user namespaces</b>, where the kernel does the separating for you (next card).</p></div>
+    <div class="card"><h4>Same UID, different Pods</h4><p>The book's warning: for the kernel, two Pods with the same <code>runAsUser</code> are the same user, so one may reach the files of the other. Fine for replicas of one app. For different apps on a shared volume, one app can damage the other's data, by accident or because someone broke into it.</p></div>
+    <div class="card"><h4>The book's two ways out</h4><p>Keep a list of which app owns which UID, so that none collide. Or <b>user namespaces</b>, where the kernel does the separating for you (next card).</p></div>
     <div class="card comp c-plumbing">
       <h4>User namespaces <code>spec.hostUsers: false</code></h4>
       <dl class="q5">
-        <dt>What</dt><dd>"A Linux kernel technology that allows a process to run as root within a container but run as a different user outside the container."</dd>
+        <dt>What</dt><dd>A Linux feature that gives one process two user numbers: 0 (root) inside the container, and some harmless number outside, on the node.</dd>
         <dt>Why built</dt><dd>Some software insists on UID 0. And a non-root UID in a container is still the <b>same</b> UID on the node. With a user namespace, container UIDs 0–65535 are mapped to a range of high, unprivileged host UIDs, different for every Pod.</dd>
         <dt>Where</dt><dd>One line in the Pod spec: <code>hostUsers: false</code>. Linux nodes only.</dd>
         <dt>How</dt><dd>The kubelet picks a free range per Pod. Capabilities the container holds count only inside its namespace: root in there cannot load a kernel module or touch files owned by real root.</dd>
@@ -129,11 +129,11 @@
       </dl>
     </div>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book: "you should check if it is fully-supported by your version of Kubernetes and your container runtime." In early 2024 user namespaces were alpha. They became beta and on by default in Kubernetes 1.33, and are <b>stable since Kubernetes 1.36</b>. They need a Linux kernel 6.3 or newer (ID-mapped mounts for tmpfs, which Secrets and tokens use), containerd 2.0+ or CRI-O 1.25+, and runc 1.2+ or crun 1.9+.
+  <div class="book-vs"><b>The book; today</b> The book tells you to check first if your Kubernetes version and your runtime can do it. In early 2024 user namespaces were alpha. They became beta and on by default in Kubernetes 1.33, and are <b>stable since Kubernetes 1.36</b>. They need a Linux kernel 6.3 or newer (ID-mapped mounts for tmpfs, which Secrets and tokens use), containerd 2.0+ or CRI-O 1.25+, and runc 1.2+ or crun 1.9+.
     Pod Security Standards know about it: for a Pod with <code>hostUsers: false</code>, the <code>runAsNonRoot</code> and <code>runAsUser</code> checks are skipped, because root in that Pod is not root on the node.</div>
 
   <h3 id="capabilities">2. Drop capabilities</h3>
-  <p>"While most applications don't need the complete set of root capabilities, they usually require more capabilities than a typical non-root user." Linux splits root's power into more than 30 separate <b>capabilities</b>: the book's examples are <code>SYS_TIME</code> ("allows a user to set the system clock") and <code>NET_ADMIN</code> (network operations "such as modifying the local routing table and configuring local interfaces"). "The root user holds every capability and is, therefore, extremely powerful."</p>
+  <p>An app seldom needs all of root's power. But it may need one piece of it, which an ordinary user does not have. Linux splits root's power into more than 30 separate <b>capabilities</b>: the book's examples are <code>SYS_TIME</code> (change the machine's clock) and <code>NET_ADMIN</code> (change routes and network interfaces). Root has all of them. That is what makes root so strong.</p>
   <p class="code-label">the book's manifest: add two capabilities</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Pod
@@ -154,28 +154,28 @@
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>The book's method</h4><p>Run the app "in a test environment with all capabilities dropped. This causes the application to fail and log messages about the missing permissions. You map those permissions to capabilities, add them to the application's Pod spec, and run the application again. You rinse and repeat".</p></div>
-    <div class="card"><h4>Its two warnings</h4><p>"You must perform extensive testing of each application": an edge case you missed "can crash your application in production". And "every application revision requires the same extensive testing". So you need "testing procedures and production release processes that can handle all of this."</p></div>
-    <div class="card"><h4>Runtime defaults</h4><p>"Many container runtimes implement a set of sensible defaults that allow most processes to run without leaving all the doors open." They are "better than nothing", but "often not good enough for production environments". A non-root process holds no capabilities at all unless files grant them, which is one more reason to run as non-root.</p></div>
+    <div class="card"><h4>The book's method</h4><p>On a test system, take away <b>all</b> capabilities and start the app. It fails, and its log says what it was not allowed to do. Find the capability for that, add it to the Pod spec, start again. Repeat until the app runs.</p></div>
+    <div class="card"><h4>Its two warnings</h4><p>Test every function of the app: a rare case that you did not try will fail later, in production. And do it again for every new version, because a new version can need other capabilities. Your tests and your release process must have room for this.</p></div>
+    <div class="card"><h4>Runtime defaults</h4><p>A container runtime already removes the most dangerous capabilities by itself, and most programs still run. That is a useful start, but for production the book wants more. A non-root process holds no capabilities at all unless files grant them, which is one more reason to run as non-root.</p></div>
   </div>
 
   <h3 id="seccomp">3. Filter syscalls: seccomp</h3>
-  <p>"The way an application asks the Linux kernel to perform an operation is by issuing a syscall. seccomp lets you control which syscalls a particular container can make to the host kernel." A capability is a broad permission; a seccomp profile is a list of the exact kernel calls allowed. "Seccomp went GA in Kubernetes 1.19."</p>
+  <p>A program cannot open a file or a connection alone. It asks the kernel, and each such request is a <b>syscall</b>. seccomp is a filter for them, set per container: these are allowed, those are not. A capability is a broad permission; a seccomp profile is a list of the exact kernel calls allowed. It is stable since Kubernetes 1.19.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's four profiles</th><th>What it does</th><th>How you write it today: <code>securityContext.seccompProfile</code></th></tr>
-      <tr><td>1. Non-blocking</td><td>"Allows a Pod to run, but records every syscall to an audit log you can use to create a custom profile."</td><td><code>type: Localhost</code> + <code>localhostProfile: profiles/audit.json</code>, a file whose default action is <code>SCMP_ACT_LOG</code></td></tr>
-      <tr><td>2. Blocking</td><td>"Blocks all syscalls. It's extremely secure but prevents a Pod from doing anything useful."</td><td><code>type: Localhost</code> with a file whose default action is <code>SCMP_ACT_ERRNO</code> and no allowed calls</td></tr>
-      <tr><td>3. Runtime Default</td><td>"Forces a Pod to use the seccomp profile defined by its container runtime. This is a common place to start". Such profiles are "a balance of usable and secure" and "thoroughly tested".</td><td><code>type: RuntimeDefault</code></td></tr>
-      <tr><td>4. Custom</td><td>"A profile that only allows the syscalls your application needs in order to run. Everything else is blocked." Built from the log of profile 1. "The preferred approach from a security perspective"; the danger is an edge case missed in testing.</td><td><code>type: Localhost</code> + <code>localhostProfile: profiles/my-app.json</code>: default <code>SCMP_ACT_ERRNO</code>, plus a list with <code>SCMP_ACT_ALLOW</code></td></tr>
+      <tr><td>1. Non-blocking</td><td>Nothing is stopped, but every syscall is written to the audit log. From that log you can later write your own profile.</td><td><code>type: Localhost</code> + <code>localhostProfile: profiles/audit.json</code>, a file whose default action is <code>SCMP_ACT_LOG</code></td></tr>
+      <tr><td>2. Blocking</td><td>No syscall is allowed. Nothing could be safer, and nothing works.</td><td><code>type: Localhost</code> with a file whose default action is <code>SCMP_ACT_ERRNO</code> and no allowed calls</td></tr>
+      <tr><td>3. Runtime Default</td><td>The Pod gets the profile that the container runtime brings along. A good first step: these profiles have been tested a lot, stop the dangerous calls, and leave normal programs alone.</td><td><code>type: RuntimeDefault</code></td></tr>
+      <tr><td>4. Custom</td><td>Your own list: the syscalls that this app uses, and no others. Built from the log of profile 1. The safest that still works; the danger is an edge case missed in testing.</td><td><code>type: Localhost</code> + <code>localhostProfile: profiles/my-app.json</code>: default <code>SCMP_ACT_ERRNO</code>, plus a list with <code>SCMP_ACT_ALLOW</code></td></tr>
       <tr><td>(not in the book's list)</td><td>no filter at all</td><td><code>type: Unconfined</code>: the default when nothing is set and the kubelet does not default it</td></tr>
     </table>
   </div>
   <div class="book-vs"><b>The book; today</b> The book describes four "profiles". The API has three <b>types</b>: <code>Unconfined</code>, <code>RuntimeDefault</code> and <code>Localhost</code>; the book's non-blocking, blocking and custom profiles are all <code>Localhost</code> files with different contents, kept on every node under the kubelet's <code>seccomp</code> folder (<code>/var/lib/kubelet/seccomp/</code>).
-    The book also says: "Starting from Kubernetes 1.27, all containers inherit a default seccomp profile from the container runtime … This requires the <code>--seccomp-default</code> on every kubelet." Still exactly so: the kubelet option <code>seccompDefault</code> is stable since 1.27 and <b>opt-in per node</b>. Without it, a Pod that sets nothing runs <code>Unconfined</code>. Privileged containers always run <code>Unconfined</code>.</div>
+    The book also says: since 1.27, containers get the runtime's default profile without asking, if every kubelet runs with <code>--seccomp-default</code>. Still exactly so: the kubelet option <code>seccompDefault</code> is stable since 1.27 and <b>opt-in per node</b>. Without it, a Pod that sets nothing runs <code>Unconfined</code>. Privileged containers always run <code>Unconfined</code>.</div>
 
   <h3 id="escalation">4. Prevent privilege escalation</h3>
-  <p>"The only way to create a new process in Linux is for one process to clone itself and then load new instructions onto the new process": parent and child. "By default, Linux allows a child process to claim more privileges than its parent", for example by running a file marked set-user-ID root (<code>sudo</code>, <code>su</code>, <code>ping</code> on old systems). For containers that is dangerous: "their security configurations are defined against their initial configuration and not against potentially escalated privileges."</p>
+  <p>A new process on Linux begins as a copy of an old one (its parent) and then loads another program. And the child may end up with <b>more</b> rights than the parent, for example by running a file marked set-user-ID root (<code>sudo</code>, <code>su</code>, <code>ping</code> on old systems). For containers that is dangerous: you set the limits for the rights the container starts with, not for rights it picks up later.</p>
   <p class="code-label">the book's manifest</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Pod
@@ -233,29 +233,29 @@
       <h4>Pod Security Standards <code>PSS</code></h4>
       <dl class="q5">
         <dt>What</dt><dd>Three fixed policies, each a list of Pod fields and the values allowed: <code>privileged</code>, <code>baseline</code>, <code>restricted</code>.</dd>
-        <dt>Why built</dt><dd>So "secure Pod" means the same thing in every cluster and every tool: one vocabulary, "maintained and kept up-to-date by the community".</dd>
+        <dt>Why built</dt><dd>So "secure Pod" means the same thing in every cluster and every tool: one vocabulary, which the Kubernetes project keeps current.</dd>
         <dt>Where</dt><dd>A document of the Kubernetes project. Enforced by PSA, or by any policy engine that implements the same lists.</dd>
         <dt>How</dt><dd>Each level contains the one before it: <code>restricted</code> = everything of <code>baseline</code> plus more.</dd>
-        <dt>Not for</dt><dd>Your own rules. The book: "you cannot tweak or modify any of these policies, and you cannot import others or create your own."</dd>
+        <dt>Not for</dt><dd>Your own rules. The three levels are fixed: you can choose one, but not change it or add a fourth.</dd>
       </dl>
     </div>
     <div class="card comp c-plumbing">
       <h4>Pod Security Admission <code>PSA</code></h4>
       <dl class="q5">
-        <dt>What</dt><dd>The built-in admission controller that checks every new Pod against a PSS level. "It works at the Namespace level and is implemented as a validating admission controller."</dd>
+        <dt>What</dt><dd>The built-in admission controller that checks every new Pod against a PSS level. You switch it on per Namespace. It is a <b>validating</b> controller: it can refuse a Pod, not repair it.</dd>
         <dt>Why built</dt><dd>To replace PodSecurityPolicy with something anyone can use: no extra objects, no RBAC puzzle, one label on a Namespace.</dd>
         <dt>Where</dt><dd>Inside every API server, on by default, stable since Kubernetes 1.25. Nothing to install.</dd>
         <dt>How</dt><dd>It reads the Namespace's <code>pod-security.kubernetes.io/…</code> labels and, per mode, rejects, warns or records.</dd>
-        <dt>Not for</dt><dd>Changing Pods ("validating … cannot modify Pods"), or Pods that already run ("cannot have any impact on running Pods").</dd>
+        <dt>Not for</dt><dd>Repairing Pods (it can only refuse), or Pods that already run (it never sees them again).</dd>
       </dl>
     </div>
   </div>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Level</th><th>The book</th><th>What it forbids</th><th>For</th></tr>
-      <tr><td><code>privileged</code></td><td>"a wide-open allow-all policy"</td><td>nothing</td><td>system components that must touch the node: the network plugin, storage drivers, <code>kube-proxy</code> (the Namespace <code>kube-system</code>)</td></tr>
-      <tr><td><code>baseline</code></td><td>"implements sensible defaults. It's more secure than the privileged policy but less secure than restricted"</td><td>the known ways out: <code>privileged</code>, host namespaces, <code>hostPath</code>, host ports, capabilities beyond the default set, <code>Unconfined</code> seccomp or AppArmor, unsafe sysctls, non-default <code>/proc</code> mounts and SELinux types</td><td>almost every ordinary app, unchanged. Running as root is still allowed</td></tr>
-      <tr><td><code>restricted</code></td><td>"the gold standard that implements the current Pod security best practices. Be warned though, it's highly restricted, and lots of Pods will fail to meet its strict requirements"</td><td>baseline, plus: must set <code>runAsNonRoot: true</code>, <code>allowPrivilegeEscalation: false</code>, <code>capabilities.drop: ["ALL"]</code> (add back only <code>NET_BIND_SERVICE</code>), <code>seccompProfile.type: RuntimeDefault</code> or <code>Localhost</code>; only these volume types: configMap, csi, downwardAPI, emptyDir, ephemeral, persistentVolumeClaim, projected, secret</td><td>apps you have hardened. The target for everything you write yourself</td></tr>
+      <tr><td><code>privileged</code></td><td>no rules at all</td><td>nothing</td><td>system components that must touch the node: the network plugin, storage drivers, <code>kube-proxy</code> (the Namespace <code>kube-system</code>)</td></tr>
+      <tr><td><code>baseline</code></td><td>the middle level: it closes the well-known holes and leaves normal apps alone</td><td>the known ways out: <code>privileged</code>, host namespaces, <code>hostPath</code>, host ports, capabilities beyond the default set, <code>Unconfined</code> seccomp or AppArmor, unsafe sysctls, non-default <code>/proc</code> mounts and SELinux types</td><td>almost every ordinary app, unchanged. Running as root is still allowed</td></tr>
+      <tr><td><code>restricted</code></td><td>the strictest level: everything that is good practice today. Expect many existing Pods to fail it</td><td>baseline, plus: must set <code>runAsNonRoot: true</code>, <code>allowPrivilegeEscalation: false</code>, <code>capabilities.drop: ["ALL"]</code> (add back only <code>NET_BIND_SERVICE</code>), <code>seccompProfile.type: RuntimeDefault</code> or <code>Localhost</code>; only these volume types: configMap, csi, downwardAPI, emptyDir, ephemeral, persistentVolumeClaim, projected, secret</td><td>apps you have hardened. The target for everything you write yourself</td></tr>
     </table>
   </div>
   <div class="formula wrap rule" id="pss-rule">
@@ -266,9 +266,9 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Mode</th><th>The book</th><th>What you see</th></tr>
-      <tr><td><code>enforce</code></td><td>"Rejects Pods if they violate the policy"</td><td><code>Error from server (Forbidden): … violates PodSecurity "baseline:latest": …</code>. Applied to <b>Pods only</b>: a Deployment with a violating template is accepted, and its ReplicaSet then fails to create the Pods.</td></tr>
-      <tr><td><code>warn</code></td><td>"Allows violating Pods to be created but issues a user-facing warning"</td><td>a <code>Warning: would violate PodSecurity …</code> line from <code>kubectl</code>. Also shown for Deployments, Jobs and other workload objects, so you see it at apply time.</td></tr>
-      <tr><td><code>audit</code></td><td>"Allows violating Pods to be created but logs an audit event"</td><td>an annotation on the request's entry in the API audit log (lesson <a href="05-10-isolation-iam-audit.html">05-10</a>). Nothing in the terminal. Useless if auditing is off.</td></tr>
+      <tr><td><code>enforce</code></td><td>the Pod is refused</td><td><code>Error from server (Forbidden): … violates PodSecurity "baseline:latest": …</code>. Applied to <b>Pods only</b>: a Deployment with a violating template is accepted, and its ReplicaSet then fails to create the Pods.</td></tr>
+      <tr><td><code>warn</code></td><td>the Pod is created, and the person who sent it sees a warning</td><td>a <code>Warning: would violate PodSecurity …</code> line from <code>kubectl</code>. Also shown for Deployments, Jobs and other workload objects, so you see it at apply time.</td></tr>
+      <tr><td><code>audit</code></td><td>the Pod is created, and a note goes into the audit log</td><td>an annotation on the request's entry in the API audit log (lesson <a href="05-10-isolation-iam-audit.html">05-10</a>). Nothing in the terminal. Useless if auditing is off.</td></tr>
     </table>
   </div>
   <pre class="code">pod-security.kubernetes.io/warn: baseline</pre>
@@ -276,20 +276,20 @@
     <table class="fields">
       <tr><th>Part</th><th>Values</th><th>Good to know</th></tr>
       <tr><td>prefix</td><td>"always <code>pod-security.kubernetes.io</code>"</td><td>A label on the <b>Namespace</b>, not on the Pod.</td></tr>
-      <tr><td>mode</td><td>"one of <code>warn</code>, <code>audit</code>, or <code>enforce</code>"</td><td>Up to three labels per Namespace, each with its own level.</td></tr>
-      <tr><td>policy (the label's value)</td><td>"always one of <code>privileged</code>, <code>baseline</code> or <code>restricted</code>"</td><td>A misspelled level is rejected when you set the label.</td></tr>
+      <tr><td>mode</td><td><code>warn</code>, <code>audit</code> or <code>enforce</code></td><td>Up to three labels per Namespace, each with its own level.</td></tr>
+      <tr><td>policy (the label's value)</td><td>the level: <code>privileged</code>, <code>baseline</code> or <code>restricted</code></td><td>A misspelled level is rejected when you set the label.</td></tr>
       <tr><td><code>…/&lt;mode&gt;-version</code> (a second label)</td><td>a Kubernetes minor version such as <code>v1.37</code>, or <code>latest</code></td><td>Not in the book. Pins the standard as it was in that release, so that a cluster upgrade cannot start rejecting your Pods. Default <code>latest</code>: that is the <code>:latest</code> in the error message <code>"baseline:latest"</code>.</td></tr>
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>The book's rollout order</h4><p>1. "Configure every Namespace with at least the baseline policy configured to either warn or audit": collect "which Pods are failing the policy and why". 2. "Enforce the baseline policy and start warning and auditing on the restricted policy." 3. Fix the apps, then enforce restricted.</p></div>
-    <div class="card"><h4>Unlabeled = a gap</h4><p>"Any Namespaces without a Pod Security configuration are a gap in your security configuration, and you should attach a policy as soon as possible, even if it's only warning and auditing." A Namespace with no labels gets the cluster default, which is <code>privileged</code> for all three modes unless an admin changed it.</p></div>
+    <div class="card"><h4>The book's rollout order</h4><p>1. Every Namespace gets at least <code>baseline</code>, in the mode <code>warn</code> or <code>audit</code>. Nothing breaks, and you learn which Pods would fail, and why. 2. Set <code>baseline</code> to <code>enforce</code>, and <code>restricted</code> to <code>warn</code> and <code>audit</code>. 3. Fix the apps, then enforce restricted.</p></div>
+    <div class="card"><h4>Unlabeled = a gap</h4><p>A Namespace without these labels is an open door. Give it a level soon, even if it only warns at first. A Namespace with no labels gets the cluster default, which is <code>privileged</code> for all three modes unless an admin changed it.</p></div>
     <div class="card"><h4>A cluster-wide default</h4><p>Not in the book: the API server's admission configuration file (<code>--admission-control-config-file</code>, kind: <code>PodSecurityConfiguration</code>) sets the default levels for unlabeled Namespaces and lists <b>exemptions</b>: user names, RuntimeClass names and Namespaces that are never checked.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="hands-on">5. Hands-on: the book's PSA lab</h2>
-  <p>The book's plan, seven steps: 1. "Create a Namespace called psa-test" · 2. "Apply a label to enforce the baseline PSS policy" · 3. "Attempt to deploy a Pod that runs a privileged container (will fail)" · 4. "Modify the Pod to conform to the PSS policy and re-deploy it (will work)" · 5. "Test the potential impact of switching to the restricted policy" · 6. "Switch to the restricted policy" · 7. "Test any impact on existing Pods". It then shows several modes on one Namespace. The file <code>psa-pod.yml</code> is in the <code>psa</code> folder of the book's repository.</p>
+  <p>The book's plan, seven steps: 1. make the Namespace <code>psa-test</code> · 2. label it: enforce <code>baseline</code> · 3. try a privileged Pod: it is refused · 4. repair the Pod and try again: it runs · 5. ask what <code>restricted</code> would break · 6. switch to <code>restricted</code> · 7. see what happens to the Pod that already runs. It then shows several modes on one Namespace. The file <code>psa-pod.yml</code> is in the <code>psa</code> folder of the book's repository.</p>
   <h3 id="psa-ns">Steps 1–2: a Namespace that enforces baseline</h3>
   <pre class="code"><span class="pr">$ </span>kubectl create ns psa-test
 <span class="out">namespace/psa-test created</span>
@@ -308,7 +308,7 @@ Status:        Active</span></pre>
       <tr><td>kubectl create ns psa-test</td><td>a new, empty Namespace (lesson <a href="../02-workloads/02-05-namespaces.html">02-05</a>)</td><td>No labels of its own yet: at this moment it accepts any Pod.</td></tr>
       <tr><td>kubectl label ns psa-test KEY=VALUE</td><td>adds a label to the Namespace object</td><td>Needs the right to update Namespaces. Whoever may relabel a Namespace may switch its policy off: guard that permission.</td></tr>
       <tr><td>--overwrite</td><td>replaces the label if it exists</td><td>Without it, changing an existing label fails: <code>'pod-security.kubernetes.io/enforce' already has a value (baseline), and --overwrite is false</code>.</td></tr>
-      <tr><td>pod-security.kubernetes.io/enforce=baseline</td><td>"prevent the creation of any new Pods violating the baseline PSS policy"</td><td>On the command line the label is written <code>key=value</code>; in YAML <code>key: value</code>.</td></tr>
+      <tr><td>pod-security.kubernetes.io/enforce=baseline</td><td>from now on, a new Pod in this Namespace must pass <code>baseline</code></td><td>On the command line the label is written <code>key=value</code>; in YAML <code>key: value</code>.</td></tr>
       <tr><td>kubectl describe ns psa-test</td><td>shows the labels</td><td><code>kubernetes.io/metadata.name</code> is set on every Namespace by Kubernetes itself. Also: <code>kubectl get ns psa-test --show-labels</code>.</td></tr>
     </table>
   </div>
@@ -319,7 +319,7 @@ Status:        Active</span></pre>
 <span class="k">kind</span>: Pod
 <span class="k">metadata</span>:
   <span class="k">name</span>: psa-pod
-  <span class="k">namespace</span>: psa-test      <span class="cm"># &lt;&lt;==== Deploy it to the new psa-test Namespace</span>
+  <span class="k">namespace</span>: psa-test      <span class="cm"># &lt;&lt;==== goes into psa-test</span>
 <span class="k">spec</span>:
   <span class="k">containers</span>:
   - <span class="k">name</span>: psa-ctr
@@ -365,13 +365,13 @@ psa-pod   1/1      Running       0          3m9s</span></pre>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
-      <tr><td>--dry-run=server</td><td>sends the request to the API server, which runs admission and validation and then <b>does not store</b> the change</td><td>"Using this flag will not apply the policy." The label is unchanged afterwards. (<code>--dry-run=client</code> would never reach the server, so no warnings.) The last output line is example output; the book snips it.</td></tr>
+      <tr><td>--dry-run=server</td><td>sends the request to the API server, which runs admission and validation and then <b>does not store</b> the change</td><td>So it is only a question, not a change. The label is unchanged afterwards. (<code>--dry-run=client</code> would never reach the server, so no warnings.) The last output line is example output; the book snips it.</td></tr>
       <tr><td>Warning: existing pods … violate the new PodSecurity enforce level</td><td>when a Namespace's <code>enforce</code> label changes, PSA checks the Pods already in it and reports</td><td>A report only.</td></tr>
       <tr><td>allowPrivilegeEscalation != false</td><td rowspan="4">the four things <code>restricted</code> demands and <code>psa-pod</code> does not set</td><td>→ <code>allowPrivilegeEscalation: false</code></td></tr>
       <tr><td>unrestricted capabilities</td><td>→ <code>capabilities.drop: ["ALL"]</code></td></tr>
       <tr><td>runAsNonRoot != true</td><td>→ <code>runAsNonRoot: true</code> (and an image or <code>runAsUser</code> that is not root)</td></tr>
       <tr><td>seccompProfile</td><td>→ <code>seccompProfile.type: RuntimeDefault</code></td></tr>
-      <tr><td>psa-pod … Running</td><td>the old Pod is untouched</td><td>"PSA runs as an admission controller and, therefore, only acts on the creation and modification of Pods." If this Pod is ever deleted, it cannot be created again as it is.</td></tr>
+      <tr><td>psa-pod … Running</td><td>the old Pod is untouched</td><td>Admission looks only at requests that create or change something. A Pod that already runs sends no such request. If this Pod is ever deleted, it cannot be created again as it is.</td></tr>
     </table>
   </div>
 
@@ -380,7 +380,7 @@ psa-pod   1/1      Running       0          3m9s</span></pre>
     pod-security.kubernetes.io/enforce=baseline \
     pod-security.kubernetes.io/warn=restricted \
     pod-security.kubernetes.io/audit=restricted</pre>
-  <p>"They enforce the baseline policy, and warn and audit against the restricted policy. This is a good way to implement the baseline policy and prepare for restricted." Every <code>kubectl apply</code> into the Namespace now tells its author what <code>restricted</code> would reject, and nothing breaks yet. The book: "run a <code>kubectl describe ns psa-test</code> command to ensure the labels were applied."</p>
+  <p>Two levels at once: <code>baseline</code> is the rule, <code>restricted</code> is only a hint. So you are safe today and see what is still to do for the stricter level. Every <code>kubectl apply</code> into the Namespace now tells its author what <code>restricted</code> would reject, and nothing breaks yet. Check the labels with <code>kubectl describe ns psa-test</code>.</p>
   <p class="code-label">the same as a manifest (not in the book): labels are part of the Namespace object, so keep them in Git</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Namespace
@@ -425,7 +425,7 @@ web    0/1     CreateContainerConfigError   0          12s</span>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="alternatives">6. When PSA is not enough</h2>
-  <p>The book: "PSS and PSA have limitations. These include being implemented as a validating admission controller and being unable to modify, import, or create your own policies." If you need more, it names three third-party tools: "OPA Gatekeeper · Kubewarden · Kyverno. Others also exist."</p>
+  <p>PSA has two limits. It only validates, so it cannot repair a Pod. And its three levels are all there is: no changes, no rules of your own. If you need more, the book names three tools from other projects: OPA Gatekeeper, Kubewarden and Kyverno.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Tool</th><th>Policies are written in</th><th>Can it change (mutate) objects?</th><th>Install</th></tr>
@@ -669,7 +669,7 @@ psa-pod   1/1      ${S("ok", "Running")}       0          3m9s      ${S("sys", "
           state: { focus: ["ctr", "kernel"], nodes: { psa: { badge: "restricted", badgeTone: "actual" }, ctr: { badge: "uid 0 inside", badgeTone: "plumbing" }, kernel: { badge: "sees uid 458752", badgeTone: "actual" } },
             flows: [{ wire: "ctr-kernel", packet: "ok", count: 1, period: 2.8 }] } },
         { name: "Gap", tag: "problem", title: "Break it: the Namespace nobody labeled",
-          body: ["The attacker reads the error message, shrugs, and removes one line: <code>namespace: psa-test</code>.", "The same privileged Pod now goes to <code>default</code>. That Namespace has no Pod Security labels, so nothing is checked.", "The book: \"Any Namespaces without a Pod Security configuration are a gap in your security configuration.\""],
+          body: ["The attacker reads the error message, shrugs, and removes one line: <code>namespace: psa-test</code>.", "The same privileged Pod now goes to <code>default</code>. That Namespace has no Pod Security labels, so nothing is checked.", "One Namespace without a label is enough for an attacker."],
           changes: [["!", "the privileged Pod runs, in <code>default</code>"]],
           metrics: nums(bad("gap"), "root", bad("owned")), detail: DETAIL[6],
           state: { nodes: { atk: { tone: "fail" }, psa: { badge: "default: no label", badgeTone: "fail" }, ctr: { tone: "fail", badge: "privileged", badgeTone: "fail" }, hostfs: { tone: "fail", badge: "mounted", badgeTone: "fail" } },
@@ -739,7 +739,7 @@ psa-pod   1/1      ${S("ok", "Running")}       0          3m9s      ${S("sys", "
       ],
       whatIf: [
         { label: "the book: Pod-level 1000", set: { pod: "1000" }, step: 3, html: `Row 2 wins: UID <b>{uid}</b> (before: {uid.before}), for every container of the Pod.` },
-        { label: "the book: container 2000 overrides Pod 1000", set: { pod: "1000", ctr: "2000" }, step: 3, html: `Row 1 wins: UID <b>{uid}</b>. "Unless otherwise specified, all other containers in the Pod will use UID 1000."` },
+        { label: "the book: container 2000 overrides Pod 1000", set: { pod: "1000", ctr: "2000" }, step: 3, html: `Row 1 wins: UID <b>{uid}</b>. The Pod's 1000 still counts for every container that sets nothing itself.` },
         { label: "nothing set, image has USER 101", set: { img: "101" }, step: 3, html: `The image decides: UID <b>{uid}</b>. Many hardened images do this for you.` },
         { label: "runAsNonRoot: true, image nginx (root)", set: { nonroot: "true" }, step: 3, html: `The chain ends at root, and <code>runAsNonRoot</code> refuses it: <b>{uid}</b>. Break-it B.` },
         { label: "runAsNonRoot: true + runAsUser: 1000", set: { nonroot: "true", pod: "1000" }, step: 3, html: `UID <b>{uid}</b>: not 0, so the check passes.` },

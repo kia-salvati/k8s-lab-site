@@ -70,11 +70,11 @@
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
-    <div class="card"><h4>Imperative and declarative</h4><p>The book shows both. "As always, Kubernetes prefers the declarative method of deploying and managing everything with YAML files. However, it's also helpful to know the imperative commands."
+    <div class="card"><h4>Imperative and declarative</h4><p>The book shows both. Kubernetes is made for YAML files that you apply (declarative), but the direct commands (imperative) are worth knowing.
       Use <code>expose</code> to try something for five minutes; use a file for everything that should still exist tomorrow.</p></div>
     <div class="card"><h4>What you need</h4><p>The book: a Kubernetes cluster and a clone of the book's GitHub repo (folder <code>services</code>). Here: the course's kind cluster, and the same two files, <code>deploy.yml</code> and <code>lb.yml</code>, in the lab folder.
       <span class="muted small">The book's repo is not cloned in this course; the files were read on GitHub on 2026-12-02.</span></p></div>
-    <div class="card"><h4>Cloud or local</h4><p>The book: on a cloud cluster you provision one of your cloud's internet-facing load balancers and work with public IPs or DNS names. On a local cluster "the experience will be the same, but you'll use local constructs such as localhost".
+    <div class="card"><h4>Cloud or local</h4><p>On a cloud cluster the Service gets a real load balancer with a public IP or DNS name. On a local cluster the steps are the same, only the address is a local one, such as <code>localhost</code>.
       On kind you work with a container IP and a port on <code>localhost</code>.</p></div>
   </div>
 
@@ -105,7 +105,7 @@
 <span class="pr">$ </span>kubectl get deploy svc-test
 <span class="out">NAME       READY   UP-TO-DATE   AVAILABLE   AGE
 svc-test   10/10   10           10          30s</span></pre>
-  <p>A Deployment as in lesson <a href="../02-workloads/02-07-deployments-scale.html">02-07</a>: ten Pods running a web app that listens on port <b>8080</b>, each with the label <b><code>chapter=services</code></b>. Those two orange lines are all a Service needs to know. Make sure the Pods are Running, then go on.</p>
+  <p>A Deployment as in lesson <a href="../02-workloads/02-07-deployments-scale.html">02-07</a>: ten copies of a web app. Its port is <b>8080</b>, and every Pod has the label <b><code>chapter=services</code></b>. Those two orange lines are all a Service needs to know. Make sure the Pods are Running, then go on.</p>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="expose">4. The imperative way: <code>kubectl expose</code></h2>
@@ -134,9 +134,9 @@ svc-test     LoadBalancer   10.96.19.33    212.2.245.220   8080:31755/TCP   25s 
       <tr><td>NAME <code>kubernetes</code></td><td>a system Service that exists on every cluster: it exposes the Kubernetes <b>API server</b> to Pods inside the cluster, on <code>10.96.0.1:443</code> (the first address of the Service range). No selector: the control plane fills its endpoints itself.</td></tr>
       <tr><td>NAME <code>svc-test</code></td><td>your Service. <code>expose</code> gave it the same name as the Deployment it sits in front of.</td></tr>
       <tr><td>TYPE</td><td>LoadBalancer.</td></tr>
-      <tr><td>CLUSTER-IP</td><td>the Service's internal IP, only routable on the internal cluster network.</td></tr>
+      <tr><td>CLUSTER-IP</td><td>the Service's address inside the cluster. From outside it leads nowhere.</td></tr>
       <tr><td>EXTERNAL-IP</td><td>the load balancer's address: a public IP or DNS name on a cloud, <code>localhost</code> on Docker Desktop, <code>&lt;pending&gt;</code> while nobody has provided one, <code>&lt;none&gt;</code> for types that never get one.</td></tr>
-      <tr><td>PORT(S) <code>8080:31755/TCP</code></td><td><b>load balancer port : NodePort</b>. The load balancer port (also the ClusterIP's port) defaults to the port the app listens on; you can override it. The NodePort was picked at random from 30000–32767.</td></tr>
+      <tr><td>PORT(S) <code>8080:31755/TCP</code></td><td><b>load balancer port : NodePort</b>. The first number is also the ClusterIP's port. If you do not choose it, it is the same as the app's port. The NodePort was picked at random from 30000–32767.</td></tr>
       <tr><td>SELECTOR</td><td>matches the labels on the Pods: <code>chapter=services</code>, copied from the Deployment. <code>-o wide</code> adds this column.</td></tr>
     </table>
   </div>
@@ -199,9 +199,9 @@ Events:                   &lt;none&gt;</span></pre>
 
   <h3 id="affinity">Session Affinity</h3>
   <div class="grid">
-    <div class="card"><h4>What</h4><p>Whether connections from the same client always go to the same Pod. <code>None</code> (default): any connection may go to any Pod.
+    <div class="card"><h4>What</h4><p>Whether one client keeps landing on one Pod, connection after connection. <code>None</code> (default): any connection may go to any Pod.
       <code>ClientIP</code>: all connections from one client IP go to the same Pod, for <code>sessionAffinityConfig.clientIP.timeoutSeconds</code> (default 10800 = 3 hours).</p></div>
-    <div class="card"><h4>When, and why not</h4><p>The book: try <code>ClientIP</code> if your clients and Pods keep state in the Pods and need stickiness. "However, this is an anti-pattern": microservices should be built for <b>process disposability</b>, so that a client can talk to any instance.
+    <div class="card"><h4>When, and why not</h4><p><code>ClientIP</code> helps an app that remembers its clients inside the Pod: the same client then always gets the same Pod. But the book advises against it: microservices should be built for <b>process disposability</b>, so that a client can talk to any instance.
       A sticky Pod still dies in the next rollout, and its sessions with it. Keep session state in a store (a database, Redis), not in a Pod.</p></div>
     <div class="card"><h4>What it is not</h4><p>Not cookie-based: a Service works below HTTP and only sees IP addresses. Many clients behind one NAT address all land on one Pod. Cookie stickiness is a feature of Ingress and Gateway controllers.</p></div>
   </div>
@@ -211,7 +211,7 @@ Events:                   &lt;none&gt;</span></pre>
     <span class="eq"><span class="s-spec" data-sym="policy">externalTrafficPolicy</span>: <b>Cluster</b> → any <span class="s-actual" data-sym="pods">Ready Pod</span>, on any node · the Pod sees a <span class="s-plumbing" data-sym="src">node's IP</span></span>
     <span class="eq"><span class="s-spec" data-sym="policy">externalTrafficPolicy</span>: <b>Local</b> → only <span class="s-actual" data-sym="pods">Ready Pods</span> on the <span class="s-extnet" data-sym="node">node the traffic arrived on</span> · the Pod sees the <span class="s-extnet" data-sym="src">client's IP</span></span>
   </div>
-  <p>The book: External Traffic Policy "dictates whether traffic hitting the Service will be load balanced across Pods on all cluster nodes or just Pods on the node the traffic arrives on".
+  <p>The External Traffic Policy answers one question: when traffic arrives at a node, may it go to any Pod of the Service in the cluster, or only to Pods on that same node?
     <code>Cluster</code> is the default: all nodes' Pods, but the source IP is obscured. <code>Local</code>: only Pods on the arrival node, and the source IP is preserved. Open "See it" to try both, and stickiness on top.</p>
   <div class="callout warn" id="proxy-lb">
     <strong>The client's IP survives only if the load balancer keeps it</strong>
@@ -229,8 +229,8 @@ Events:                   &lt;none&gt;</span></pre>
   <h2 id="test">6. Test it, then delete it</h2>
   <pre class="code"><span class="pr">$ </span>curl -s localhost:42381 | grep -i '&lt;title&gt;'       <span class="cm"># kind: the published port. Or open http://localhost:42381</span>
 <span class="cm"># the book: point your browser at the EXTERNAL-IP on port 8080</span></pre>
-  <p>It works (the book's Figure 7.7 shows the app's page in a browser). The whole path, in the book's words: the app runs in a container and listens on port 8080.
-    The <span class="s-extnet">LoadBalancer Service listens on 8080</span> and forwards to a <span class="s-extnet">NodePort on each cluster node, 31755</span>, which forwards to the <span class="s-svcnet">ClusterIP Service on port 8080</span>. From there the request goes to <span class="s-podnet">a Pod on port 8080</span>.
+  <p>It works (the book's Figure 7.7 shows the app's page in a browser). Here is the whole path. In the container, the app waits for requests on port 8080.
+    Read the ports from the outside in: <span class="s-extnet">8080 on the load balancer</span> → <span class="s-extnet">31755 on a node (the NodePort)</span> → <span class="s-svcnet">8080 on the ClusterIP</span> → <span class="s-podnet">8080 in a Pod</span>.
     On kind there is one more hop in front: your machine's port 42381 leads to the load balancer's 8080.</p>
   <pre class="code"><span class="pr">$ </span>kubectl delete svc svc-test
 <span class="out">service "svc-test" deleted</span></pre>
@@ -238,7 +238,7 @@ Events:                   &lt;none&gt;</span></pre>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="lb-yml">7. The declarative way: <code>lb.yml</code>, field by field</h2>
-  <p>"It's time to do things the proper way, the Kubernetes way."</p>
+  <p>So far you typed commands. Now the same Service as a file, the way Kubernetes is meant to be used.</p>
   <p class="code-label">lb.yml (the book's file, complete)</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Service
@@ -255,7 +255,7 @@ Events:                   &lt;none&gt;</span></pre>
     <table class="fields">
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it</th></tr>
       <tr><td>kind: Service<br>apiVersion: v1</td><td>a Service object, by the specification in the <b>core</b> API group, version v1. The core group is special: its name is left out of <code>apiVersion</code> (so <code>v1</code>, not <code>core/v1</code>; compare <code>apps/v1</code>)</td><td>none</td><td>Rejected. (The book prints <code>kind</code> first; the order of keys does not matter.)</td></tr>
-      <tr><td>metadata.name: cloud-lb</td><td>the Service's name, which Kubernetes registers with the cluster DNS. You can also set <code>labels</code> and <code>annotations</code> here</td><td>none</td><td>Rejected. Cloud providers read annotations to configure their load balancers (internal or public, health checks).</td></tr>
+      <tr><td>metadata.name: cloud-lb</td><td>the Service's name, which Kubernetes registers with the cluster DNS. <code>labels</code> and <code>annotations</code> go under <code>metadata</code> too</td><td>none</td><td>Rejected. Cloud providers read annotations to configure their load balancers (internal or public, health checks).</td></tr>
       <tr><td>spec.type: LoadBalancer</td><td>the front end reaches outside the cluster</td><td><code>ClusterIP</code></td><td>No external address.</td></tr>
       <tr><td>spec.ports[].port: 9000</td><td>the front end listens on 9000: the load balancer's port and the ClusterIP's</td><td>none</td><td>Rejected.</td></tr>
       <tr><td>spec.ports[].targetPort: 8080</td><td>the back end: send to the Pods on port 8080</td><td>= <code>port</code></td><td>Here it matters: without it traffic would go to 9000 on the Pods, where nothing listens.</td></tr>
@@ -267,13 +267,13 @@ Events:                   &lt;none&gt;</span></pre>
 <span class="pr">$ </span>kubectl get svc cloud-lb
 <span class="out">NAME       TYPE           CLUSTER-IP      EXTERNAL-IP     PORT(S)          AGE
 cloud-lb   LoadBalancer   10.43.191.202   212.2.247.202   9000:30202/TCP   20s</span></pre>
-  <p>Services are regular API resources: inspect them with the usual <code>kubectl get</code> and <code>kubectl describe</code>. The EXTERNAL-IP column shows <code>&lt;pending&gt;</code> while the cloud platform provisions the load balancer and gives it an IP; keep refreshing until an address appears.
+  <p>A Service is an API resource like any other, so <code>kubectl get</code> and <code>kubectl describe</code> work on it. The EXTERNAL-IP column says <code>&lt;pending&gt;</code> until the cloud has built the load balancer and has an IP for it; repeat the command until you see an address.
     Then connect to that address on port <b>9000</b>. On kind: look up the new published port with <code>podman ps --filter name=kindccm</code> (the new container maps <code>…-&gt;9000/tcp</code>).</p>
   <p class="muted small">The book's output, from a k3d cluster (CLUSTER-IP <code>10.43.x.x</code>). <b>Book slip:</b> below this output the book says the Service is exposed on <code>212.2.245.220</code>; its own output shows <code>212.2.247.202</code>.</p>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="endpointslices">8. EndpointSlice objects</h2>
-  <p>Every Service gets one or more EndpointSlices of its own. They hold the up-to-date list of Pods that match the selector, and you inspect them with the usual commands.</p>
+  <p>With a Service, Kubernetes also makes its EndpointSlices: one, or several for a big Service. In them stands, at every moment, which Pods the selector finds. <code>get</code> and <code>describe</code> show them.</p>
   <pre class="code"><span class="pr">$ </span>kubectl get endpointslices
 <span class="out">NAME             ADDRESSTYPE   PORTS   ENDPOINTS                                       AGE
 lb-cloud-n7jg4   IPv4          8080    10.42.1.16,10.42.1.17,10.42.0.19 + 7 more...    2m1s
@@ -319,7 +319,7 @@ Events:         &lt;none&gt;</span></pre>
       <tr><td>NodeName · Zone</td><td>where that Pod runs. Zone comes from the node's <code>topology.kubernetes.io/zone</code> label; kind and k3d nodes have none. Used for "prefer the same zone" routing.</td></tr>
     </table>
   </div>
-  <p>The full output has one block per healthy Pod. If a Service matches <b>more than 100 Pods</b>, it has more than one EndpointSlice.</p>
+  <p>The full output has one block per healthy Pod. One EndpointSlice normally holds up to <b>100 Pods</b>. For more, a second one is made.</p>
 
   <h3 id="port-forward">Not in the book: <code>kubectl port-forward</code></h3>
   <pre class="code"><span class="pr">$ </span>kubectl port-forward svc/cloud-lb 9000:9000
@@ -343,7 +343,7 @@ Forwarding from [::1]:9000 -&gt; 8080</span>
     <div class="card"><h4>Why is the NodePort different every time?</h4><p>You did not ask for one, so the API server picked a free port from 30000–32767. The book got 31755, then 30202. The load balancer learns the number from the Service, so nobody has to remember it.</p></div>
     <div class="card"><h4>Where is the external IP stored?</h4><p>In <code>status.loadBalancer.ingress</code> of the Service, written by the cloud controller. <code>spec</code> is what you want; <code>status</code> is what you got (lesson <a href="../01-big-picture/01-03-declarative-model.html">01-03</a>).</p></div>
     <div class="card"><h4>Can two Services select the same Pods?</h4><p>Yes. <code>svc-test</code> and <code>cloud-lb</code> could exist side by side, each with its own ClusterIP, NodePort, load balancer and EndpointSlice, all pointing at the same ten Pods.</p></div>
-    <div class="card"><h4>Who deletes the EndpointSlices?</h4><p>Kubernetes, when you delete their Service: each slice names the Service as its owner. The book: "Kubernetes will automatically delete Endpoints and EndpointSlices when you delete their associated Service."</p></div>
+    <div class="card"><h4>Who deletes the EndpointSlices?</h4><p>Kubernetes, when you delete their Service: each slice names the Service as its owner, and what an owner leaves behind is cleaned up. The older Endpoints object goes with it.</p></div>
     <div class="card"><h4>What does a real cloud add?</h4><p>Money and minutes: a public IP, health checks against the nodes, firewall rules. And a bill that keeps running until the Service is deleted: deleting the cluster first can leave the load balancer behind.</p></div>
   </div>
   <div class="callout">

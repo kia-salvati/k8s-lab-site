@@ -92,8 +92,8 @@
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
     <div class="card"><h4>The problem before</h4><p>Kubernetes treats Pods as throwaway. They are deleted on <b>scale-down</b>, <b>rolling updates</b>, <b>rollbacks</b> and <b>failures</b>, and every replacement gets a new IP.
-      An app that stores the IPs of the Pods it calls is broken by the next rollout. In the book's words: Pods are unreliable, and you should never connect to them directly.</p></div>
-    <div class="card"><h4>Why it was built</h4><p>To put something that <b>never changes</b> in front of something that always changes. The Service's front end (DNS name, IP, port) is stable for the whole life of the Service.
+      An app that stores the IPs of the Pods it calls is broken by the next rollout. The book's rule: a Pod can disappear at any time, so nothing should connect to a Pod directly.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>To put something that <b>never changes</b> in front of something that always changes. As long as the Service exists, its front end (DNS name, IP, port) stays the same.
       Its back end (a label selector) picks the healthy Pods of the moment and spreads traffic over them.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>In front of every app that anything else talks to: a web front end, an API, a database, the cluster's own DNS (<code>kube-dns</code>), and the API server itself (the Service <code>kubernetes</code>).
       Ingress and Gateway API (lessons <a href="03-03-ingress-theory.html">03-03</a> to <a href="03-05-gateway-api.html">03-05</a>) route to Services, not to Pods.</p></div>
@@ -110,23 +110,23 @@
     <div class="card"><h4>What it is</h4><p>Every cluster runs one <span class="s-podnet">Pod network</span> and connects every Pod to it automatically. Every Pod gets <b>its own IP</b>. Every Pod can talk <b>directly</b> to every other Pod, also on another node, without address translation.
       That is step 1 of the scene.</p></div>
     <div class="card"><h4>Who builds it: a CNI plugin</h4><p>Kubernetes does not ship the network. A third-party <b>network plugin</b> builds it, through the <b>Container Network Interface (CNI)</b>: a small standard that says how a runtime asks a plugin to wire up a new Pod.
-      You choose the plugin when you build the cluster, and it configures the Pod network for the whole cluster.</p></div>
+      The choice is made once, when the cluster is built, and holds for all its nodes.</p></div>
     <div class="card"><h4>Which plugin</h4><p>Many exist, each with pros and cons. The book names <b>Cilium</b> as the most popular (security and observability features). Others: Calico, Flannel, the cloud providers' own.
       <b>The book; here:</b> the kind cluster uses kind's small built-in plugin, <b>kindnet</b>.</p></div>
     <div class="card"><h4>For Pods, not for nodes</h4><p>The book's Figure 4.4: three nodes, five Pods, one Pod network that spans all three nodes. Nodes can sit on several different networks of their own; the Pod network lies across them.
       Each node gets a slice of the Pod address range (on kind: a <code>/24</code> per node, lesson <a href="../01-big-picture/01-04-cluster-kind.html">01-04</a>).</p></div>
   </div>
-  <div class="book-vs"><b>The book; more exactly</b> The book calls the Pod network "usually a flat Layer-2 overlay network". <b>Flat</b> is the part Kubernetes requires: one address space, any Pod to any Pod, no NAT.
+  <div class="book-vs"><b>The book; more exactly</b> The book describes the Pod network as flat, and in most cases as an overlay on Layer 2. <b>Flat</b> is the part Kubernetes requires: one address space, any Pod to any Pod, no NAT.
     <b>Overlay</b> is one way to build it: Pod packets are wrapped inside node-to-node packets (VXLAN, Geneve). The other way is plain <b>routing</b>: every node learns "the Pods of node B live behind node B" (static routes, or BGP as the book's glossary says).
     Which one you get depends on the plugin and its settings.</div>
   <div class="callout warn">
     <strong>Open by default</strong>
-    The book: many clusters create a very open Pod network with little or no security. Any Pod can connect to any other Pod, in any Namespace. That is easy to use and easy to abuse.
+    The book warns: on many clusters the Pod network is wide open, with hardly any security. Any Pod can connect to any other Pod, in any Namespace. That is easy to use and easy to abuse.
     <b>NetworkPolicies</b> are the firewall for it; they are lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>.
   </div>
 
   <!-- ─────────────────────────────── 4 -->
-  <h2 id="front-back">4. A Service has a front end and a back end</h2>
+  <h2 id="front-back">4. The two sides of a Service: front end and back end</h2>
   <div class="grid">
     <div class="card"><h4><span class="s-svcnet">Front end</span>: what clients use</h4><p>A <b>DNS name</b>, an <b>IP address</b> (the ClusterIP) and a <b>port</b>. Kubernetes guarantees they do not change while the Service exists.
       The book's Figure 7.1: a client sends to <code>app1:8080</code> or to <code>10.99.11.23:8080</code>; both are the same door.</p></div>
@@ -163,7 +163,7 @@
   <span class="k">template</span>:
     <span class="k">metadata</span>:
       <span class="k">labels</span>:
-<span class="s-spec">        project: tkb</span>        <span class="cm"># create Pods with these labels</span>
+<span class="s-spec">        project: tkb</span>        <span class="cm"># every Pod gets these labels</span>
 <span class="s-spec">        zone: prod</span>
     <span class="k">spec</span>:
       <span class="k">containers</span>:
@@ -177,7 +177,7 @@
   <span class="k">ports</span>:
   - <span class="k">port</span>: 8080
   <span class="k">selector</span>:
-<span class="s-svcnet">    project: tkb</span>            <span class="cm"># send to Pods with these labels</span>
+<span class="s-svcnet">    project: tkb</span>            <span class="cm"># looks for exactly these labels</span>
 <span class="s-svcnet">    zone: prod</span></pre>
   <div class="table-scroll">
     <table class="fields">
@@ -204,8 +204,8 @@
     <div class="card"><h4>Who reads it</h4><p>kube-proxy on every node (section 7), Ingress and Gateway controllers, service meshes, the cluster DNS for headless Services. Your app never does.</p></div>
     <div class="card"><h4>Why "slice"</h4><p>A slice holds up to <b>100</b> endpoints by default. A Service with 1,000 Pods has ten slices, and one Pod changing rewrites one small object, not a list of 1,000.</p></div>
   </div>
-  <p>The whole path, in the book's words: an app sends traffic to the Service <b>name</b>; its container uses the cluster DNS to turn the name into the Service's <b>IP</b>; the container sends to that IP; the traffic is forwarded to one of the Pods listed in the <b>EndpointSlice</b>.</p>
-  <div class="book-vs"><b>The book; today</b> The book: "Older versions of Kubernetes used an Endpoints object instead of EndpointSlices. They're functionally identical, but EndpointSlices perform better on large busy clusters." Its glossary says Endpoints "might eventually be replaced".
+  <p>The whole path, in the book's words: an app sends traffic to the Service <b>name</b>; its container uses the cluster DNS to turn the name into the Service's <b>IP</b>; the container sends to that IP; from there each connection is passed on to one Pod from the <b>EndpointSlice</b>'s list.</p>
+  <div class="book-vs"><b>The book; today</b> In the book, the Endpoints object is the older way to keep this list. Both do the same job; EndpointSlices cope better with many Pods and many changes. Its glossary expects Endpoints to go away one day.
     Today: the <code>v1</code> <b>Endpoints API is deprecated since Kubernetes 1.33</b>. It is still served (reading or writing it returns a warning) and has no removal date, but it truncates at 1,000 endpoints and knows nothing about dual-stack or topology.
     Use <code>kubectl get endpointslices</code>. The <code>Endpoints:</code> line in <code>kubectl describe svc</code> is still there; it is filled from the slices.</div>
 
@@ -221,8 +221,8 @@
       </div>
       <p class="muted small">Service stacking (the book's Figure 7.5, redrawn). Ask for the outer box and you get the inner ones too.</p>
     </div>
-    <div class="card" id="clusterip"><h4><span class="s-svcnet">ClusterIP</span>: from inside the cluster</h4><p>The default. The Service gets a name and an IP that are programmed into the cluster's network and work <b>only inside</b> it:</p>
-      <ul><li>the IP is only routable on the internal network;</li><li>the name is registered in the cluster's DNS automatically;</li><li>every container is pre-configured to use that DNS.</li></ul>
+    <div class="card" id="clusterip"><h4><span class="s-svcnet">ClusterIP</span>: from inside the cluster</h4><p>The default. The Service gets a name and an IP. Both are known to every node and every Pod, and to <b>nobody outside</b> the cluster:</p>
+      <ul><li>the IP works only inside the cluster's own network;</li><li>the cluster's DNS learns the name by itself;</li><li>every container is pre-configured to use that DNS.</li></ul>
       <p>The book's example: an app <code>skippy</code> behind a ClusterIP Service <code>skippy</code>. Every app in the cluster can now connect to "skippy". From outside it does not work: the IP is not routable there, and outside clients cannot ask the cluster DNS.</p></div>
   </div>
 
@@ -231,13 +231,13 @@
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Service
 <span class="k">metadata</span>:
-  <span class="k">name</span>: skippy               <span class="cm"># registered with the internal cluster DNS (ClusterIP)</span>
+  <span class="k">name</span>: skippy               <span class="cm"># the DNS name of the ClusterIP</span>
 <span class="k">spec</span>:
   <span class="k">type</span>: NodePort             <span class="cm"># Service type</span>
   <span class="k">ports</span>:
   - <span class="k">port</span>: 8080               <span class="cm"># ClusterIP port</span>
     <span class="k">targetPort</span>: 9000         <span class="cm"># application port in the container</span>
-    <span class="k">nodePort</span>: 30050          <span class="cm"># external port on every cluster node (NodePort)</span>
+    <span class="k">nodePort</span>: 30050          <span class="cm"># NodePort: open on every node</span>
   <span class="k">selector</span>:
     <span class="k">app</span>: hello-world</pre>
   <div class="table-scroll">
@@ -253,11 +253,11 @@
     <span class="eq">from outside: <span class="s-extnet" data-sym="np">any node : nodePort</span> → <span class="s-svcnet" data-sym="port">ClusterIP : port</span> → <span class="s-podnet" data-sym="tp">Pod IP : targetPort</span></span>
     <span class="eq">from inside: <span class="s-svcnet" data-sym="port">name : port</span> → <span class="s-podnet" data-sym="tp">Pod IP : targetPort</span> &nbsp;·&nbsp; it works when <span class="s-podnet" data-sym="tp">targetPort</span> = the port the <span class="s-workload" data-sym="app">app listens on</span></span>
   </div>
-  <p>The book's Figure 7.3, as four steps: (1) an external client hits a node on port 30050; (2) the node forwards the request to the Service's ClusterIP; (3) a Pod is picked from the EndpointSlice's always-up-to-date list; (4) the request goes to that Pod.
+  <p>The book's Figure 7.3, as four steps: (1) from outside, a request comes to port 30050 of some node; (2) there it is treated like a request to the ClusterIP; (3) the EndpointSlice says which Pods are ready, and one is chosen; (4) that Pod gets the request.
     The client could have used <b>any</b> node, and the request could land on <b>any</b> of the healthy Pods, also on another node. Open "See it" to move the numbers.</p>
   <div class="callout warn">
     <strong>Two limits of NodePort (the book)</strong>
-    High port numbers only (30000–32767). And clients must know the names or IPs of nodes, and whether those nodes are healthy. That is why most people use LoadBalancer Services instead.
+    High port numbers only (30000–32767). And clients must know the names or IPs of nodes, and whether those nodes are healthy. A LoadBalancer Service takes both problems away, so it is the usual choice.
   </div>
 
   <h3 id="loadbalancer">LoadBalancer: from outside, the easy way</h3>
@@ -274,7 +274,7 @@
     <span class="k">targetPort</span>: 9000         <span class="cm"># application port inside the container</span>
   <span class="k">selector</span>:
     <span class="k">project</span>: tkb</pre>
-  <p>It listens on 8080 at the load balancer and maps all the way through to port 9000 on Pods with <code>project=tkb</code>. The NodePort (a random one here: none is written) and the ClusterIP are created in the background.</p>
+  <p>Clients connect to port 8080 of the load balancer; their traffic ends at port 9000 of a Pod labeled <code>project=tkb</code>. The NodePort (a random one here: none is written) and the ClusterIP are created in the background.</p>
   <div class="grid">
     <div class="card"><h4>Who creates the load balancer?</h4><p>Not Kubernetes itself. The Service asks; the <b>cloud controller manager</b> (lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>) calls the cloud's API, waits, and writes the address into the Service's <code>status.loadBalancer</code>.
       Until then <code>kubectl get svc</code> shows EXTERNAL-IP <code>&lt;pending&gt;</code>.</p></div>
@@ -321,7 +321,7 @@
       <tr><td>kernelspace</td><td>the Windows kernel's filtering platform</td><td>the only mode on Windows nodes</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book says the Service "performs basic round-robin load balancing". In the default <b>iptables</b> mode kube-proxy picks a backend <b>at random</b> per connection; over many connections that spreads evenly, but it is not a strict turn-by-turn rotation.
+  <div class="book-vs"><b>The book; today</b> In the book, a Service gives its connections to the Pods in turn (round robin). In the default <b>iptables</b> mode kube-proxy picks a backend <b>at random</b> per connection; over many connections that spreads evenly, but it is not a strict turn-by-turn rotation.
     Real round robin was the <code>rr</code> scheduler of IPVS mode, which is deprecated today. Either way the choice is made <b>per connection</b>, not per HTTP request: a client that keeps one connection open talks to one Pod.
     Some CNI plugins (Cilium) replace kube-proxy completely with eBPF programs; the Service API stays the same.</div>
 

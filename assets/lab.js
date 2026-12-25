@@ -8,6 +8,7 @@
  *   podnet (teal) · svcnet (amber) · extnet (pink)
  *
  * Widgets (need a browser):
+ *   K8sLab.quiz(container, questions)  the self-test: choice and "think, then reveal" questions; every option explains itself (see QUIZ below)
  *   K8sLab.scene(container, spec)        a stepped system scene: fixed nodes + wires, packets, step rail, numbers strip, step card
  *                                       (see STEPPED SYSTEM SCENES below). Use it whenever something moves through a system.
  *   K8sLab.onePicture(container, spec | id)   the lesson as ONE dense numbered picture, directly before the Recap (see ONE PICTURE below)
@@ -484,6 +485,18 @@
  *                                       const r = K8sLab.rng(7);  r() → 0..1   r.normal() → bell curve, mean 0, std 1
  *   K8sLab.shuffled(n, seedOrRng)        a random order of 0 … n−1
  *   K8sLab.sleep(ms)                     promise that resolves after ms
+ *
+ * QUIZ — the lesson's self-test. No scores, nothing stored. How to write one: docs/briefs/quiz-pass.md.
+ *   K8sLab.quiz(container, questions)
+ *   questions: [ { tag: "what", prompt: "html", options: [ { text: "html", correct: true, explain: "html" }, … ] },      multiple choice:
+ *                                       exactly one correct option; after a click EVERY option shows its own explain, and "Try again" clears it
+ *                { tag: "scenario", prompt: "html", hint: "html", reveal: "html: the model answer" } ]                  think, then reveal
+ *   tag = which question it trains: what · why · where · how · notfor · scenario.
+ *   THE ORDER OF THE OPTIONS IS THE WIDGET'S: write them in any order (the right one first is fine). The widget shows them in a
+ *   stable order seeded from the prompt, and spreads the right ones: four questions in a row have it in four different places. So
+ *   never name an option by its place or letter ("the first option", "answer B", "all of the above"). K8sLab.quiz.order(questions) → the
+ *   orders (Node too); node tools/check.mjs quiz checks the pages.
+ *   CSS: QUIZ in style.css (.quiz, .quiz-…).
  */
 const K8sLab = (() => {
   /* ── Seeded random numbers (mulberry32) ─────────────── */
@@ -2448,9 +2461,91 @@ const K8sLab = (() => {
   onePicture.sizes = OP.sizes;
   /* ══ end of ONE PICTURE ══ */
 
+  /* ══ QUIZ: "Check yourself" (see QUIZ in the header) ══ */
+  const QUIZ_TAGS = { what: "What is it?", why: "Why was it built?", where: "Where is it used?", how: "How does it work?", notfor: "What is it NOT for?", scenario: "Real scenario" };
+  /* THE ORDER OF THE OPTIONS is the widget's, not the author's: the right option must not always be A. The seed is the question's own
+     text, so the order is the same on every visit; the right options of four questions in a row stand in four different places.
+     Write the options in any order (the right one first is fine), and never name an option by its place or letter in a text */
+  const textSeed = (text) => { let seed = 2166136261; for (const c of String(text)) seed = Math.imul(seed ^ c.codePointAt(0), 16777619) >>> 0; return seed; };
+  function quizOrder(questions) {
+    let places = [];
+    return questions.map(({ prompt, options }) => {
+      if (!options) return null;
+      const random = rng(textSeed(prompt)), order = shuffled(options.length, random), right = options.findIndex((option) => option.correct);
+      if (!places.length) places = shuffled(4, random);
+      const place = places.pop() % options.length, now = order.indexOf(right);
+      if (right >= 0) [order[place], order[now]] = [order[now], order[place]];
+      return order;
+    });
+  }
+  let quizCount = 0;
+  function quiz(container, questions) {
+    const orders = quizOrder(questions);
+    quizCount += 1;
+    const quizId = container.id || `quiz${quizCount}`;
+    const tagChip = (tag) => `<span class="chip quiz-tag">${esc(QUIZ_TAGS[tag] || tag)}</span>`;
+    container.classList.add("quiz");
+    container.innerHTML = "";
+    container.append(el("p", "quiz-coverage muted", `Covers: ${[...new Set(questions.map((q) => q.tag))].map(tagChip).join(" ")} · nothing is saved or scored.`));
+    questions.forEach((question, index) => {
+      const qid = `${quizId}-q${index + 1}`, card = el("section", "quiz-q");
+      card.setAttribute("aria-labelledby", `${qid}-prompt`);
+      card.append(el("div", "quiz-head", `<span class="quiz-num">Q${index + 1}</span>${tagChip(question.tag)}`));
+      const prompt = el("div", "quiz-prompt", question.prompt);
+      prompt.id = `${qid}-prompt`;
+      card.append(prompt);
+      if (question.options) {
+        const list = el("div", "quiz-options"), status = el("p", "quiz-status"), retry = el("button", "quiz-retry", "↺ Try again");
+        list.setAttribute("role", "group"); list.setAttribute("aria-labelledby", prompt.id); status.setAttribute("aria-live", "polite");
+        retry.type = "button"; retry.hidden = true;
+        const letter = (k) => String.fromCharCode(65 + k);
+        /* the round mark of an option: a letter (decoration, not read out), or after the answer ✔ / ✗ with a spoken name */
+        const verdict = (r, sign, spoken) => { const mark = r.button.querySelector(".quiz-mark"); mark.textContent = sign;
+          if (spoken) { mark.removeAttribute("aria-hidden"); mark.setAttribute("role", "img"); mark.setAttribute("aria-label", spoken); } else { mark.setAttribute("aria-hidden", "true"); mark.removeAttribute("role"); mark.removeAttribute("aria-label"); } };
+        const rows = orders[index].map((n, k) => {
+          const option = question.options[n], row = el("div", "quiz-option"), button = el("button", "quiz-choice", `<span class="quiz-mark" aria-hidden="true">${letter(k)}</span><span class="quiz-text">${option.text}</span>`);
+          const explain = el("div", "quiz-explain", option.explain || "");
+          button.type = "button"; button.setAttribute("aria-pressed", "false"); explain.id = `${qid}-o${k}`; explain.hidden = true;
+          row.append(button, explain); list.append(row);
+          button.addEventListener("click", () => {
+            if (card.classList.contains("answered")) return;
+            card.classList.add("answered");
+            rows.forEach((r, j) => { r.row.classList.toggle("chosen", j === k); r.row.classList.add(r.option.correct ? "right" : "wrong"); r.button.setAttribute("aria-pressed", String(j === k)); verdict(r, r.option.correct ? "✔" : "✗", r.option.correct ? "correct" : "wrong"); r.explain.hidden = false; r.button.setAttribute("aria-describedby", r.explain.id); });
+            status.className = `quiz-status ${option.correct ? "right" : "wrong"}`;
+            status.textContent = option.correct ? "✔ Right. Read the other explanations too: each one teaches something." : "✗ Not quite. Every option now explains itself; the ✔ one is correct.";
+            retry.hidden = false;
+          });
+          return { row, button, explain, option };
+        });
+        retry.addEventListener("click", () => {
+          const chosen = list.querySelector(".chosen .quiz-choice");
+          card.classList.remove("answered");
+          rows.forEach((r, j) => { r.row.classList.remove("chosen", "right", "wrong"); r.button.setAttribute("aria-pressed", "false"); verdict(r, letter(j), ""); r.explain.hidden = true; r.button.removeAttribute("aria-describedby"); });
+          status.className = "quiz-status"; status.textContent = "";
+          (rows.find((r) => r.button === chosen) || rows[0]).button.focus({ preventScroll: true });      /* the button that had the focus goes away */
+          retry.hidden = true;
+        });
+        card.append(list, status, retry);
+      } else {
+        if (question.hint) card.append(el("p", "quiz-hint muted", `💡 Hint: ${question.hint}`));
+        const notes = el("textarea", "quiz-notes"), button = el("button", "quiz-reveal", "🤔 Reveal the model answer"), answer = el("div", "quiz-answer", `<strong>Model answer</strong>${question.reveal || ""}`);
+        notes.rows = 2; notes.placeholder = "Think first. Type your answer here if it helps (it isn't saved)."; notes.setAttribute("aria-label", "Your answer (not saved)");
+        button.type = "button"; answer.id = `${qid}-answer`; answer.hidden = true; button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", answer.id);
+        button.addEventListener("click", () => { const open = answer.hidden; answer.hidden = !open; button.setAttribute("aria-expanded", String(open)); button.textContent = open ? "🙈 Hide the model answer" : "🤔 Reveal the model answer"; card.classList.toggle("answered", open); });
+        card.append(notes, button, answer);
+      }
+      container.append(card);
+    });
+    keepCode(container);
+    return { el: container, count: questions.length };
+  }
+  quiz.tags = QUIZ_TAGS;
+  quiz.order = quizOrder;                                  /* (questions) → per question the order its options are shown in (null: a reveal question). No browser needed */
+  /* ══ end of QUIZ ══ */
+
   return { sleep, fmt, num, signed, clamp, smoothstep, $, setText, setHtml, el, svg, rng, shuffled,
     stepper, slider, arrowhead, pointerToSvg,
-    replay, wireAnimations, ticker, tween, player, pressOne, markCurrentNav, esc, chip, keepCode, explain, fillTokens, scene, onePicture };
+    replay, wireAnimations, ticker, tween, player, pressOne, markCurrentNav, esc, chip, keepCode, explain, fillTokens, scene, onePicture, quiz };
 })();
 
 if (typeof module !== "undefined") module.exports = K8sLab;

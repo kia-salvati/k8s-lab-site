@@ -39,7 +39,7 @@
   <span class="lesson-tag">Module 01 · Lesson 03 · ~40 min</span>
   <h1>Desired state, observed state, reconciliation</h1>
   <p class="lede">You never tell Kubernetes <b>how</b> to run your app. You write down <b>what you want</b>, hand it over, and a loop inside the cluster
-    keeps making reality match. That one idea gives you self-healing, scaling, rollouts and rollbacks.</p>
+    keeps making reality match. Healing, scaling and updating are not three features: they are this one idea.</p>
 
   <div class="colorkey">
     <span class="chip c-spec">desired state: the YAML you write (spec)</span>
@@ -49,7 +49,7 @@
     <span class="chip c-plumbing">plumbing: kubectl, API server, etcd</span>
     <span class="chip c-fail">failure (only where something is wrong)</span>
   </div>
-  <p class="muted small">Follows the book's chapter 2, second half ("Packaging apps for Kubernetes", "The declarative model and desired state", pages 18–21 and the chapter summary),
+  <p class="muted small">Follows the book's chapter 2, second half (packaging apps, the declarative model, desired state: pages 18–21 and the chapter summary),
     and chapter 6, "It's all about the state" (pages 74–76). Pods (<a href="../02-workloads/02-01-pod-theory.html">02-01</a>), Deployments (<a href="../02-workloads/02-06-deployment-theory.html">02-06</a>) and Services (<a href="../03-networking/03-01-service-theory.html">03-01</a>) each get their own lessons.</p>
 
   <!-- ─────────────────────────────── 1 -->
@@ -64,7 +64,7 @@
   </div>
   <div class="callout">
     <strong>Three names for one thing</strong>
-    <b>Observed state</b>, <b>actual state</b> and <b>current state</b> mean the same: the latest view of the cluster. The book uses all three; so do the docs. This course says <b>observed</b>
+    <b>Observed state</b>, <b>actual state</b> and <b>current state</b> are three names for one thing: what the cluster looks like right now, as far as Kubernetes knows. The book uses all three; so do the docs. This course says <b>observed</b>
     (and colors it green).
   </div>
   <p>This way of working is the <b>declarative model</b>: you <i>declare</i> the end state and leave the "how" to Kubernetes.</p>
@@ -76,10 +76,10 @@
     <div id="reconcile-scene"></div>
     <p class="muted small">The file is the one from <a href="01-02-architecture.html#apply-flow">the previous lesson's scene</a>: 10 replicas of <code>nigelpoulton/k8sbook:1.0</code>.
       There you watched <b>who</b> does each job (scheduler, kubelet, runtime). Here you watch the <b>numbers</b>: desired, observed, and the difference.
-      <b>The book; here:</b> the book's example has a node "running two of the replicas"; here that is worker 3, and the other two workers hold four each.</p>
+      <b>The book; here:</b> the book's example has a node with two of the replicas on it; here that is worker 3, and the other two workers hold four each.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>You post once</h4><p>Steps 1 to 3 are yours. Everything after that happens without you: the book calls it "sit back and let Kubernetes work".</p></div>
+    <div class="card"><h4>You post once</h4><p>Steps 1 to 3 are yours. Everything after that happens without you.</p></div>
     <div class="card"><h4>The loop has no end</h4><p>Step 6 is not "done". The controller keeps comparing, forever. That is why a failure at 3 a.m. (step 7) is fixed at 3 a.m. (step 8).</p></div>
     <div class="card"><h4>Desired state lives in the cluster</h4><p>The controller compares against what is stored in <b>etcd</b>, not against your file. Change the cluster by hand and your file is out of date (steps 10 and 11).</p></div>
   </div>
@@ -98,8 +98,8 @@
       <tr><td>0</td><td>does nothing, keeps watching</td><td>a quiet, healthy app</td></tr>
     </table>
   </div>
-  <p class="muted small">It makes no difference <b>why</b> the numbers differ: a crash, a dead node, an autoscaler, or you. The controller only sees the gap. That is the book's point in chapter 6:
-    "the exact same reconciliation process enables self-healing, scaling, rollouts, and rollbacks".</p>
+  <p class="muted small">It makes no difference <b>why</b> the numbers differ: a crash, a dead node, an autoscaler, or you. The controller only sees the gap. That is the book's point in chapter 6: one loop,
+    always the same one, does the healing, the scaling, the update and the way back.</p>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="why">4. Real-world why: declarative vs imperative</h2>
@@ -154,13 +154,13 @@ let it cool; add frosting</pre>
     <strong>Kubernetes supports both, and strongly prefers declarative. Why?</strong>
     The book gives four reasons. <b>Version control</b>: a YAML file lives in Git, with history, review and undo. <b>Self-healing</b>: there is a desired state to heal toward.
     <b>Autoscaling</b>: an autoscaler only has to change one number; the loop does the rest. <b>Rolling updates</b>: change the image line; the controller swaps old Pods for new ones
-    and health-checks each step. Doing that imperatively means writing "complex scripts to manage, monitor and health-check the entire update".
+    and health-checks each step. Doing that imperatively means a long script that does the update, watches it and checks every step.
   </div>
   <p class="muted small">The cake is the book's analogy (chapter 6). The book's concrete example is section 8's file: five front-end Pods on port 80 and two back-end Pods on port 27017, in one YAML file.</p>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="packaging">5. What you hand over: app → container → Pod → Deployment</h2>
-  <p>Kubernetes runs containers, virtual machines, WebAssembly apps and more. One rule holds for all of them: <b>it must be wrapped in a Pod</b>.</p>
+  <p>Containers are not the only thing Kubernetes can run: virtual machines and WebAssembly apps work too. One rule holds for all of them: <b>it must be wrapped in a Pod</b>.</p>
   <div class="card nest" data-anim>
     <div class="an-box c-controller a" style="--i:0">
       <b>Deployment</b>
@@ -190,11 +190,11 @@ let it cool; add frosting</pre>
   </div>
   <div class="callout">
     <strong>The two rules to keep from this section</strong>
-    <b>1.</b> Apps must be wrapped in Pods to run on Kubernetes. <b>2.</b> Pods are normally wrapped in higher-level controllers (Deployment, StatefulSet, DaemonSet…) for the advanced features.
+    <b>1.</b> Kubernetes runs an app only inside a Pod. <b>2.</b> The Pod itself usually sits inside a higher-level controller (Deployment, StatefulSet, DaemonSet…) for the advanced features.
     You <i>can</i> give Kubernetes a bare Pod and it will run it. But nothing holds a desired count for it, so nothing replaces it when it dies.
   </div>
   <div class="grid">
-    <div class="card"><h4>The courier analogy (the book's)</h4><p>A courier ships books, clothes or food, as long as you use <b>their packaging and labels</b>. You hand the parcel over; they choose the trucks and planes,
+    <div class="card"><h4>The courier analogy (the book's)</h4><p>A parcel service does not care what you send. It only wants <b>its own box and its own label</b>. You hand the parcel over; they choose the trucks and planes,
       the hand-offs and the final delivery. They also track it and let you change the address. <b>Pod = the approved packaging.</b> Wrap the app, hand it over, and Kubernetes does the logistics:
       picks a node, joins the network, attaches volumes, and lets you query and change it.</p></div>
     <div class="card"><h4>…and the extras</h4><p>Couriers sell add-ons: insurance, signed proof of delivery, express service. <b>Controllers = the add-ons.</b> A Deployment adds health and scaling;
@@ -257,7 +257,7 @@ metadata:
     <div class="card comp c-spec" id="desired-state">
       <h4>Desired state <code>spec</code></h4>
       <dl class="q5">
-        <dt>What</dt><dd>What the cluster and your apps should look like. The book's glossary example: "five replicas of xyz container listening on port 8080/tcp".</dd>
+        <dt>What</dt><dd>Your wish, written down: which things should exist, and how many of them. The book's glossary example: five copies of a certain container, each listening on TCP port 8080.</dd>
         <dt>Why built</dt><dd>Reconciliation needs a target. No desired state, no self-healing.</dd>
         <dt>Where</dt><dd>You write it in a YAML manifest (usually kept in Git). Once posted, the copy that counts is the object's <code>spec</code> in etcd.</dd>
         <dt>How</dt><dd>It usually says which <b>images</b>, how many <b>replicas</b>, which network <b>ports</b>. You post it with <code>kubectl apply</code>, the most common way to hand YAML to Kubernetes.</dd>
@@ -283,8 +283,8 @@ metadata:
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: declare it, then watch the loop</h2>
-  <div class="book-vs"><b>The book; here</b> The book's chapters 2 and 6 describe this example in words: "five front-end Pods listening externally on port 80, and two back-end Pods listening internally on port 27017",
-    in one YAML file, with no file shown. Here is that file. "Externally" and "internally" are the job of two <b>Service</b> objects, which arrive in Module 03; this file holds the two Deployments.
+  <div class="book-vs"><b>The book; here</b> The book's chapters 2 and 6 describe this example in words (five front-end Pods, reachable from outside on port 80; two back-end Pods, reachable only inside the cluster on port 27017),
+    in one YAML file, with no file shown. Here is that file. "From outside" and "only inside" are the job of two <b>Service</b> objects, which arrive in Module 03; this file holds the two Deployments.
     The lab's copy uses the tiny <code>pause</code> image that every kind node already has, so nothing is downloaded.</div>
 
   <h3 id="app-yml">The file, field by field</h3>
@@ -452,7 +452,7 @@ deployment.apps/back-end unchanged</span></pre>
       <li><b>about 5 minutes later:</b> the Pods on the dead node are evicted (deleted). Now the count is 3, the difference is 2, and two new Pods start on the other worker: <code>5/5</code>.</li>
     </ol>
     <b>Fix:</b> none needed for the app: it healed itself. Bring the node back: <code>podman start k8s-lab-worker2</code>.
-    <p class="muted small"><b>The book; today.</b> The book says a controller "will see the difference and schedule 2 new replicas" and gives no timing. The wait is deliberate: a node that is only slow or cut off for a moment
+    <p class="muted small"><b>The book; today.</b> In the book a controller notices that two replicas are missing and starts two others; it gives no timing. The wait is deliberate: a node that is only slow or cut off for a moment
       should not cause a stampede of new Pods. 50 s is the controller manager's <code>--node-monitor-grace-period</code> (40 s up to Kubernetes 1.31). 5 minutes is the default toleration every Pod gets for a not-ready or unreachable node
       (<code>tolerationSeconds: 300</code>). Both are explained in <a href="01-02-architecture.html#failures">the previous lesson</a>.</p>
   </div>
@@ -468,8 +468,8 @@ deployment.apps/back-end unchanged</span></pre>
     <h2>Recap</h2>
     <ul>
       <li><b>Desired state</b> = what you want (YAML: images, replicas, ports; the object's <code>spec</code>). <b>Observed state</b> = what you have (= actual = current; the object's <code>status</code>). <b>Reconciliation</b> = keeping them equal.</li>
-      <li>The six steps: describe in YAML → post to the API server (<code>kubectl apply</code>) → stored in the cluster store as a <b>record of intent</b> → a controller notices the difference → it reconciles → it keeps watching.</li>
-      <li>A <b>controller</b> is a background watch loop: difference = desired − observed; create, delete or do nothing. The same loop gives self-healing, scaling, rollouts and rollbacks.</li>
+      <li>The six steps: describe in YAML → post to the API server (<code>kubectl apply</code>) → saved in the cluster store: your <b>record of intent</b> → a controller notices the difference → it reconciles → it keeps watching.</li>
+      <li>A <b>controller</b> is a background watch loop: difference = desired − observed; create, delete or do nothing. Healing, scaling and updating are all this one loop at work.</li>
       <li><b>Declarative</b> = describe the end state (short, platform-agnostic, versionable). <b>Imperative</b> = list the commands (long, platform-specific, no self-healing). Kubernetes supports both and prefers declarative.</li>
       <li>Packaging: app → container → <b>Pod</b> (required to run on Kubernetes) → <b>Deployment</b> (self-healing, scaling, updates). Containers, VMs and Wasm apps all need the Pod wrapper.</li>
       <li>10 wanted, a node with 2 dies → observed 8 → 2 new Pods. Change the image line → old Pods are replaced by new ones. One line of YAML, no script.</li>
@@ -665,7 +665,7 @@ hello-deploy   ${S("ok", "10")}/${S("spec", "10")}`,
       state: { nodes: { w1: pods(0, "no Pods"), w2: pods(0, "no Pods"), w3: pods(0, "no Pods") } },
       steps: [
         { name: "Describe", title: "You describe the desired state",
-          body: ["You write a <b>manifest</b>: a YAML file that says what the app should look like. Usually: which <b>image</b>, how many <b>replicas</b>, which <b>ports</b>.", "Here: 10 replicas of one container. No word about which node, in what order, or how."],
+          body: ["You write a <b>manifest</b>: your order, as a YAML file. Mostly it names an <b>image</b>, a number of <b>replicas</b> and some <b>ports</b>.", "Here: 10 replicas of one container. No word about which node, in what order, or how."],
           tip: "Keep the file in Git. It is the only description of your app that a person can read, review and roll back.",
           metrics: numbers("–", "–", "–", "–"), detail: DETAIL[0],
           state: { focus: ["yaml", "kubectl"], flows: [{ wire: "y-k", packet: "spec", count: 1, period: 2.4 }] } },

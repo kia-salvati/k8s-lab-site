@@ -124,8 +124,8 @@
     <table class="fields">
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
       <tr><td>strategy.type: RollingUpdate</td><td>replace Pods step by step, old and new side by side</td><td>RollingUpdate</td><td>The other type is <code>Recreate</code>: all old Pods are killed <b>first</b>, then the new ones are created. Downtime, but never two versions at once.</td></tr>
-      <tr><td>rollingUpdate.maxUnavailable: 1</td><td>never have more than 1 Pod <b>below</b> the desired count. Ten desired → at least 9 available at any moment</td><td>25%</td><td>A number or a percent of <code>replicas</code>. A percent is rounded <b>down</b>. May be 0 only if <code>maxSurge</code> is not 0.</td></tr>
-      <tr><td>rollingUpdate.maxSurge: 1</td><td>never have more than 1 Pod <b>above</b> the desired count. Ten desired → at most 11 Pods at any moment</td><td>25%</td><td>A number or a percent. A percent is rounded <b>up</b>. Extra Pods need room on the nodes. May be 0 only if <code>maxUnavailable</code> is not 0.</td></tr>
+      <tr><td>rollingUpdate.maxUnavailable: 1</td><td>how many Pods may be <b>missing</b> during the update: one. Ten desired → at least 9 available at any moment</td><td>25%</td><td>A number or a percent of <code>replicas</code>. A percent is rounded <b>down</b>. May be 0 only if <code>maxSurge</code> is not 0.</td></tr>
+      <tr><td>rollingUpdate.maxSurge: 1</td><td>how many Pods may be there <b>in addition</b>: one. Ten desired → at most 11 Pods at any moment</td><td>25%</td><td>A number or a percent. A percent is rounded <b>up</b>. Extra Pods need room on the nodes. May be 0 only if <code>maxUnavailable</code> is not 0.</td></tr>
       <tr><td>minReadySeconds: 10</td><td>a new Pod must stay Ready for 10 s, without a container crashing, before it counts as <b>available</b></td><td>0</td><td>With 0 a Pod is available the moment it is Ready: a version that crashes after 5 s can replace every healthy Pod before anyone notices.</td></tr>
       <tr><td>progressDeadlineSeconds: 300</td><td>after 300 s without progress the Deployment reports <code>Progressing=False</code>, reason <code>ProgressDeadlineExceeded</code></td><td>600</td><td>A report only: nothing is stopped and nothing is rolled back. Not checked while the rollout is paused.</td></tr>
       <tr><td>revisionHistoryLimit: 5</td><td>keep the ReplicaSets (with their configs) of the previous 5 releases, for easy rollbacks</td><td>10</td><td>Older ones are deleted. <code>0</code> = nothing to roll back to.</td></tr>
@@ -142,7 +142,7 @@
   <p>The book's numbers: desired state is 10 replicas. <code>maxSurge: 1</code> lets Kubernetes go up to <b>11</b> Pods; <code>maxUnavailable: 1</code> lets it go down to <b>9</b> available.
     The gap between 9 and 11 is 2, so the rollout replaces <b>two Pods at a time</b>. Open "See it" to run other settings.</p>
 
-  <div class="book-vs"><b>The book; today</b> The book says <code>minReadySeconds: 10</code> tells Kubernetes to "wait 10 seconds between each replica".
+  <div class="book-vs"><b>The book; today</b> The book says that with <code>minReadySeconds: 10</code> Kubernetes pauses 10 seconds after each replica.
     The Kubernetes documentation defines it per Pod: the minimum number of seconds a newly created Pod must be Ready, without any of its containers crashing, to be considered <b>available</b>.
     The effect is the one the book describes (each wave waits about ten seconds, because old Pods may only go when new ones are available), but the wait belongs to the Pod, not to a timer between replicas.
     In the real world make it long enough to catch your app's usual failures; real health checks (readiness probes) are lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html#readiness-services">07-01</a>.</div>
@@ -154,7 +154,7 @@
       Applying the same file twice does nothing: same template, same hash.</p></div>
     <div class="card" id="labels"><h4>How does Kubernetes know which Pods to replace?</h4><p><b>Labels.</b> The Deployment's <code>selector</code> lists the labels the controllers look for (<code>app=hello-world</code>); the Pod template stamps the same label on every Pod.
       The Deployment creates Pods with that label and selects Pods with that label. Each ReplicaSet adds <code>pod-template-hash</code> to tell the versions apart.</p></div>
-    <div class="card"><h4>Can I change the selector or the labels later?</h4><p><b>The book</b> says no: "you cannot change the selector or labels after you create the Deployment".
+    <div class="card"><h4>Can I change the selector or the labels later?</h4><p><b>The book</b> says no to both once the Deployment exists.
       <b>More exactly:</b> <code>spec.selector</code> is immutable in <code>apps/v1</code>. The template's labels <b>can</b> change (that is a template change, so a rollout), but they must still match the selector.</p></div>
     <div class="card"><h4>What if I scale during a rollout?</h4><p>The extra replicas are spread over the ReplicaSets <b>in proportion to their size</b>: more go to the bigger one, the leftovers too; a ReplicaSet with 0 Pods gets none.
       <b>The book; here:</b> the book scales the paused rollout from 10 to 20 and, counting with its printed 3 old : 6 new, gives about 3 of the 10 new replicas to the old ReplicaSet and about 6 to the new one. That printout cannot exist (3 + 6 is not 11: <a href="#pause">the note under the paused describe</a>). With the real paused state, 5 old : 6 new, the same rule gives about 5 to each: old 5 → 10, new 6 → 11, together 21 = 20 + maxSurge.</p></div>
@@ -173,7 +173,7 @@
   <!-- ─────────────────────────────── 5 -->
   <h2 id="hands-on">5. Hands-on: the book's rollout and rollback, command by command</h2>
   <p>Start from the end of lesson <a href="02-07-deployments-scale.html">02-07</a>: <code>hello-deploy</code> with ten Pods of <code>nigelpoulton/k8sbook:1.0</code>, and the Service <code>lb-svc</code>.
-    The new version is already built, tested and on Docker Hub as <code>nigelpoulton/k8sbook:2.0</code>.</p>
+    You do not have to build anything: the image <code>nigelpoulton/k8sbook:2.0</code> is on Docker Hub.</p>
 
   <h3>Change one line</h3>
   <p class="code-label">deploy.yml: the only edit</p>
@@ -832,7 +832,7 @@ deployment.apps/hello-deploy ${S("ok", "unchanged")}`,
         { math: `${P("spec", "maxUnavailable")}: 1 → 1 Pod`, caption: "A plain number again. A percent would be rounded down.", step: 2, key: "unav" },
         { math: `${P("plumbing", "most Pods")} = 10 + 1 = 11`, caption: "The controller may create new Pods while the total is below 11.", step: 3, key: "max" },
         { math: `${P("actual", "fewest available")} = 10 − 1 = 9`, caption: "It may delete old Pods while more than 9 are available.", step: 4, key: "min" },
-        { math: `11 − 9 = 2 Pods per wave`, caption: "The book's \"two Pods at a time\". Watch the waves.", step: 5 },
+        { math: `11 − 9 = 2 Pods per wave`, caption: "So the update goes in pairs. Watch the waves.", step: 5 },
       ],
       figureTitle: "Watch it roll",
       figure: rollFigure,

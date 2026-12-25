@@ -47,9 +47,9 @@
     <span class="chip c-fail">failure (only where something is wrong)</span>
     <span class="chip c-plumbing">plumbing and settings: StorageClass, provisioner, scheduler, API server</span>
   </div>
-  <p class="muted small">Follows the book's chapter 11, "Kubernetes storage", section "Hands-on": "Use an existing StorageClass", "Create and use a new StorageClass", "Clean up".
+  <p class="muted small">Follows the book's chapter 11, "Kubernetes storage", the hands-on part: a class that is already there, a class of your own, and the clean-up.
     The theory is <a href="04-01-storage-theory.html">lesson 04-01</a>.</p>
-  <div class="book-vs"><b>The book; here</b> The book's demos "will only work on Regional GKE clusters": they use Google Cloud's driver <code>pd.csi.storage.gke.io</code>, the class <code>premium-rwo</code> and regional SSD disks.
+  <div class="book-vs"><b>The book; here</b> The book's demos need a regional GKE cluster: they use Google Cloud's driver <code>pd.csi.storage.gke.io</code>, the class <code>premium-rwo</code> and regional SSD disks.
     This lesson shows every one of the book's files, commands and outputs as the book has them, and then the same step <b>here</b>, on a kind cluster with its built-in <code>rancher.io/local-path</code> provisioner.
     What kind cannot show (a real cloud disk, replication, growing a volume) is labeled where it comes up. Doing the GKE run yourself is optional and costs money (the box in section 6).</div>
 
@@ -96,14 +96,14 @@ standard (default)   rancher.io/local-path   Delete          WaitForFirstConsume
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Column</th><th>What it tells you</th><th>In the book's GKE list</th><th>Good to know</th></tr>
-      <tr><td>NAME · (default)</td><td>the name claims ask for. <code>(default)</code> = the class a claim gets when it names none</td><td><code>standard-rwo</code> is the default</td><td>These classes were created with the cluster: most hosted platforms pre-create at least one. The book: a default class is "only useful in development"; in production name the class your app needs.</td></tr>
+      <tr><td>NAME · (default)</td><td>the name claims ask for. <code>(default)</code> = the class a claim gets when it names none</td><td><code>standard-rwo</code> is the default</td><td>These classes were created with the cluster: most hosted platforms pre-create at least one. The default class is handy while you develop; in production name the class your app needs.</td></tr>
       <tr><td>PROVISIONER</td><td>which driver makes the volumes</td><td>five classes use <code>filestore.csi.storage.gke.io</code> (NFS-based Filestore: file storage); two use <code>pd.csi.storage.gke.io</code> (persistent disks: block storage)</td><td>The suffix tells the story: <code>-rwx</code> classes are file storage, <code>-rwo</code> classes are disks (lesson <a href="04-01-storage-theory.html">04-01</a>, access modes).</td></tr>
-      <tr><td>RECLAIMPOLICY</td><td>what happens to PV and storage when the claim is deleted</td><td>all <code>Delete</code></td><td>"Kubernetes will automatically delete and reclaim all storage resources whenever a PVC is deleted."</td></tr>
+      <tr><td>RECLAIMPOLICY</td><td>what happens to PV and storage when the claim is deleted</td><td>all <code>Delete</code></td><td>With <code>Delete</code>, the end of the claim is the end of the data: PV and external volume go too.</td></tr>
       <tr><td>VOLUMEBINDINGMODE</td><td>when the volume is created</td><td><code>WaitForFirstConsumer</code>, except <code>standard</code></td><td><code>WaitForFirstConsumer</code>: not until a Pod mounts it, so it lands in the Pod's zone. <code>Immediate</code>: pre-created, zone not guaranteed to match.</td></tr>
       <tr><td>ALLOWVOLUMEEXPANSION</td><td>may a claim grow later?</td><td>the book's wider output shows <code>true</code></td><td><code>false</code> on kind: local-path cannot grow volumes (section 4).</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book's list has a class <code>standard</code> with the provisioner <code>kubernetes.io/gce-pd</code>: "the legacy in-tree plugin (non-CSI), and you shouldn't use it".
+  <div class="book-vs"><b>The book; today</b> The book's list has a class <code>standard</code> with the provisioner <code>kubernetes.io/gce-pd</code>: an old plugin that is part of Kubernetes itself, not a CSI driver. The book advises against it.
     Since then the in-tree cloud volume plugins have been migrated to CSI and their code removed from Kubernetes: a class that still names <code>kubernetes.io/gce-pd</code> is served by the CSI driver through <b>CSI migration</b>.
     The advice stands: name a CSI class.</div>
   <pre class="code"><span class="pr">$ </span>kubectl describe sc premium-rwo                <span class="cm"># the book, on GKE</span>
@@ -182,7 +182,7 @@ pvc-prem   Bound    pvc-796afda3...   20Gi       RWO            premium-rwo    9
     <div class="card"><h4>Where is my data on kind?</h4><p>In a folder inside one node container, under <code>/var/local-path-provisioner/</code>. It survives Pods, not <code>kind delete cluster</code>. The Pod can only ever run on that node again.</p></div>
     <div class="card"><h4>Is the size a limit?</h4><p>On a real block device, yes: the filesystem is that big. On kind's local-path, no: the number is recorded and ignored; <code>df</code> in the Pod shows the node's whole disk.</p></div>
     <div class="card"><h4>What does <code>kubectl get pvc</code> show for RWO?</h4><p>The official abbreviations: <code>RWO</code>, <code>ROX</code>, <code>RWX</code>, <code>RWOP</code>. The book's output shows <code>RWO</code> under "MODES".</p></div>
-    <div class="card"><h4>Who pays when I forget?</h4><p>You. A retained cloud disk "will show as not in use" and still costs money every hour. With <code>Retain</code>, cleanup has three parts: the claim, the PV, the disk itself.</p></div>
+    <div class="card"><h4>Who pays when I forget?</h4><p>You. A retained cloud disk is used by nobody and still costs money every hour. With <code>Retain</code>, cleanup has three parts: the claim, the PV, the disk itself.</p></div>
   </div>
   <div class="callout">
     <strong>What dynamic provisioning is NOT</strong>
@@ -203,7 +203,7 @@ pvc-prem   Bound    pvc-796afda3...   20Gi       RWO            premium-rwo    9
 <span class="out">No resources found</span>
 <span class="pr">$ </span>kubectl get pvc
 <span class="out">No resources found in default namespace.</span></pre>
-  <p class="muted small">List what exists first, "so that you can easily identify the ones you're about to create". PVs have no Namespace; PVCs are listed for the current one.</p>
+  <p class="muted small">Look at what exists first. Then you will recognize the new ones. PVs have no Namespace; PVCs are listed for the current one.</p>
   <p class="code-label">pvc-gke-premium.yml (the book's; the storage folder of its repository)</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: PersistentVolumeClaim
@@ -221,7 +221,7 @@ pvc-prem   Bound    pvc-796afda3...   20Gi       RWO            premium-rwo    9
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
       <tr><td>metadata.name: pvc-prem</td><td>the name Pods use in <code>claimName</code></td><td></td><td>Namespaced: the Pod must be in the same Namespace.</td></tr>
       <tr><td>accessModes: [ReadWriteOnce]</td><td>read-write, by one node</td><td>required</td><td>What a disk can do. <code>kubectl get pvc</code> prints it as <code>RWO</code>.</td></tr>
-      <tr><td>storageClassName: premium-rwo</td><td>GKE's SSD persistent-disk class</td><td>the default class</td><td>"It will only work if your GKE cluster has a StorageClass called premium-rwo." On kind the only class is <code>standard</code>.</td></tr>
+      <tr><td>storageClassName: premium-rwo</td><td>GKE's SSD persistent-disk class</td><td>the default class</td><td>The file needs a class of exactly this name, which GKE clusters have. On kind the only class is <code>standard</code>.</td></tr>
       <tr><td>resources.requests.storage: 10Gi</td><td>at least 10 GiB</td><td>required</td><td>GKE creates a 10 GiB disk. kind records the number and does not enforce it.</td></tr>
     </table>
   </div>
@@ -236,7 +236,7 @@ pvc-prem   Pending                                      premium-rwo    68s</span
 <span class="out">Events:
   Type    Reason                Age   From                         Message
   Normal  WaitForFirstConsumer  9s    persistentvolume-controller  waiting for first consumer to be created before binding</span></pre>
-  <p class="muted small">The book's output (on kind the class column reads <code>standard</code>). The claim exists, "it's in the pending state, and no PV has been created": the class uses <code>WaitForFirstConsumer</code>, so nothing is provisioned until a Pod claims it.</p>
+  <p class="muted small">The book's output (on kind the class column reads <code>standard</code>). The claim exists, but its status is <code>Pending</code> and there is no PV yet: the class uses <code>WaitForFirstConsumer</code>, so nothing is provisioned until a Pod claims it.</p>
 
   <p class="code-label">prempod.yml (the book prints it snipped; the container's image and command are filled in here)</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
@@ -278,7 +278,7 @@ pvc-796af...   10Gi       RWO     Delete           Bound    default/pvc-prem   p
     Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
     ClaimName:  pvc-prem
     ReadOnly:   false</span></pre>
-  <p class="muted small">The book's output. Creating the Pod triggered the volume and the PV. <b>On GKE:</b> a new persistent disk with the same name as the PV shows in the Google Cloud Console under Compute Engine &gt; Disks.
+  <p class="muted small">The book's output. Creating the Pod triggered the volume and the PV. <b>On GKE:</b> look in the Google Cloud Console under Compute Engine &gt; Disks: there is a new persistent disk, named like the PV.
     <b>Here:</b> the "disk" is a folder; find it with <code>kubectl get pv -o jsonpath='{.items[0].spec.hostPath.path}'</code> and the node in <code>.spec.nodeAffinity</code>.</p>
   <pre class="code"><span class="pr">$ </span>kubectl exec volpod -- bash -c 'echo "written by volpod" &gt; /data/file.txt; ls -l /data'     <span class="cm"># not in the book: put data on it</span>
 <span class="out">total 4
@@ -289,7 +289,7 @@ pvc-796af...   10Gi       RWO     Delete           Bound    default/pvc-prem   p
 <span class="out">persistentvolumeclaim "pvc-prem" deleted</span>
 <span class="pr">$ </span>kubectl get pv
 <span class="out">No resources found</span></pre>
-  <p class="muted small">"The Pod will take a few seconds to delete gracefully." Deleting the claim also deleted the PV and the volume behind it: the class's reclaim policy is <code>Delete</code>.
+  <p class="muted small">The Pod needs a few seconds, because it may shut down in peace. Deleting the claim also deleted the PV and the volume behind it: the class's reclaim policy is <code>Delete</code>.
     On GKE, check the Disks tab: the disk is gone. On kind the folder is removed by a short-lived helper Pod.</p>
 
   <h3 id="new-class">Create and use a new StorageClass</h3>
@@ -310,7 +310,7 @@ pvc-796af...   10Gi       RWO     Delete           Bound    default/pvc-prem   p
       <tr><td>parameters.type: pd-ssd</td><td>fast SSD storage</td><td>driver's own</td><td>Left out: one folder is as fast as the next.</td></tr>
       <tr><td>parameters.replication-type: regional-pd</td><td>replicated: a regional persistent disk, copied between two zones of the region</td><td>zonal</td><td>Left out: a folder on one node is not replicated. This is why the book needs a <b>regional</b> GKE cluster.</td></tr>
       <tr><td>volumeBindingMode: WaitForFirstConsumer</td><td>create on demand, where the Pod goes</td><td>Immediate</td><td>The same, and required for node-local storage.</td></tr>
-      <tr><td>reclaimPolicy: Retain</td><td>keep the data when the PVC is deleted</td><td>Delete</td><td>The same: the PV stays as <code>Released</code> and the folder stays on the node.</td></tr>
+      <tr><td>reclaimPolicy: Retain</td><td>the claim may go, the data stays</td><td>Delete</td><td>The same: the PV stays as <code>Released</code> and the folder stays on the node.</td></tr>
     </table>
   </div>
   <pre class="code"><span class="pr">$ </span>kubectl apply -f sc-gke-fast-repl.yml          <span class="cm"># here: kubectl apply -f sc-kind-retain.yml</span>
@@ -364,7 +364,7 @@ persistentvolume/pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c   20Gi       RWO      
   <p>The book's summary of what just happened:</p>
   <ol>
     <li>You created a StorageClass <code>sc-fast-repl</code> (on GKE: regional persistent disks).</li>
-    <li>From then on, claims that name it are watched for. <span class="muted small">(The book: "the SC controller started watching the API server". The watchers are the PV controller and the driver's provisioner: lesson <a href="04-01-storage-theory.html">04-01</a>.)</span></li>
+    <li>From then on, claims that name it are watched for. <span class="muted small">(The book speaks of an SC controller that watches. The real watchers are the PV controller and the driver's provisioner: lesson <a href="04-01-storage-theory.html">04-01</a>.)</span></li>
     <li>You deployed an app whose PVC names the class and asks for 20 GiB.</li>
     <li>The claim was seen, and the driver created the external volume and the PV.</li>
   </ol>
@@ -383,10 +383,10 @@ pvc-f36b3771-6582-4830-ad43-fb1f1ed3820c   20Gi       RWO            Retain     
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Step</th><th>What it does</th><th>Good to know</th></tr>
-      <tr><td>delete -f vol-app.yml</td><td>deletes the Pod and the claim, by the file that made them</td><td>"Even though you've deleted the Pod and the PVC, the PV and external storage still exist!" The policy was <code>Retain</code>.</td></tr>
+      <tr><td>delete -f vol-app.yml</td><td>deletes the Pod and the claim, by the file that made them</td><td>Pod and claim are gone, but the PV and the real storage are still there (and may still cost money). The policy was <code>Retain</code>.</td></tr>
       <tr><td>get pv → Released</td><td>the PV outlived its claim</td><td>The CLAIM column still names <code>default/pvc2</code>: the old owner. Nothing new binds to it.</td></tr>
       <tr><td>delete pv &lt;name&gt;</td><td>removes the PV <b>object</b> only</td><td>Use the name from your own cluster.</td></tr>
-      <tr><td>delete the storage itself</td><td><b>GKE:</b> delete the disk in Compute Engine &gt; Disks; it "will show as not in use" and has the PV's name. "Failure to delete it… will incur unwanted charges!"</td><td><b>kind:</b> the folder stays on the node. Remove it with <code>podman exec &lt;node&gt; rm -rf /var/local-path-provisioner/&lt;folder&gt;</code>, or let <code>kind delete cluster</code> take it.</td></tr>
+      <tr><td>delete the storage itself</td><td><b>GKE:</b> delete the disk in Compute Engine &gt; Disks; it is listed as unused and has the PV's name. Until you do, you pay for it.</td><td><b>kind:</b> the folder stays on the node. Remove it with <code>podman exec &lt;node&gt; rm -rf /var/local-path-provisioner/&lt;folder&gt;</code>, or let <code>kind delete cluster</code> take it.</td></tr>
       <tr><td>delete sc sc-fast-repl</td><td>removes the class</td><td>Existing PVs made by it would stay; deleting a class never touches volumes.</td></tr>
     </table>
   </div>
@@ -462,7 +462,7 @@ pvc-prem   Terminating   pvc-796af...   10Gi       RWO            standard      
 
   <div class="callout book">
     <strong>The book, chapter 11: "Kubernetes storage", "Hands-on" (pages 168–175)</strong>
-    This lesson covers "Use an existing StorageClass", "Create and use a new StorageClass" and "Clean up" with the book's files and outputs, and repeats every step on kind.
+    This lesson covers all three parts (existing class, own class, clean-up) with the book's files and outputs, and repeats every step on kind.
     Added here, beyond the book: why the claim is Pending (the event), writing data and proving it survives the Pod, the <code>Released</code> phase, volume expansion, static provisioning, <code>hostPath</code> / <code>local</code> / <code>emptyDir</code>, snapshots, units, and the four break-its.
     Changed since the book and labeled in place: the in-tree <code>kubernetes.io/gce-pd</code> plugin.
     <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, ch 11 ·

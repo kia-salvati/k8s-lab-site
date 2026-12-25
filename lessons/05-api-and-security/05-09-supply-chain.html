@@ -60,8 +60,8 @@
     <p class="muted small">The stages are the book's "image promotion workflow" drawn as one path; the three attacks are this course's illustrations of what each stage prevents. Tool names in the details (Trivy, cosign) are examples; the book names no tools.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>"Easier than ever to run dangerous code"</h4><p>The book: "Containers revolutionized the way we build, ship, and run applications. Unfortunately, this has also made it easier than ever to run dangerous code." One <code>FROM</code> line pulls in thousands of files written by strangers.</p></div>
-    <div class="card"><h4>A chain, link by link</h4><p>The supply chain is everything "that gets application code from a developer's laptop onto production servers": source, base image, build, registry, deployment. An attacker needs one weak link; you need every link checked.</p></div>
+    <div class="card"><h4>Easy to run, also when it is dangerous</h4><p>Containers made it simple to pack, ship and start software. They made it just as simple to start something harmful. One <code>FROM</code> line pulls in thousands of files written by strangers.</p></div>
+    <div class="card"><h4>A chain, link by link</h4><p>The supply chain is the whole way of your code, from the developer's machine to the server that runs it: source, base image, build, registry, deployment. An attacker needs one weak link; you need every link checked.</p></div>
     <div class="card"><h4>Trust what you can verify</h4><p>A tag is a name anyone with push rights can move. A <b>digest</b> is the image's fingerprint, and a <b>signature</b> says who vouches for that fingerprint. Verification replaces "I think this is our image" with proof.</p></div>
   </div>
 
@@ -69,41 +69,41 @@
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
     <div class="card"><h4>The problem before</h4><p>Developers pulled whatever image a search found. Builds ran on laptops. Images went to production by tag, unscanned, and nobody could say which base image or library version ran where when a new vulnerability was announced.</p></div>
-    <div class="card"><h4>Why it was built</h4><p>Because attackers moved up the chain: it is easier to poison a popular image or library once than to break into a thousand clusters. The book's chapter takes "the kind of high-level view a security architect has. It does not give cookbook style solutions": four areas, of which this is the first.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Because attackers moved up the chain: it is easier to poison a popular image or library once than to break into a thousand clusters. The book's chapter looks at this from above, as somebody who plans security for a whole company, and gives no step-by-step recipes. It has four areas, of which this is the first.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>A CI job that fails with "1 CRITICAL vulnerability"; a private registry your nodes are allowed to reach while the internet is blocked; an admission error "image is not signed"; a compliance request for an SBOM.</p></div>
   </div>
-  <p class="muted small">The book's four areas of real-world security: "Security in the software delivery pipeline" (this lesson) · "Workload isolation" · "Identity and access management" · "Security monitoring and auditing" (all three in <a href="05-10-isolation-iam-audit.html">lesson 05-10</a>).</p>
+  <p class="muted small">The book's four areas of real-world security: the way from code to cluster (this lesson) · keeping workloads apart · who may log in · watching and recording (all three in <a href="05-10-isolation-iam-audit.html">lesson 05-10</a>).</p>
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="registries">3. Registries and base images</h2>
-  <p>"We store images in public and private registries that we divide into repositories." (A registry is the server, a repository is one image's collection of versions: lesson <a href="../00-containers/00-02-images-registries.html#registry">00-02</a>.) Public registries "are on the internet and are the easiest way to push and pull images". The book's two rules for them:</p>
+  <p>Images live in registries, public or private. (A registry is the server, a repository is one image's collection of versions: lesson <a href="../00-containers/00-02-images-registries.html#registry">00-02</a>.) A public registry is the simplest: it is on the internet, ready to use. The book's two rules for them:</p>
   <ol>
-    <li>"You need to adequately protect the images you store on public registries."</li>
-    <li>"You should not trust the images you pull from public registries."</li>
+    <li><b>What you put there:</b> decide who may read it and who may change it.</li>
+    <li><b>What you take from there:</b> do not trust it until you have checked it.</li>
   </ol>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Kind of image</th><th>The book</th><th>How to treat it</th></tr>
-      <tr><td><b>Official images</b></td><td>"usually provided by product vendors and undergo vigorous vetting processes to ensure quality. You should expect them to implement good practices, be regularly scanned for vulnerabilities, and contain up-to-date patches and fixes." Some are "supported by the product vendor or the company hosting the registry".</td><td>"Safer than community images, but you should always do your due diligence": scan them too, and pin what you tested.</td></tr>
-      <tr><td><b>Community images</b></td><td>"do not undergo rigorous vetting, and you should practice extreme caution when using them."</td><td>Anyone can publish one, under any name. A name one letter away from a famous image is a classic trap.</td></tr>
+      <tr><td><b>Official images</b></td><td>normally made by the maker of the product, and checked before they are published. You can expect a careful build, regular scans and current patches. For some, the maker or the registry's company also gives support.</td><td>The better choice, but not a guarantee: scan them too, and pin what you tested.</td></tr>
+      <tr><td><b>Community images</b></td><td>nobody has checked them. Be very careful.</td><td>Anyone can publish one, under any name. A name one letter away from a famous image is a classic trap.</td></tr>
     </table>
   </div>
   <div class="callout">
     <strong>Make the safe way the easy way</strong>
-    The book: "you should implement a standardized way for developers to obtain and consume images. You should also make the process as frictionless as possible so that developers don't feel the need to bypass the process." A rule that slows people down gets worked around; a registry with good, ready images gets used.
+    Give developers <b>one</b> way to get images and to publish them, and make it so easy that nobody looks for another. A rule that slows people down gets worked around; a registry with good, ready images gets used.
   </div>
 
   <h3 id="base-images">Approved base images</h3>
-  <p>"Most images start with a base layer and then add other layers to form a useful image." The book's Figure 17.1 shows three layers: base OS, then libraries and dependencies, then the app (drawn in lesson <a href="../00-containers/00-02-images-registries.html#anatomy">00-02</a>). Its advice: keep "a small number of approved base images. These are usually derived from official images and hardened according to your corporate policies and requirements."
+  <p>An image starts with a base, and everything else is put on top. The book's Figure 17.1 shows three layers: base OS, then libraries and dependencies, then the app (drawn in lesson <a href="../00-containers/00-02-images-registries.html#anatomy">00-02</a>). Its advice: allow only a few bases. Take official images, harden them the way your company needs it, and use those everywhere.
     Its example (Figure 17.2): three apps on two approved bases; one base is the official Alpine Linux image, the other is that Alpine base with NGINX added.</p>
   <div class="grid">
     <div class="card"><h4>The book's benefits</h4><ul>
-      <li>Standard set of drivers</li><li>Known patches</li><li>Standardized audit settings</li>
-      <li>Reduced software sprawl (fewer unofficial bases)</li><li>Simplified testing (a small set of known bases)</li>
-      <li>Simplified updates (fewer bases to patch)</li><li>Simplified troubleshooting</li></ul>
-      <p class="small">Also: developers "focus on applications without caring about OS-related stuff", and fewer "support contracts and suppliers".</p></div>
-    <div class="card"><h4>When someone needs another base</h4><p>The book's process: 1. "Identify why an existing approved base image cannot be used." 2. "Determine whether an existing approved base image can be updated to meet requirements (including if it's worth the effort)." 3. "Determine the support implications of bringing an entirely new image into the environment."
-      Usually you "update an existing base image, such as adding a device driver for GPU computing, rather than introducing an entirely new image."</p></div>
+      <li>Everyone has the same drivers, patches and audit settings</li>
+      <li>Nobody brings a base of their own, so there is less different software around</li><li>There is less to test</li>
+      <li>A patch has to go into two bases, not into fifty</li><li>Faults are easier to find</li></ul>
+      <p class="small">Also: developers can think about their app and not about the operating system, and the company has fewer suppliers and support contracts.</p></div>
+    <div class="card"><h4>When someone needs another base</h4><p>The book's process: 1. Ask why none of the approved bases will do. 2. Ask if one of them could be changed so that it does, and if that is worth the work. 3. If it must be a new base: who will look after it from now on?
+      Mostly step 2 is enough. Example: a team needs a driver for a GPU. Then the driver goes into a base you already have.</p></div>
     <div class="card"><h4>Why it works</h4><p>When a vulnerability is found in a base, you rebuild two bases and every app on top inherits the fix at its next build. With fifty different bases you would not even know who is affected. Smaller bases (Alpine, distroless) also carry less to attack.</p></div>
   </div>
 
@@ -111,18 +111,18 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's measure</th><th>What it means in practice</th></tr>
-      <tr><td>"Host your own private registries inside your own firewalls": you control "how registries are deployed, how they're replicated, and how they're patched", with repositories and policies of your own, integrated with "existing identity management providers such as Active Directory"</td><td>A registry such as Harbor or a cloud provider's registry in your own account, with logins from your company directory.</td></tr>
-      <tr><td>Or: "private repositories on public registries". "Not all public registries are equal": choose and configure with "great care"</td><td>A private repository still lives on someone else's servers; its access tokens are then your perimeter.</td></tr>
-      <tr><td>"Only host images that are approved for use within your organization", from "a trusted source and vetted by your information security team"</td><td>Mirror the public images you approved into your registry, and point builds there.</td></tr>
-      <tr><td>"Place access controls on repositories so that only approved users can push and pull them": "strict RBAC rules on the registry"</td><td>The book's example: developers "push and pull against dev and test repositories"; operations teams "push and pull against production repos".</td></tr>
-      <tr><td>"Restrict which cluster nodes have internet access"; if the registry is public, "limit internet access to the addresses and ports your registries use"</td><td>A node that can reach only the registry cannot pull a stranger's image, and malware on it cannot phone home.</td></tr>
-      <tr><td>Only "build nodes" may push; better: "only your automated build systems can push to specific repositories"</td><td>No human pushes to production. The pipeline's identity is the only one with that right.</td></tr>
+      <tr><td>Run a private registry behind your own firewall. You decide how it is installed, copied and patched, which repositories and rules it has, and your people log in with their company account (Active Directory, for example)</td><td>A registry such as Harbor or a cloud provider's registry in your own account, with logins from your company directory.</td></tr>
+      <tr><td>Or: private repositories on a public registry. Registries differ, so compare them first, and check every setting</td><td>A private repository still lives on someone else's servers; its access tokens are then your perimeter.</td></tr>
+      <tr><td>Let only approved images in: from a source you trust, and checked by your security people</td><td>Mirror the public images you approved into your registry, and point builds there.</td></tr>
+      <tr><td>Decide per repository who may push and who may pull</td><td>The book's example: developers use the dev and test repositories in both directions; the production repositories belong to the operations teams.</td></tr>
+      <tr><td>Not every node needs the internet. If your registry is a public one, open only its addresses and ports</td><td>A node that can reach only the registry cannot pull a stranger's image, and malware on it cannot phone home.</td></tr>
+      <tr><td>Only build machines may push. Better still: only the build system itself, and each one only to its own repositories</td><td>No human pushes to production. The pipeline's identity is the only one with that right.</td></tr>
     </table>
   </div>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="promotion">4. From non-production to production</h2>
-  <p>"Many organizations have separate environments for development, testing, and production." Development has "fewer rules" and is where "developers can experiment", sometimes with "non-standard images your developers eventually want to use in production". The book's measures "ensure that only safe images get approved for production".</p>
+  <p>Companies usually have several environments: for development, for tests, for production. In development there are few rules, people try things, and sometimes they use an image that nobody has approved. One day that work should go to production. The measures below decide what may pass.</p>
 
   <h3 id="scanning">Vulnerability scanning</h3>
   <div class="grid">
@@ -130,15 +130,15 @@
       <h4>Image scanner <code>a CI step</code></h4>
       <dl class="q5">
         <dt>What</dt><dd>A tool that lists every package and library inside an image and compares the versions with databases of known vulnerabilities (CVEs: Common Vulnerabilities and Exposures, each with an ID such as CVE-2019-5736).</dd>
-        <dt>Why built</dt><dd>Nobody can read every file of every layer. "Top of the list for vetting images before allowing them into production should be vulnerability scanning."</dd>
-        <dt>Where</dt><dd>"Integrate vulnerability scanning into your CI/CD pipelines"; also in the registry (re-scan stored images when new CVEs appear) and at admission.</dd>
-        <dt>How</dt><dd>"Scan your images at a binary level"; then a policy decides: "automatically fail builds and quarantine images if they contain particular categories of vulnerabilities", for example "known critical vulnerabilities".</dd>
+        <dt>Why built</dt><dd>Nobody can read every file of every layer. A scanner can, and the book puts this check before all others.</dd>
+        <dt>Where</dt><dd>In the CI/CD pipeline, at every build; also in the registry (re-scan stored images when new CVEs appear) and at admission.</dd>
+        <dt>How</dt><dd>It opens the image and looks at the programs and libraries inside. Then a policy decides, for example: if there is a known critical vulnerability, the build fails and the image is locked away.</dd>
         <dt>Not for</dt><dd>Unknown vulnerabilities, bugs in your own code, or deliberately hidden malware. A clean scan means "nothing known today".</dd>
       </dl>
     </div>
     <div class="card">
       <h4>False positives</h4>
-      <p>"Some scanning solutions are better than others and will allow you to create highly customizable policies." The book's example: "a Python method that performs TLS verification might be vulnerable to Denial of Service attacks when the Common Name contains a lot of wildcards. However, if you never use Python in this way, you might not consider the vulnerability relevant and want to mark it as a false positive. Not all scanning solutions allow you to do this."</p>
+      <p>A finding can be true and still not matter to you. The book's example: a Python function that checks TLS certificates can be made very slow with a certificate name full of wildcards. If your program never calls that function, the finding is noise. Good scanners let you mark it as a <b>false positive</b> and let you fine-tune your rules; not all of them can.</p>
       <p>Mark exceptions in a file under review, with a reason and an expiry date: a silenced finding nobody remembers is a real risk.</p>
     </div>
   </div>
@@ -163,17 +163,17 @@ Total: 1 (CRITICAL: 1)
       <tr><td>--severity CRITICAL</td><td>report only this severity (a list: <code>HIGH,CRITICAL</code>)</td><td>Default: all severities.</td></tr>
       <tr><td>--exit-code 1</td><td>exit with 1 when something is found</td><td>Default 0: the scan would never fail the build. This flag is the gate.</td></tr>
       <tr><td>--ignore-unfixed</td><td>skip findings that have no fixed version yet</td><td>You cannot patch what has no patch; decide on purpose whether to ship.</td></tr>
-      <tr><td>.trivyignore (a file)</td><td>CVE IDs to skip: the book's "mark it as a false positive"</td><td>One ID per line. Keep it in Git, reviewed.</td></tr>
+      <tr><td>.trivyignore (a file)</td><td>CVE IDs to skip: your false positives</td><td>One ID per line. Keep it in Git, reviewed.</td></tr>
     </table>
   </div>
   <p class="muted small">Example output with an invented finding: the CVE ID is a placeholder. Not in the book: the book describes scanning without commands.</p>
 
   <h3 id="config-as-code">Configuration as code</h3>
-  <p>"Scanning app code for vulnerabilities is widely accepted as good production hygiene. However, scanning your Dockerfiles, Kubernetes YAML files, Helm charts, and other configuration files is less widely adopted." The book's case: an IBM data science experiment "embedded private TLS keys in its container images. This meant attackers could pull the image and gain root access to the nodes hosting the containers. The whole thing would've been easily avoided if they'd performed a security review against their Dockerfiles."
-    Today such checks are automated "with tools that implement policy as code rules": a scanner reads the Containerfile and the manifests and flags <code>USER root</code>, a copied key file, <code>privileged: true</code>, a missing <code>resources.limits</code>, an image without a digest (<code>trivy config .</code>, Checkov, kube-linter, or the admission policies of lesson <a href="05-03-admission-control.html#policies">05-03</a>).</p>
+  <p>Most teams scan their code. Far fewer scan what surrounds it: Dockerfiles, Kubernetes YAML, Helm charts, other settings. The book tells what that can cost. In a data science experiment at IBM, private TLS keys had been built into the images. Whoever pulled an image had the keys, and with them root on the nodes. One look at the Dockerfiles would have been enough to see it.
+    Today such checks are automated, with rules that are files themselves (<b>policy as code</b>): a scanner reads the Containerfile and the manifests and flags <code>USER root</code>, a copied key file, <code>privileged: true</code>, a missing <code>resources.limits</code>, an image without a digest (<code>trivy config .</code>, Checkov, kube-linter, or the admission policies of lesson <a href="05-03-admission-control.html#policies">05-03</a>).</p>
 
   <h3 id="signing">Sign container images</h3>
-  <p>"Trust is a big deal in today's world, and cryptographically signing content at every stage in the software delivery pipeline is becoming the norm." The model (the book's Figure 17.3): "developers cryptographically sign their images, and consumers cryptographically verify them when they pull them and run them. This gives the consumer confidence they're working with the correct image and that it hasn't been tampered with."</p>
+  <p>How do you know that an image is really the one your team built? By a signature, and more and more teams sign at every step of the pipeline. The model (the book's Figure 17.3): the developer signs the image; whoever pulls or runs it checks the signature. If the check passes, two things are certain: it is the right image, and nobody has changed it since.</p>
   <div class="grid">
     <div class="card comp c-spec">
       <h4>Image signature <code>cosign · Sigstore</code></h4>
@@ -189,11 +189,11 @@ Total: 1 (CRITICAL: 1)
       <h4>SBOM: the list of ingredients</h4>
       <p>A <b>Software Bill of Materials</b> is a machine-readable list of every package in an image, with versions and licenses (formats: SPDX, CycloneDX). The build produces it; it is signed and stored with the image as an <b>attestation</b>.</p>
       <p>Why: when the next big vulnerability is announced, you search your SBOMs for the package instead of scanning every image again, and you can answer "are we affected?" in minutes. Kubernetes publishes an SBOM for each of its own releases.</p>
-      <p class="muted small">Not in the book. The book: signing "is usually implemented by the container runtime. You should look at tools that allow you to define and enforce enterprise-wide signing policies so it's not left up to individual users."</p>
+      <p class="muted small">Not in the book. On signing, the book adds: do not leave it to each person. Use a tool that sets one rule for the whole company and enforces it.</p>
     </div>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book says verification "is usually implemented by the container runtime". On Kubernetes today it is usually done one step earlier, at <b>admission</b>: a policy controller (Sigstore's policy-controller, Kyverno's <code>verifyImages</code>, Ratify with Gatekeeper) checks the signature when the Pod is created, rejects it if the check fails, and rewrites the tag to the verified digest. Kubernetes has no built-in signature check.
-    Kubernetes signs its own artifacts: the book's "Starting with Kubernetes v1.26, all binary artifacts and container images used to build Kubernetes clusters are cryptographically signed", with cosign, keyless.</div>
+  <div class="book-vs"><b>The book; today</b> In the book, the container runtime usually does the checking. On Kubernetes today it is usually done one step earlier, at <b>admission</b>: a policy controller (Sigstore's policy-controller, Kyverno's <code>verifyImages</code>, Ratify with Gatekeeper) checks the signature when the Pod is created, rejects it if the check fails, and rewrites the tag to the verified digest. Kubernetes has no built-in signature check.
+    Kubernetes signs what it publishes itself, programs and images, since v1.26: with cosign, keyless.</div>
   <pre class="code"><span class="cm"># verify an image of Kubernetes itself (from the Kubernetes documentation; not run during the course build)</span>
 <span class="pr">$ </span>cosign verify registry.k8s.io/kube-apiserver-amd64:v1.37.0 \
     --certificate-identity krel-trust@k8s-releng-prod.iam.gserviceaccount.com \
@@ -286,20 +286,20 @@ Total: 1 (CRITICAL: 1)
   <p class="muted small">Not in the book. Example output and example policy; the denial text is the format of ValidatingAdmissionPolicy and has not been run on the course cluster yet. The policy-controller is an admission webhook (lesson <a href="05-03-admission-control.html">05-03</a>); it acts in Namespaces that carry its opt-in label. Kyverno's <code>verifyImages</code> rule does the same job.</p>
 
   <h3 id="workflow">The book's image promotion workflow</h3>
-  <p>"Your build pipelines should include as many of the following as possible":</p>
+  <p>A checklist for a pipeline. The more of it you have, the better:</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>#</th><th>The book's item</th><th>In this lesson</th></tr>
-      <tr><td>1</td><td>"Policies forcing the use of signed images"</td><td><a href="#admission">admission policies</a> · scene step 9</td></tr>
-      <tr><td>2</td><td>"Network rules restricting which nodes can push and pull images"</td><td><a href="#access">control access</a> · scene step 3</td></tr>
-      <tr><td>3</td><td>"RBAC rules protecting image repositories"</td><td><a href="#access">control access</a> · scene step 7</td></tr>
-      <tr><td>4</td><td>"Use of approved base images"</td><td><a href="#base-images">approved base images</a> · scene step 3</td></tr>
-      <tr><td>5</td><td>"Image scanning for known vulnerabilities"</td><td><a href="#scanning">scanning</a> · scene step 5</td></tr>
-      <tr><td>6</td><td>"Promotion and quarantining of images based on scan results"</td><td><a href="#scanning">scanning</a> · scene steps 5 and 7</td></tr>
-      <tr><td>7</td><td>"Review and scan infrastructure-as-code configuration files"</td><td><a href="#config-as-code">configuration as code</a></td></tr>
+      <tr><td>1</td><td>Only signed images may run</td><td><a href="#admission">admission policies</a> · scene step 9</td></tr>
+      <tr><td>2</td><td>Firewall rules: which nodes can reach the registry, to push or to pull</td><td><a href="#access">control access</a> · scene step 3</td></tr>
+      <tr><td>3</td><td>Rights per repository: who may push, who may pull</td><td><a href="#access">control access</a> · scene step 7</td></tr>
+      <tr><td>4</td><td>Every image starts from an approved base</td><td><a href="#base-images">approved base images</a> · scene step 3</td></tr>
+      <tr><td>5</td><td>Every image is scanned for known holes</td><td><a href="#scanning">scanning</a> · scene step 5</td></tr>
+      <tr><td>6</td><td>The scan decides: on to production, or locked away</td><td><a href="#scanning">scanning</a> · scene steps 5 and 7</td></tr>
+      <tr><td>7</td><td>Dockerfiles, YAML and charts are reviewed and scanned like code</td><td><a href="#config-as-code">configuration as code</a></td></tr>
     </table>
   </div>
-  <p class="muted small">"There are more things you can do, and the list isn't supposed to represent an exact workflow."</p>
+  <p class="muted small">The list is not complete, and it is not an order of steps.</p>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="project">5. Kubernetes secures its own supply chain</h2>
@@ -307,11 +307,11 @@ Total: 1 (CRITICAL: 1)
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book</th><th>What it is</th><th>How you use it</th></tr>
-      <tr><td>"Starting with Kubernetes v1.26, all binary artifacts and container images used to build Kubernetes clusters are cryptographically signed."</td><td>Release binaries, tarballs and images signed with cosign (keyless); an SBOM per release</td><td><code>cosign verify-blob</code> for a downloaded <code>kubectl</code>, <code>cosign verify</code> for images (command above). At least compare the SHA-256 checksum of every download (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>).</td></tr>
-      <tr><td>"An official feed for all publicly announced Kubernetes vulnerabilities (CVEs). Since v1.27, a JSON and RSS feed that auto-refreshes when any new CVE is announced."</td><td>One machine-readable list of every CVE in Kubernetes itself</td><td>Subscribe your alerting to it; it tells you when to upgrade.</td></tr>
-      <tr><td>"Many cloud providers implement confidential computing services such as confidential virtual machines and confidential containers … to secure data in use by enabling memory encryption"</td><td>Hardware that encrypts a VM's memory, so that even the cloud's own host system cannot read it. Data is then protected at rest, in transit <b>and in use</b></td><td>"Some cloud providers even offer it as part of their hosted Kubernetes services": a node pool type you choose.</td></tr>
-      <tr><td>"An up-to-date third-party security audit of Kubernetes was published in April 2023 based on Kubernetes 1.24. It's the second report of its kind and follows on from the original in 2019."</td><td>Outside security firms reviewing Kubernetes' design and code (the 2023 audit was done by NCC Group)</td><td>"Great tools for identifying potential threats to your Kubernetes environments, as well as potential ways to mitigate them": ready-made threat models.</td></tr>
-      <tr><td>"The Cloud Native Security Whitepaper is worth reading … to level up and gain a more holistic perspective"</td><td>A CNCF document on security across the whole lifecycle: develop, distribute, deploy, run</td><td>Reading, after this module.</td></tr>
+      <tr><td><b>Signed releases</b>, since v1.26: every program and every image that a cluster is built from</td><td>Release binaries, tarballs and images signed with cosign (keyless); an SBOM per release</td><td><code>cosign verify-blob</code> for a downloaded <code>kubectl</code>, <code>cosign verify</code> for images (command above). At least compare the SHA-256 checksum of every download (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>).</td></tr>
+      <tr><td><b>A CVE feed</b>: all published Kubernetes vulnerabilities, since v1.27 as JSON and RSS, updated by itself</td><td>One machine-readable list of every CVE in Kubernetes itself</td><td>Subscribe your alerting to it; it tells you when to upgrade.</td></tr>
+      <tr><td><b>Confidential computing</b>: many clouds offer VMs and containers whose memory is encrypted</td><td>Hardware that encrypts a VM's memory, so that even the cloud's own host system cannot read it. Data is then protected at rest, in transit <b>and in use</b></td><td>Some hosted Kubernetes services have it built in: a node pool type you choose.</td></tr>
+      <tr><td><b>A security audit</b> by outsiders, published in April 2023, about Kubernetes 1.24. The first one was in 2019</td><td>Outside security firms reviewing Kubernetes' design and code (the 2023 audit was done by NCC Group)</td><td>Read them for ideas: what could threaten your cluster, and what helps against it. Ready-made threat models.</td></tr>
+      <tr><td><b>The Cloud Native Security Whitepaper</b>: the book recommends it for the view of the whole</td><td>A CNCF document on security across the whole lifecycle: develop, distribute, deploy, run</td><td>Reading, after this module.</td></tr>
     </table>
   </div>
   <p class="muted small">The book's sixth item, the kubelet's default seccomp profile (1.27), is in lesson <a href="05-08-pod-security.html#seccomp">05-08</a>.</p>
@@ -356,7 +356,7 @@ tagged   0/1     0            0           25s</span>
   <div class="recap">
     <h2>Recap</h2>
     <ul>
-      <li>The <b>supply chain</b> is the path from a developer's machine to production. Containers made it "easier than ever to run dangerous code".</li>
+      <li>The <b>supply chain</b> is the path from a developer's machine to production. Containers made it easy to run code from strangers.</li>
       <li>Public registries: protect what you push, do not trust what you pull. Official images are vetted, community images are not. Give developers a standard, frictionless way to get images.</li>
       <li>A small set of <b>approved, hardened base images</b>; a process for exceptions; private registries (or private repositories) with role-based push and pull; nodes that reach only the registry; only the build system pushes.</li>
       <li><b>Scan</b> in CI against CVE databases; fail the build and quarantine on critical findings; allow reviewed false positives. Scan configuration files too.</li>
@@ -520,14 +520,14 @@ ${S("sys", "new CVE next month? Search the SBOMs, rebuild on the patched base, n
           state: { focus: ["dev", "build"], wires: { "dev-build": { label: "git push", narrow: { label: "" } } },
             flows: [{ wire: "dev-build", packet: "src", count: 1, period: 2.4 }] } },
         { name: "Bad base", tag: "problem", title: "Break it: a base image from a stranger",
-          body: ["A developer needs a variant of nginx, searches a public registry and takes a community image. Its name is one letter away from the real one.", "The build works. Inside the base sits a small program that calls home.", "The book: \"You should not trust the images you pull from public registries.\" Community images \"do not undergo rigorous vetting\"."],
+          body: ["A developer needs a variant of nginx, searches a public registry and takes a community image. Its name is one letter away from the real one.", "The build works. Inside the base sits a small program that calls home.", "Nobody had checked this image. A public registry takes almost anything."],
           changes: [["!", "a backdoor in the base layer of every image built on it"]],
           metrics: nums(bad("unknown"), "?", "none"), detail: DETAIL[1],
           state: { focus: ["pub", "build", "dev"], nodes: { pub: { hidden: false, tone: "fail", badge: "ngnix: a look-alike", badgeTone: "fail" }, build: { badge: "builds fine", badgeTone: "fail" } },
             wires: { "pub-build": { hidden: false, tone: "fail", label: "FROM", narrow: { label: "" } } },
             flows: [{ wire: "pub-build", packet: "bad", count: 2, period: 2.4 }, { wire: "dev-build", packet: "src", count: 1, period: 2.4 }] } },
         { name: "Approved", tag: "fix", title: "Fix: approved base images, from your own registry",
-          body: ["A small set of hardened base images, built from official ones, lives in your private registry.", "Builders and nodes can reach that registry and nothing else on the internet. The look-alike cannot even be downloaded.", "And it must be the easy way: if getting an approved image is slow, people \"feel the need to bypass the process\"."],
+          body: ["A small set of hardened base images, built from official ones, lives in your private registry.", "Builders and nodes can reach that registry and nothing else on the internet. The look-alike cannot even be downloaded.", "And it must be the easy way: if getting an approved image is slow, people look for a way around it."],
           changes: [["+", "approved bases in the private registry"], ["~", "builders: no internet except the registry"]],
           metrics: nums("approved", "?", "none"), detail: DETAIL[2],
           state: { focus: ["build", "prod", "dev"], nodes: { pub: { hidden: false, badge: "blocked", badgeTone: "plumbing" }, build: { badge: "approved base", badgeTone: "actual" } },
@@ -555,7 +555,7 @@ ${S("sys", "new CVE next month? Search the SBOMs, rebuild on the patched base, n
             wires: { "sign-dev": { label: "push", narrow: { label: "" } } },
             flows: [{ wire: "sign-dev", packet: "ok", count: 1, period: 2.4 }] } },
         { name: "Promote", title: "Promote: from the dev repository to prod",
-          body: ["Developers may push to dev and test repositories. Only the build system may push to production repositories.", "Promotion copies the scanned, signed digest from one to the other: same bytes, same digest, the signature stays valid.", "The book: \"promotion and quarantining of images based on scan results\"."],
+          body: ["Developers may push to dev and test repositories. Only the build system may push to production repositories.", "Promotion copies the scanned, signed digest from one to the other: same bytes, same digest, the signature stays valid.", "A failed scan would have sent it into quarantine instead."],
           changes: [["+", "<code>shop-prod/web@sha256:9b2c…</code>"]],
           metrics: nums("approved", 0, "signed"), detail: DETAIL[6],
           state: { focus: ["devrepo", "prod"], nodes: { prod: { badge: "sha256:9b2c…", badgeTone: "actual" }, devrepo: { badge: "sha256:9b2c…", badgeTone: "plumbing" } },
@@ -627,7 +627,7 @@ ${S("sys", "new CVE next month? Search the SBOMs, rebuild on the patched base, n
       ],
       whatIf: [
         { label: "rebuild on the patched base", set: { found: 0 }, step: 4, html: `Found {found} (before: {found.before}): the build <b>{over.text}</b>. The real fix.` },
-        { label: "mark it as a false positive", set: { fp: 1 }, step: 4, html: `Counted {left}: the build <b>{over.text}</b>. The vulnerable library is still in the image; you decided it cannot be reached. The book's Python example.` },
+        { label: "accept it as a false positive", set: { fp: 1 }, step: 4, html: `Counted {left}: the build <b>{over.text}</b>. The vulnerable library is still in the image; you decided it cannot be reached. The book's Python example.` },
         { label: "three new CVEs appear", set: { found: 4 }, step: 4, html: `Found {found}, counted {left}: the build <b>{over.text}</b>. The same image that passed yesterday.` },
         { label: "a policy that allows 5", set: { found: 4, allow: 5 }, step: 4, html: `Counted {left}, allowed {allow}: the build <b>{over.text}</b>. A gate that never closes.` },
       ],

@@ -140,12 +140,12 @@
       <tr><td>kind: Deployment<br>apiVersion: apps/v1</td><td>create a Deployment object, as the Deployment resource is defined in the <code>apps/v1</code> API</td><td>none</td><td>kubectl cannot tell what the file is. (The book prints <code>kind</code> first; the order of keys does not matter.)</td></tr>
       <tr><td>metadata.name: hello-deploy</td><td>the Deployment's name. It becomes the start of every ReplicaSet and Pod name</td><td>none</td><td>Rejected. It must be a valid DNS name: <b>lowercase</b> letters, digits, <code>-</code> and <code>.</code> only (<a href="#break-it">break-it D</a>).</td></tr>
       <tr><td>spec.replicas: 10</td><td>how many Pods you want. The ReplicaSet controller creates ten copies of the Pod in <code>spec.template</code></td><td>1</td><td>One Pod.</td></tr>
-      <tr><td>spec.selector.matchLabels<br>app: hello-world</td><td>the labels a Pod must have for the Deployment and ReplicaSet controllers to manage it</td><td>none (required)</td><td>Rejected. It must match <code>spec.template.metadata.labels</code>, and cannot be changed later.</td></tr>
-      <tr><td>spec.revisionHistoryLimit: 5</td><td>keep the 5 most recent old ReplicaSets, so you can roll back to the last 5 versions</td><td>10</td><td>Nothing breaks: 10 are kept. More = more rollback choices, but many old objects bloat a large cluster with lots of releases. <code>0</code> = no rollback at all.</td></tr>
+      <tr><td>spec.selector.matchLabels<br>app: hello-world</td><td>which Pods belong to this Deployment: those with these labels. Its controllers count and manage only them</td><td>none (required)</td><td>Rejected. It must match <code>spec.template.metadata.labels</code>, and cannot be changed later.</td></tr>
+      <tr><td>spec.revisionHistoryLimit: 5</td><td>how many old ReplicaSets stay. Each one is a version you can return to, so here: five</td><td>10</td><td>Nothing breaks: 10 are kept. More = more rollback choices, but many old objects bloat a large cluster with lots of releases. <code>0</code> = no rollback at all.</td></tr>
       <tr><td>spec.progressDeadlineSeconds: 300</td><td>how long a rollout may make <b>no progress</b> before the Deployment is reported as stalled</td><td>600</td><td>You wait 10 minutes instead of 5 for the stalled report.</td></tr>
       <tr><td>spec.minReadySeconds: 10</td><td>a new Pod must stay Ready this long before it counts as <b>available</b></td><td>0</td><td>A Pod counts as available the moment it is Ready. Rollouts go as fast as Pods start.</td></tr>
       <tr><td>spec.strategy</td><td>how the Deployment controller replaces Pods when you update the template: <code>RollingUpdate</code>, at most 1 below and 1 above ten</td><td>RollingUpdate, 25% / 25%</td><td>The defaults apply. Not used at all for creating or scaling: taught in <a href="02-08-rolling-updates.html">02-08</a>.</td></tr>
-      <tr><td>spec.template</td><td>everything below it is the Pod this Deployment manages</td><td>none (required)</td><td>Rejected.</td></tr>
+      <tr><td>spec.template</td><td>the pattern for the Pods: from here down it is a Pod manifest without a name</td><td>none (required)</td><td>Rejected.</td></tr>
       <tr><td>template.metadata.labels<br>app: hello-world</td><td>the label every Pod gets. Matches the selector</td><td>none</td><td>Rejected when it does not match the selector.</td></tr>
       <tr><td>containers[].name: hello-pod</td><td>the container's name inside the Pod (a single-container Pod)</td><td>none</td><td>Rejected.</td></tr>
       <tr><td>containers[].image</td><td>the image to run: repository <code>nigelpoulton/k8sbook</code> on Docker Hub, tag <code>1.0</code></td><td>none</td><td>Rejected. A tag that does not exist is accepted and then fails at the pull.</td></tr>
@@ -167,7 +167,7 @@ hello-deploy-54f5d46964-2bq8m   1/1     Running   0          40s
 hello-deploy-54f5d46964-4x9wz   1/1     Running   0          40s
 …                                                              <span class="cm"># ten rows</span></span></pre>
   <p class="muted small">Example output. kubectl reads the server's address and your credentials from your kubeconfig file and sends them with every command: you never log in by hand.
-    After <code>created</code>, the Deployment's configuration is stored in the cluster store as a record of intent, the ten Pods are scheduled to healthy worker nodes,
+    After <code>created</code>, your request is on record in the cluster store, the ten Pods are scheduled to healthy worker nodes,
     and the Deployment and ReplicaSet controllers keep watching in the background.</p>
   <div class="table-scroll">
     <table class="fields">
@@ -286,7 +286,7 @@ Pod Template:
     </table>
   </div>
   <p>The two outputs look alike on purpose. Configuration flows <b>down</b>: the Deployment dictates the ReplicaSet's replicas, selector and template.
-    Status flows <b>up</b>: the ReplicaSet's observed state is rolled up into the Deployment's status.</p>
+    Status flows <b>up</b>: the ReplicaSet counts its Pods, and the Deployment takes that count into its own status.</p>
 
   <h3 id="lb-yml">Reach the app: <code>lb.yml</code>, field by field</h3>
   <p>The Deployment runs ten replicas, but nothing can connect to them yet. A <b>Service</b> gives network access to Pods. Services are the next module; for now: it selects Pods by label, just as the Deployment does.</p>

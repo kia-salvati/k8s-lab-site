@@ -128,8 +128,8 @@
       <tr><td>images</td><td>changes an image's name, tag or digest wherever it is used</td><td>unchanged</td><td><code>name</code> matches the image name in the base (without tag). <code>newName</code>, <code>newTag</code>, <code>digest</code>. Quote tags: <code>1.30</code> unquoted is the number 1.3.</td></tr>
       <tr><td>patches</td><td>partial edits of single objects (section 5)</td><td>none</td><td></td></tr>
       <tr><td>configMapGenerator · secretGenerator</td><td>build ConfigMaps and Secrets from literals, env files or files</td><td>none</td><td>Names get a content hash (section 6). <code>generatorOptions.disableNameSuffixHash: true</code> switches that off.</td></tr>
-      <tr><td>components</td><td>reusable optional pieces that several overlays can switch on</td><td>none</td><td>"With TLS", "with monitoring": a mix-in, where a base is a foundation.</td></tr>
-      <tr><td>replacements</td><td>copies a field's value from one object into fields of others</td><td>none</td><td>The successor of <code>vars</code>.</td></tr>
+      <tr><td>components</td><td>reusable optional pieces that several overlays can switch on</td><td>none</td><td>"With TLS", "with debug tools": a mix-in, where a base is a foundation. <a href="#components">Example in section 5</a>.</td></tr>
+      <tr><td>replacements</td><td>copies a field's value from one object into fields of others</td><td>none</td><td>The successor of <code>vars</code>. <a href="#replacements">Example in section 5</a>.</td></tr>
     </table>
   </div>
   <p class="muted small">Older files use <code>bases:</code> (now part of <code>resources</code>), <code>patchesStrategicMerge:</code> and <code>patchesJson6902:</code> (now <code>patches</code>), <code>commonLabels:</code> (now <code>labels</code>) and <code>vars:</code> (now <code>replacements</code>). Kustomize 5 still reads them and prints a deprecation warning.</p>
@@ -194,6 +194,88 @@
       path: /spec/template/spec/terminationGracePeriodSeconds
       value: 60</pre>
   <p class="muted small">A patch can be a file (<code>path:</code>) or inline text (<code>patch: |-</code>). Leave the container's <code>name</code> out of a strategic merge patch and the build fails or, with other list types, your patch replaces the whole list.</p>
+
+  <h3 id="components">Components: one optional extra for several overlays</h3>
+  <p><b>The problem.</b> Dev and test need debug tools: more logging and a toolbox container. Prod must not have them. In the base they would reach prod too. Copied into both overlays they drift apart.
+    <b>A component</b> is that extra as a folder of its own. An overlay switches it on with one line.</p>
+  <pre class="code"><span class="cm"># components/debug/kustomization.yaml</span>
+<span class="k">apiVersion</span>: kustomize.config.k8s.io/v1alpha1   <span class="cm"># v1alpha1 and Component: not the usual two values</span>
+<span class="k">kind</span>: Component
+<span class="k">configMapGenerator</span>:
+- <span class="k">name</span>: web-config
+  <span class="k">behavior</span>: merge                              <span class="cm"># change the ConfigMap the base generates</span>
+  <span class="k">literals</span>:
+  - LOG_LEVEL=debug
+<span class="k">patches</span>:
+- <span class="k">path</span>: toolbox-patch.yaml
+---
+<span class="cm"># components/debug/toolbox-patch.yaml</span>
+<span class="k">apiVersion</span>: apps/v1
+<span class="k">kind</span>: Deployment
+<span class="k">metadata</span>:
+  <span class="k">name</span>: web
+<span class="k">spec</span>:
+  <span class="k">template</span>:
+    <span class="k">spec</span>:
+      <span class="k">containers</span>:
+      - <span class="k">name</span>: toolbox                          <span class="cm"># a new name, so it is added next to web</span>
+        <span class="k">image</span>: busybox:1.37
+        <span class="k">command</span>: ["sleep", "infinity"]
+---
+<span class="cm"># overlays/dev/kustomization.yaml</span>
+<span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">resources</span>:
+- ../../base
+<span class="k">components</span>:                                  <span class="cm"># the switch. overlays/prod does not have these two lines</span>
+- ../../components/debug
+<span class="k">namespace</span>: dev
+<span class="k">namePrefix</span>: dev-</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl kustomize overlays/dev | grep -E 'LOG_LEVEL|name: (web|toolbox)$'
+<span class="out">  LOG_LEVEL: debug
+        name: toolbox
+        name: web</span>
+<span class="pr">$ </span>kubectl kustomize overlays/prod | grep -E 'LOG_LEVEL|name: (web|toolbox)$'
+<span class="out">  LOG_LEVEL: info
+        name: web</span></pre>
+  <p><b>Why not a second base?</b> A base stands alone: it is built first, from its own files only. This patch needs a Deployment <code>web</code> that is not in the component's folder. A component is applied <b>on top of</b> what the overlay has collected so far, so it can patch it.
+    List the folder under <code>resources</code> by mistake and the build stops: <code>expected kind != 'Component'</code>.</p>
+
+  <h3 id="replacements">Replacements: copy one value to another place</h3>
+  <p><b>The problem.</b> The app wants the name of its own Service in an environment variable. The overlay adds a prefix, so in prod the Service is called <code>prod-web</code>. Kustomize rewrites the references it <b>knows</b> (<code>configMapRef</code>), but an environment variable is only text to it. <b>A replacement</b> says: take the value from here, write it there.</p>
+  <pre class="code"><span class="cm"># base/deployment.yaml, in the container web</span>
+        <span class="k">env</span>:
+        - <span class="k">name</span>: PUBLIC_HOST
+          <span class="k">value</span>: CHANGE-ME                       <span class="cm"># a placeholder; the field must exist</span>
+---
+<span class="cm"># overlays/prod/kustomization.yaml</span>
+<span class="k">apiVersion</span>: kustomize.config.k8s.io/v1beta1
+<span class="k">kind</span>: Kustomization
+<span class="k">resources</span>:
+- ../../base
+<span class="k">namespace</span>: prod
+<span class="k">namePrefix</span>: prod-
+<span class="k">replacements</span>:
+- <span class="k">source</span>:                              <span class="cm"># FROM: one field of one object</span>
+    <span class="k">kind</span>: Service
+    <span class="k">name</span>: web                          <span class="cm"># the name in the base</span>
+    <span class="k">fieldPath</span>: metadata.name
+  <span class="k">targets</span>:                             <span class="cm"># TO: one or more objects, one or more fields</span>
+  - <span class="k">select</span>:
+      <span class="k">kind</span>: Deployment
+      <span class="k">name</span>: web
+    <span class="k">fieldPaths</span>:
+    - spec.template.spec.containers.[name=web].env.[name=PUBLIC_HOST].value</pre>
+  <pre class="code"><span class="pr">$ </span>kubectl kustomize overlays/prod | grep -A1 PUBLIC_HOST
+<span class="out">        - name: PUBLIC_HOST
+          value: prod-web</span></pre>
+  <ul>
+    <li><b>Read the path</b> like a walk through the YAML: <code>[name=web]</code> means "the list item whose <code>name</code> is <code>web</code>". No counting, so reordering the list breaks nothing.</li>
+    <li><b>The prefix is already in the value.</b> You write <code>web</code> (the name in the base); the copied value is the final one, <code>prod-web</code>.</li>
+    <li><b>A wrong path is an error, not a silent miss:</b> <code>unable to find field "…" in replacement target</code>. To create a missing field, add <code>options: { create: true }</code> to the target.</li>
+    <li><b>Not a template.</b> It copies a value that already exists in one of your objects; it cannot compute one.</li>
+  </ul>
+  <p class="muted small">Both examples were built with <code>kubectl kustomize</code> (Kustomize v5.7.1). They extend the layout of section 3 with a folder <code>components/</code> next to <code>base/</code> and <code>overlays/</code>; the overlays are shortened to the lines that matter here.</p>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="generators">6. Generators: a config change becomes a rollout</h2>
@@ -335,7 +417,7 @@ deployment.apps/dev-web unchanged</span>
 
   <div class="callout book">
     <strong>The book mentions; here in full</strong>
-    The book does not name Kustomize. Its chapter 12 gives the problem this lesson solves: "Imagine you work for a company with three environments: Dev, Test, Prod … each environment has its own network policies and security policies, as well as its own unique credentials and certificates" (page 177), and answers it for the <b>image</b> with ConfigMaps. This lesson adds the answer for the <b>YAML</b>.
+    The book does not name Kustomize. Its chapter 12 gives the problem this lesson solves: one company, the environments Dev, Test and Prod, and in each other network rules, other security rules, other passwords and certificates (page 177). The book answers it for the <b>image</b> with ConfigMaps. This lesson adds the answer for the <b>YAML</b>.
     Substitution: the book applies single files with <code>kubectl apply -f</code>; here: folders with <code>kubectl apply -k</code>.
     <p class="small"><b>Sources.</b> <i>The Kubernetes Book</i>, 2024 Edition, pages 176–178 ·
       <a href="https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/">kubernetes.io: Declarative Management of Kubernetes Objects Using Kustomize</a> ("Since 1.14, kubectl also supports the management of Kubernetes objects using a kustomization file"; <code>kubectl kustomize</code>, <code>apply / get / describe / diff / delete -k</code>; generators, the hash suffix and rewritten references; <code>generatorOptions</code>; <code>namespace</code>, <code>namePrefix</code>, <code>labels</code> with <code>includeSelectors</code>; <code>patches</code>, "it is mandatory to specify the target field" for Json6902; <code>images</code>; bases and overlays; the feature list) ·

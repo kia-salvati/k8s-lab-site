@@ -63,8 +63,8 @@
     <p class="muted small">The picture imagines a control-plane node and three workers in two zones. The course's kind cluster has two workers and no zone labels; the lab adds the labels by hand. The scores are made-up numbers: the real ones are sums over many plugins. The fill bars ("% requested") are imagined small nodes too: <b>a kind node reports your whole machine's CPU count and memory</b>, so on kind step 10 ("the cluster is full") only happens with very large requests, and the lab leaves preemption out for that reason. The new Pod is drawn outside the frame only to show that it has no node yet; it is an object in the cluster like any other.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>1. Filter</h4><p>The book: "It ignores nodes incapable of running the tasks." Each node must pass <b>every</b> check: enough unrequested CPU and memory, taints tolerated, node selector and required affinity matched, host ports free.</p></div>
-    <div class="card"><h4>2. Score</h4><p>"…and ranks the remaining ones… Each is worth points, and the nodes with the most points are selected." Free resources, image already there, spread, your preferred rules.</p></div>
+    <div class="card"><h4>1. Filter</h4><p>A node that cannot run the Pod is out. Each node must pass <b>every</b> check: enough unrequested CPU and memory, taints tolerated, node selector and required affinity matched, host ports free.</p></div>
+    <div class="card"><h4>2. Score</h4><p>The nodes that are left get points, and the one with the most points wins. Free resources, image already there, spread, your preferred rules.</p></div>
     <div class="card"><h4>3. Bind</h4><p>The scheduler writes the node's name into the Pod (<code>spec.nodeName</code>). That is all it does: the kubelet of that node starts the containers (<a href="../01-big-picture/01-02-architecture.html#apply-flow">01-02</a>).</p></div>
   </div>
 
@@ -89,14 +89,14 @@
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>The book's list</h4><p>"It checks for taints, affinity and anti-affinity rules, network port availability, and available CPU and memory… ranks the remaining ones according to factors such as whether it already has the required image, the amount of available CPU and memory, and number of tasks it's currently running." Every item is in the table above.</p></div>
+    <div class="card"><h4>The book's list</h4><p>To filter: taints, affinity rules in both directions, free ports, enough CPU and memory. To score: is the image on the node already, how much CPU and memory is free, how much does the node run today. Every item is in the table above.</p></div>
     <div class="card"><h4>Decided once</h4><p>Every rule name ends in <code>IgnoredDuringExecution</code>: rules are checked when the Pod is placed, never again. Change a node's label afterwards and the Pods already there stay. Only a <code>NoExecute</code> taint acts on running Pods.</p></div>
     <div class="card"><h4>Going around it</h4><p>A Pod created with <code>spec.nodeName</code> already set skips the scheduler: the kubelet of that node just runs it, even past <code>NoSchedule</code> taints and full books. For tests and custom schedulers only.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="node-selector">4. nodeSelector: the simple one</h2>
-  <p>The book: "nodeSelectors are the simplest way of running Pods on specific nodes. You give the nodeSelector a list of labels, and the scheduler will only assign the Pod to a node with all the labels."</p>
+  <p>Write labels into the Pod's <code>nodeSelector</code>, and only a node that has <b>every one</b> of them will do. There is no simpler way to choose nodes.</p>
   <pre class="code"><span class="pr">$ </span>kubectl label node k8s-lab-worker disktype=ssd
 <span class="out">node/k8s-lab-worker labeled</span></pre>
   <pre class="code"><span class="k">spec</span>:
@@ -117,7 +117,7 @@
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="node-affinity">5. Node affinity: hard and soft, attract and repel</h2>
-  <p>The book: "Affinity and anti-affinity rules are like a more powerful nodeSelector… Affinity rules attract. Anti-affinity rules repel. Hard rules must be obeyed. Soft rules are only suggestions."</p>
+  <p>The same idea as a nodeSelector, but it can say much more. <b>Affinity</b> pulls a Pod towards a node, <b>anti-affinity</b> pushes it away. A <b>hard</b> rule must be met, or the Pod waits. A <b>soft</b> rule is a wish.</p>
   <p class="code-label">the book's example, a hard rule: only nodes labeled project=qsk</p>
   <pre class="code"><span class="k">spec</span>:
   <span class="k">affinity</span>:
@@ -142,19 +142,19 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Field</th><th>What it does</th><th>Good to know</th></tr>
-      <tr><td>requiredDuringScheduling…</td><td>a filter. The book: "It won't schedule the Pod if it can't find a node with that label."</td><td>No match = Pending.</td></tr>
-      <tr><td>preferredDuringScheduling…</td><td>points in the score. "The scheduler would try to find a node with the label, but if it can't find one, it'll still schedule it."</td><td>Each matching rule adds its <code>weight</code> (1–100) to the node's score.</td></tr>
+      <tr><td>requiredDuringScheduling…</td><td>a filter: a node without the label is out, even if it is the only one left.</td><td>No match = Pending.</td></tr>
+      <tr><td>preferredDuringScheduling…</td><td>points in the score. A node with the label is better; if there is none, another node will do.</td><td>Each matching rule adds its <code>weight</code> (1–100) to the node's score.</td></tr>
       <tr><td>…IgnoredDuringExecution</td><td>the rule is not re-checked for running Pods</td><td>Remove the label and the Pod "continues to run".</td></tr>
       <tr><td>nodeSelectorTerms[]</td><td>several terms are <b>OR</b>: one matching term is enough</td><td></td></tr>
       <tr><td>matchExpressions[]</td><td>several expressions inside one term are <b>AND</b></td><td></td></tr>
-      <tr><td>operator</td><td><code>In</code> · <code>NotIn</code> · <code>Exists</code> · <code>DoesNotExist</code> · <code>Gt</code> · <code>Lt</code> (integers)</td><td>The book: "If it was an anti-affinity rule, the scheduler would look for nodes that don't have the label": <code>NotIn</code> or <code>DoesNotExist</code>. There is no <code>nodeAntiAffinity</code> field.</td></tr>
+      <tr><td>operator</td><td><code>In</code> · <code>NotIn</code> · <code>Exists</code> · <code>DoesNotExist</code> · <code>Gt</code> · <code>Lt</code> (integers)</td><td>To keep a Pod away from a label, use <code>NotIn</code> or <code>DoesNotExist</code>. There is no <code>nodeAntiAffinity</code> field.</td></tr>
       <tr><td>together with nodeSelector</td><td>both must hold</td><td></td></tr>
     </table>
   </div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="pod-affinity">6. Pod affinity and anti-affinity: near or away from other Pods</h2>
-  <p>The book: "To select on Pods, the scheduler takes a similar list of labels and schedules the Pod to nodes running other Pods possessing the labels." The rule reads: this Pod should (or should not) run in the same <b>place</b> as Pods with these labels. What "place" means is the <code>topologyKey</code>.</p>
+  <p>Now the labels are not on nodes but on <b>other Pods</b>. The scheduler looks where Pods with these labels run. The rule reads: this Pod should (or should not) run in the same <b>place</b> as Pods with these labels. What "place" means is the <code>topologyKey</code>.</p>
   <pre class="code"><span class="k">spec</span>:
   <span class="k">affinity</span>:
     <span class="k">podAntiAffinity</span>:                                     <span class="cm"># replicas of web: never two on one node</span>
@@ -228,7 +228,7 @@
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="spread">8. Topology spread constraints</h2>
-  <p>The book: "Topology spread constraints are a flexible way of intelligently spreading Pods across your infrastructure for availability, performance, locality, or any other requirements. A typical example is spreading Pods across your cloud or datacenter's underlying availability zones for high availability (HA). However, you can create custom domains for almost anything."</p>
+  <p>Spread the Pods evenly over places. A place can be a node, a zone or a group you make yourself with a label. The usual reason is availability: with Pods in every zone of the cloud, one dead zone does not take the whole app down. Speed is another: Pods near their users or their data.</p>
   <pre class="code"><span class="k">spec</span>:
   <span class="k">topologySpreadConstraints</span>:
   - <span class="k">maxSkew</span>: 1

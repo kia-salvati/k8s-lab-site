@@ -55,13 +55,13 @@
   <div class="grid">
     <div class="card"><h4>The book's seven jobs</h4><p>Build a simple web app · compile it as a Wasm binary · build it into an OCI image · push it to an OCI registry · build a multi-node cluster · configure the cluster for Wasm · deploy the app.</p></div>
     <div class="card"><h4>You can skip the build</h4><p>The book publishes its image, <code>nigelpoulton/k8sbook:wasm-0.1</code>, and its <code>app.yml</code> uses it. Part A (build) teaches what is inside; parts B and C (cluster, deploy) work without it.</p></div>
-    <div class="card"><h4>Why a special cluster</h4><p>The book: "not all Kubernetes distributions include the components to run Wasm yet." Still true: an ordinary kind or k3d node image has no Wasm shim. You need a node image that has one, or an installer.</p></div>
+    <div class="card"><h4>Why a special cluster</h4><p>Many Kubernetes distributions cannot run Wasm as they come. Still true: an ordinary kind or k3d node image has no Wasm shim. You need a node image that has one, or an installer.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why, and what you need</h2>
   <div class="grid">
-    <div class="card"><h4>Why do it by hand?</h4><p>The book: "In the real world, cloud platforms and other tools will simplify the process." They do today (<a href="#today">section 7</a>). Doing every step once is how you can debug the simplified version when it breaks.</p></div>
+    <div class="card"><h4>Why do it by hand?</h4><p>At work, a cloud platform or a tool will do most of this for you (<a href="#today">section 7</a>). Doing every step once is how you can debug the simplified version when it breaks.</p></div>
     <div class="card" id="spin"><h4>What is Spin?</h4><p>A Wasm framework: a runtime (built on Wasmtime), templates, and a command-line tool to scaffold, build, run and publish Wasm apps. An app is one or more components plus a manifest, <code>spin.toml</code>, that maps triggers (an HTTP route) to components.</p></div>
     <div class="card"><h4>What Spin is not</h4><p>Not required for Wasm on Kubernetes: any Wasm shim works the same way. Not a container tool: it does not need Docker to build or run. Not only Rust: templates exist for Go, JavaScript/TypeScript, Python and more.</p></div>
   </div>
@@ -70,14 +70,14 @@
       <tr><th>The book needs</th><th>Today</th><th>Here (this course)</th></tr>
       <tr><td>Docker Desktop 4.27.1 or later</td><td>its Wasm feature is deprecated; plain <code>docker build</code> still packages a Wasm image</td><td><code>podman build</code> (rootless), or skip the build and use the published image</td></tr>
       <tr><td>k3d 5.6.0 or later</td><td>SpinKube's quickstart now uses <b>kind</b> with a node image that contains the Spin shim</td><td>kind, already the course's cluster tool</td></tr>
-      <tr><td>Rust 1.72 or later with the <code>wasm32-wasi</code> target</td><td>that target was renamed <code>wasm32-wasip1</code> and removed under the old name in Rust 1.84 (January 2025). Spin 4's Rust template builds for <code>wasm32-wasip2</code> and asks for Rust 1.94 or later</td><td>only for part A; not installed by the course</td></tr>
-      <tr><td>Spin 2.0 or later ("search the web for install Fermyon Spin")</td><td>Spin is a CNCF Sandbox project at <code>spinframework.dev</code>; current major version 4</td><td>only for part A; not installed by the course</td></tr>
+      <tr><td>Rust (1.72 or newer) and its target <code>wasm32-wasi</code></td><td>that target was renamed <code>wasm32-wasip1</code> and removed under the old name in Rust 1.84 (January 2025). Spin 4's Rust template builds for <code>wasm32-wasip2</code> and asks for Rust 1.94 or later</td><td>only for part A; not installed by the course</td></tr>
+      <tr><td>Spin 2.0 or later (the book sends you to a web search for it)</td><td>Spin is a CNCF Sandbox project at <code>spinframework.dev</code>; current major version 4</td><td>only for part A; not installed by the course</td></tr>
     </table>
   </div>
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="build">3. Part A: build and package the app</h2>
-  <p class="muted small">Optional, as in the book ("You can skip this section if you already know how to compile Wasm apps and package them as OCI images"). Needs Rust and Spin on your machine. The outputs shown are the book's unless marked.</p>
+  <p class="muted small">Optional, as in the book: if you have built a Wasm app and put it into an OCI image before, go on with part B. Needs Rust and Spin on your machine. The outputs shown are the book's unless marked.</p>
   <h3 id="rust-target">The compiler target</h3>
   <pre class="code"><span class="pr">$ </span>rustup target add wasm32-wasi                <span class="cm"># the book</span>
 <span class="out">info: downloading component 'rust-std' for 'wasm32-wasi'
@@ -105,7 +105,7 @@ HTTP path [/...]: /tkb</span>
       <tr><td>Description</td><td>free text, stored in <code>spin.toml</code></td><td></td></tr>
       <tr><td>HTTP path: /tkb</td><td>the route the component answers on</td><td>Default <code>/...</code> = every path. With <code>/tkb</code>, other paths get 404: that is why the test is <code>curl …/tkb</code>.</td></tr>
       <tr><td>Cargo.toml</td><td>Rust's package file (dependencies, crate type)</td><td>Not touched in the book.</td></tr>
-      <tr><td>spin.toml</td><td>"tells Spin how to do things such as build and run the app"</td><td>You edit one line of it below.</td></tr>
+      <tr><td>spin.toml</td><td>Spin's settings for this app: how to build it, how to start it</td><td>You edit one line of it below.</td></tr>
       <tr><td>src/lib.rs</td><td>the app's source code</td><td>You edit one line of it. No <code>tree</code> command? <code>ls -R</code>.</td></tr>
     </table>
   </div>
@@ -129,7 +129,7 @@ fn handle_tkb_wasm(req: Request) -&gt; anyhow::Result&lt;impl IntoResponse&gt; {
     …
 Finished building all Spin components</span></pre>
   <p class="muted small"><code>spin build</code> runs the build command written in <code>spin.toml</code> for each component; for Rust that is a longer <code>cargo build</code>. <code>--target</code>: compile for Wasm, not for your machine. <code>--release</code>: optimized, smaller.
-    The result: <code>target/wasm32-wasi/release/tkb_wasm.wasm</code> (the dash in the app name becomes an underscore). It "will run on any machine with a Wasm runtime"; try it with <code>spin up</code>, which serves it on <code>http://127.0.0.1:3000</code>.</p>
+    The result: <code>target/wasm32-wasi/release/tkb_wasm.wasm</code> (the dash in the app name becomes an underscore). Any machine that has a Wasm runtime can run this file; try it with <code>spin up</code>, which serves it on <code>http://127.0.0.1:3000</code>.</p>
   <div class="book-vs"><b>The book; today</b> With Spin 4 the same command prints <code>cargo build --target wasm32-wasip2 --release</code> and writes <code>target/wasm32-wasip2/release/tkb_wasm.wasm</code>. Every path below that contains <code>wasm32-wasi</code> changes with it. Use the path your own <code>spin build</code> printed.</div>
 
   <h3 id="dockerfile">Package: a Dockerfile <code>FROM scratch</code></h3>
@@ -140,7 +140,7 @@ COPY spin.toml .</pre>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Line</th><th>What it does</th><th>What breaks without it / good to know</th></tr>
-      <tr><td>FROM scratch</td><td>start from the empty image: no Linux base, no shell, no libraries</td><td>Keeps the image tiny. The book: "Wasm apps don't need a container, but container platforms and tools such as Docker and Kubernetes use tools that do. At runtime, the Wasm app and Wasm runtime will execute inside a minimal container that is basically just namespaces and cgroups (no filesystem etc.)."</td></tr>
+      <tr><td>FROM scratch</td><td>start from the empty image: no Linux base, no shell, no libraries</td><td>Keeps the image tiny. Why a container at all? The Wasm app does not need one, but Docker, Kubernetes and their tools expect one. So the app and its runtime are started inside a nearly empty container: namespaces and cgroups, and little else.</td></tr>
       <tr><td>COPY …/tkb_wasm.wasm .</td><td>put the compiled binary in the image's root folder</td><td>Today the source path is <code>target/wasm32-wasip2/release/…</code> (or <code>wasip1</code>). A wrong path: the build stops, "not found".</td></tr>
       <tr><td>COPY spin.toml .</td><td>put the manifest next to it</td><td>The Spin runtime in the shim reads <code>/spin.toml</code> to learn which component answers which route and where its <code>.wasm</code> is.</td></tr>
     </table>
@@ -168,7 +168,7 @@ nigelpoulton/k8sbook       wasm-0.1     30ba15a926fe      2 mins ago     620kB</
       <tr><td>.</td><td>the build context: this folder</td><td></td><td>The Dockerfile and both copied files must be in it.</td></tr>
     </table>
   </div>
-  <p class="muted small"><b>620 kB.</b> The book: "Similar hello world Linux containers are usually several megabytes in size." The book; here: <code>podman build --platform wasi/wasm -t &lt;name&gt; .</code> (podman adds no attestation, so there is no <code>--provenance</code> flag).</p>
+  <p class="muted small"><b>620 kB.</b> A Linux container with a similar hello-world app has several megabytes. The book; here: <code>podman build --platform wasi/wasm -t &lt;name&gt; .</code> (podman adds no attestation, so there is no <code>--provenance</code> flag).</p>
   <h3 id="docker-push">Push</h3>
   <pre class="code"><span class="pr">$ </span>docker push nigelpoulton/k8sbook:wasm-0.1
 <span class="out">The push refers to repository [docker.io/nigelpoulton/k8sbook]
@@ -193,8 +193,8 @@ k3d-wasm-agent-1    Ready      &lt;none&gt;          13s   v1.27.4+k3s1</span></
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Part</th><th>What it does</th><th>Good to know</th></tr>
-      <tr><td>k3d cluster create wasm</td><td>a new k3d cluster named <code>wasm</code> (k3s nodes as containers); switches your kubectl context to it</td><td>"You'll need to change this back when you complete this chapter."</td></tr>
-      <tr><td>--image …/k3d:v0.10.0</td><td>the image for every node: "a special image that includes containerd Wasm shims"</td><td>The k3d cluster of the book's chapter 3 will not work: its nodes have no shims.</td></tr>
+      <tr><td>k3d cluster create wasm</td><td>a new k3d cluster named <code>wasm</code> (k3s nodes as containers); switches your kubectl context to it</td><td>Switch back to your own context when you are done.</td></tr>
+      <tr><td>--image …/k3d:v0.10.0</td><td>the image for every node: made for this purpose: the Wasm shims are already in it</td><td>The k3d cluster of the book's chapter 3 will not work: its nodes have no shims.</td></tr>
       <tr><td>-p "5005:80@loadbalancer"</td><td>k3d starts a small load balancer container; this maps port 5005 on your machine to port 80 on it, which leads to the cluster's Ingress controller (k3s ships Traefik)</td><td>Hence <code>curl localhost:5005</code> later.</td></tr>
       <tr><td>--agents 2</td><td>two worker nodes ("agents" in k3s), next to one server (control plane)</td><td>Three nodes: one control plane, two workers.</td></tr>
     </table>
@@ -249,7 +249,7 @@ k8s-lab-worker2         Ready    &lt;none&gt;          40s   v1.35.0</span></pre
     When you are done with Module 06, go back: <code>kind delete cluster --name k8s-lab</code>, then create the ordinary cluster again.</p>
 
   <h3 id="inspect">Inspect the Wasm configuration on a worker</h3>
-  <p>The book: a node needs both of these to run Wasm workloads: <b>1.</b> containerd up and running, <b>2.</b> a containerd Wasm shim installed <b>and registered</b>.</p>
+  <p>For Wasm, a node must have two things (the book's checklist): <b>1.</b> a working containerd, <b>2.</b> a Wasm shim for it, installed <b>and registered</b>.</p>
   <pre class="code"><span class="pr">$ </span>docker exec -it k3d-wasm-agent-1 ash                 <span class="cm"># the book</span>
 <span class="pr">$ </span>ps | grep containerd
 <span class="out">PID    USER    COMMAND
@@ -291,15 +291,15 @@ containerd-shim-spin-v2</span>
       <tr><th>Command (the book's)</th><th>What it shows</th><th>The book; here</th></tr>
       <tr><td>docker exec -it &lt;node&gt; ash</td><td>a shell inside the node, which is a container. <code>-it</code>: interactive, with a terminal</td><td>k3s nodes are Alpine (<code>ash</code>); kind nodes are Debian (<code>bash</code>), reached with <code>podman exec</code>.</td></tr>
       <tr><td>ps | grep containerd</td><td>prerequisite 1: containerd is running</td><td>On kind: <code>ps -e</code>.</td></tr>
-      <tr><td>ls /bin | grep shim</td><td>prerequisite 2a: shim binaries, named by containerd's rule. <code>runc-v2</code> is "the default shim for executing Linux containers", the other four are Wasm shims</td><td>Here: <code>/usr/local/bin</code>, and one Wasm shim. Lunatic, Slight and WWS are no longer maintained.</td></tr>
-      <tr><td>cat …/config.toml</td><td>prerequisite 2b: the shims are registered: one <code>runtimes.&lt;handler&gt;</code> section each. "The file is normally stored in <code>/etc/containerd</code>, but k3d currently stores it in a different location"</td><td>Here it is in the normal place.</td></tr>
+      <tr><td>ls /bin | grep shim</td><td>prerequisite 2a: shim binaries, named by containerd's rule. <code>runc-v2</code> is the one for ordinary Linux containers, the other four are Wasm shims</td><td>Here: <code>/usr/local/bin</code>, and one Wasm shim. Lunatic, Slight and WWS are no longer maintained.</td></tr>
+      <tr><td>cat …/config.toml</td><td>prerequisite 2b: the shims are registered: one <code>runtimes.&lt;handler&gt;</code> section each. The usual folder is <code>/etc/containerd</code>; k3d uses another one</td><td>Here it is in the normal place.</td></tr>
       <tr><td>containerd --config … config dump | grep spin</td><td>the configuration containerd really loaded</td><td>Here no <code>--config</code> is needed (default path).</td></tr>
     </table>
   </div>
   <p class="muted small">Book inconsistency: its <code>config.toml</code> says <code>io.containerd.spin.v1</code> and the shim file is <code>-spin-v1</code>, but its own <code>config dump</code> prints <code>io.containerd.spin.v2</code>. Today everything is <code>v2</code>.</p>
 
   <h3 id="label">Label a node</h3>
-  <p>Every node of this cluster (the book's and yours) has the shim, so "no further work is needed". The book labels one node anyway, because "most real-world environments have heterogeneous node configurations where different nodes have different shims and runtimes".</p>
+  <p>Every node of this cluster (the book's and yours) has the shim, so you could stop here. The book labels one node anyway, because real clusters are seldom so even: one node has this shim or runtime, the next has another.</p>
   <pre class="code"><span class="pr">$ </span>kubectl label nodes k3d-wasm-agent-1 wasm=yes        <span class="cm"># the book</span>
 <span class="out">node/k3d-wasm-agent-1 labeled</span>
 <span class="pr">$ </span>kubectl label nodes k8s-lab-worker2 wasm=yes         <span class="cm"># here</span>
@@ -327,8 +327,8 @@ rc-spin   spin      1m</span></pre>
     <table class="fields">
       <tr><th>Part</th><th>What it does</th><th>What breaks without it / good to know</th></tr>
       <tr><td>kubectl apply -f - &lt;&lt;EOF … EOF</td><td><code>-f -</code>: read the manifest from standard input. <code>&lt;&lt;EOF</code> is a shell "here document": everything up to the line <code>EOF</code> is fed to the command</td><td>Handy for small objects; nothing is saved to disk. The lab uses a file, <code>rc-spin.yml</code>, so you can edit and re-apply it.</td></tr>
-      <tr><td>scheduling.nodeSelector · wasm: "yes"</td><td>"ensures that Pods using this RuntimeClass will only be scheduled to nodes with the <code>wasm=yes</code> label"</td><td>Quoted: a bare <code>yes</code> is a YAML boolean, and the API refuses it as a label value. Default without <code>scheduling</code>: every node.</td></tr>
-      <tr><td>handler: spin</td><td>"tells containerd to use the <code>spin</code> shim to execute Wasm apps"</td><td>Must equal the <code>runtimes.&lt;name&gt;</code> in the node's containerd config. Field by field, with <code>overhead</code> and <code>tolerations</code>: <a href="06-02-wasm-runtimes.html#runtimeclass">lesson 06-02</a>.</td></tr>
+      <tr><td>scheduling.nodeSelector · wasm: "yes"</td><td>a Pod with this RuntimeClass goes only to a node that has the label <code>wasm=yes</code></td><td>Quoted: a bare <code>yes</code> is a YAML boolean, and the API refuses it as a label value. Default without <code>scheduling</code>: every node.</td></tr>
+      <tr><td>handler: spin</td><td>the name that containerd gets: it starts the app with the <code>spin</code> shim</td><td>Must equal the <code>runtimes.&lt;name&gt;</code> in the node's containerd config. Field by field, with <code>overhead</code> and <code>tolerations</code>: <a href="06-02-wasm-runtimes.html#runtimeclass">lesson 06-02</a>.</td></tr>
       <tr><td>kubectl get runtimeclass</td><td>columns NAME and HANDLER</td><td>Cluster-wide: no Namespace column.</td></tr>
     </table>
   </div>
@@ -391,7 +391,7 @@ rc-spin   spin      1m</span></pre>
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
       <tr><td>Deployment · replicas: 3</td><td>three Pods of the app (lesson <a href="../02-workloads/02-06-deployment-theory.html">02-06</a>)</td><td>1</td><td>All three will sit on the one labeled node.</td></tr>
       <tr><td>selector.matchLabels / template labels · app: wasm</td><td>how the Deployment finds its Pods, and how the Service does</td><td>none</td><td>The two must match, or the API refuses the Deployment.</td></tr>
-      <tr id="runtimeclassname"><td>template.spec.runtimeClassName: rc-spin</td><td>"the reference to the RuntimeClass in the Pod spec": handler <code>spin</code>, and only nodes with <code>wasm=yes</code></td><td>empty = runc</td><td>The important line. Without it runc is asked to run a Wasm image and the Pods never start (lesson <a href="06-02-wasm-runtimes.html">06-02</a>, scene step 10).</td></tr>
+      <tr id="runtimeclassname"><td>template.spec.runtimeClassName: rc-spin</td><td>which RuntimeClass this Pod uses. That brings the handler <code>spin</code>, and only nodes with <code>wasm=yes</code></td><td>empty = runc</td><td>The important line. Without it runc is asked to run a Wasm image and the Pods never start (lesson <a href="06-02-wasm-runtimes.html">06-02</a>, scene step 10).</td></tr>
       <tr><td>containers[].name: testwasm</td><td>the container's name inside the Pod</td><td>none</td><td>Used by <code>kubectl logs -c</code>.</td></tr>
       <tr><td>image: nigelpoulton/k8sbook:wasm-0.1</td><td>the book's pre-built image (the one part A builds)</td><td>none</td><td>Your own image: change this line. Pulled by containerd like any image; the registry lists it as <code>wasi/wasm</code>.</td></tr>
       <tr><td>command: ["/"]</td><td>the container's entrypoint</td><td>the image's own</td><td>A <code>FROM scratch</code> image with two copied files has no entrypoint, and containerd refuses to create a container without one. The value is a placeholder: the Spin shim does not execute it, it reads <code>/spin.toml</code>. The book does not explain this line.</td></tr>
@@ -400,7 +400,7 @@ rc-spin   spin      1m</span></pre>
       <tr><td>ingressClassName</td><td>which Ingress controller implements this Ingress</td><td>the cluster's default class, if one is marked</td><td>The book's file says <code>traefik</code>, the controller built into k3s. A cluster without Traefik has no such class: no ADDRESS, nothing answers (scene step 10).</td></tr>
     </table>
   </div>
-  <p class="muted small">Book slip: the text says the Ingress directs traffic to "a ClusterIP Service called <code>wasm-spin</code>". The manifest creates and uses <code>svc-wasm</code>; <code>wasm-spin</code> is the Deployment. The book prints only the Deployment part of the file; the rest is from its repository.</p>
+  <p class="muted small">Book slip: the text says the Ingress directs traffic to a Service with the name <code>wasm-spin</code>. The manifest creates and uses <code>svc-wasm</code>; <code>wasm-spin</code> is the Deployment. The book prints only the Deployment part of the file; the rest is from its repository.</p>
   <pre class="code"><span class="pr">$ </span>kubectl apply -f https://raw.githubusercontent.com/nigelpoulton/TheK8sBook/main/wasm/app.yml    <span class="cm"># the book</span>
 <span class="pr">$ </span>kubectl apply -f app.yml                                                                        <span class="cm"># here: the lab's copy</span>
 <span class="out">deployment.apps/wasm-spin created
@@ -414,7 +414,7 @@ wasm-spin   3/3     3            3           20s</span>
 wasm-spin-5f6fccc557-5jzx6   1/1     Running   0          20s   10.244.2.5    k8s-lab-worker2
 wasm-spin-5f6fccc557-c2tq7   1/1     Running   0          20s   10.244.2.6    k8s-lab-worker2
 wasm-spin-5f6fccc557-ft6nz   1/1     Running   0          20s   10.244.2.7    k8s-lab-worker2</span></pre>
-  <p class="muted small">Example output with the book's Pod names. <code>kubectl apply -f &lt;URL&gt;</code>: kubectl downloads the file and applies it. All three replicas on the labeled node: "the label and RuntimeClass worked as expected."</p>
+  <p class="muted small">Example output with the book's Pod names. <code>kubectl apply -f &lt;URL&gt;</code>: kubectl downloads the file and applies it. All three replicas on the labeled node: label and RuntimeClass have done their job.</p>
   <h3 id="curl">Test it</h3>
   <pre class="code"><span class="pr">$ </span>curl http://localhost:5005/tkb                       <span class="cm"># the book: k3d mapped 5005 to the Ingress</span>
 <span class="out">The Kubernetes Book loves Wasm!</span>
@@ -465,7 +465,7 @@ ingress.networking.k8s.io "ing-wasm" deleted</span>
 <span class="pr">$ </span>kubectl delete runtimeclass rc-spin
 <span class="pr">$ </span>kubectl label nodes k8s-lab-worker2 wasm-
 <span class="pr">$ </span>kind delete cluster --name k8s-lab                   <span class="cm"># then create the ordinary course cluster again</span></pre>
-  <p class="muted small">The book's list of what you may have left: the k3d cluster <code>wasm</code>, the image in a registry, the image on your machine (<code>docker rmi</code>; here <code>podman rmi</code>), and the <code>tkb-wasm</code> folder from <code>spin new</code> ("Be sure to delete the correct directory!").
+  <p class="muted small">The book's list of what you may have left: the k3d cluster <code>wasm</code>, the image in a registry, the image on your machine (<code>docker rmi</code>; here <code>podman rmi</code>), and the <code>tkb-wasm</code> folder from <code>spin new</code> (look twice at the path before you delete).
     And set your kubectl context back to your usual cluster. Here the context name never changed; the cluster behind it did.</p>
 
   <!-- ─────────────────────────────── 6 -->
@@ -731,7 +731,7 @@ ${S("sys", "# the book: curl http://localhost:5005/tkb")}`,
           metrics: nums("–", "–", 0, "–"), detail: D.scaffold,
           state: { focus: ["src"], nodes: { src: { badge: "/tkb", badgeTone: "workload" } } } },
         { name: "Build", title: "spin build: compile to one Wasm binary",
-          body: ["<code>spin build</code> runs the build command from <code>spin.toml</code>: a <code>cargo build</code> with a Wasm <b>target</b>.", "The result is a single file, <code>tkb_wasm.wasm</code>, under <code>target/&lt;target&gt;/release/</code>.", "It runs on any machine with a Wasm runtime. In the book the target is called <code>wasm32-wasi</code>."],
+          body: ["<code>spin build</code> runs the build command from <code>spin.toml</code>: a <code>cargo build</code> with a Wasm <b>target</b>.", "The result is a single file, <code>tkb_wasm.wasm</code>, under <code>target/&lt;target&gt;/release/</code>.", "A Wasm runtime is all that it needs, on any machine. In the book the target is called <code>wasm32-wasi</code>."],
           changes: [["+", "<code>tkb_wasm.wasm</code>"]],
           metrics: nums("wasm32-wasi", "–", 0, "–"), detail: D.build,
           state: { focus: ["src", "spin", "wasm"], nodes: { ...BUILT },
@@ -764,7 +764,7 @@ ${S("sys", "# the book: curl http://localhost:5005/tkb")}`,
           metrics: nums("wasip2", "620 kB", 0, "–"), detail: D.node,
           state: { focus: ["shim"], nodes: { ...NODE, shim: { hidden: false, badge: "handler: spin", badgeTone: "actual" } }, } },
         { name: "Class", title: "Label a node, create the RuntimeClass",
-          body: ["<code>kubectl label nodes … wasm=yes</code> marks the node that should run Wasm.", "The RuntimeClass <code>rc-spin</code> says two things: <code>handler: spin</code>, and <code>scheduling.nodeSelector: wasm: \"yes\"</code>.", "Now the cluster \"has everything it needs to run Wasm workloads\"."],
+          body: ["<code>kubectl label nodes … wasm=yes</code> marks the node that should run Wasm.", "The RuntimeClass <code>rc-spin</code> says two things: <code>handler: spin</code>, and <code>scheduling.nodeSelector: wasm: \"yes\"</code>.", "Now nothing is missing: the cluster can run Wasm Pods."],
           changes: [["+", "node label <code>wasm=yes</code>"], ["+", "RuntimeClass <code>rc-spin</code>"]],
           metrics: nums("wasip2", "620 kB", 0, "–"), detail: D.rc,
           state: { focus: ["rc", "shim"], nodes: { ...CLASS, rc: { hidden: false, badge: "wasm=yes", badgeTone: "spec" } }, groups: { node: { lit: true, label: "Worker 2 · wasm=yes" } }, wires: { "rc-shim": { label: "handler" }, "reg-shim": hide },
@@ -788,7 +788,7 @@ ${S("sys", "# the book: curl http://localhost:5005/tkb")}`,
           state: { focus: ["ing", "svc"], nodes: { ...APP, client: show, ing: { hidden: false, badge: "has an ADDRESS", badgeTone: "actual" } },
             flows: [{ wire: "ing-svc", packet: "ref", count: 1, period: 2.4 }] } },
         { name: "Request", title: "curl → Ingress → Service → Pod → your handler",
-          body: ["<code>curl http://localhost:&lt;port&gt;/tkb</code>. The Ingress sends every path to <code>svc-wasm</code>; the Service picks one of the three Pods.", "In the Pod the Spin shim creates an instance of your component, calls the handler, returns its response.", "<b>The Kubernetes Book loves Wasm!</b> The book: \"Congratulations, the Wasm app is running on your Kubernetes cluster!\""],
+          body: ["<code>curl http://localhost:&lt;port&gt;/tkb</code>. The Ingress sends every path to <code>svc-wasm</code>; the Service picks one of the three Pods.", "In the Pod the Spin shim creates an instance of your component, calls the handler, returns its response.", "<b>The Kubernetes Book loves Wasm!</b> That text comes from your Wasm app, so the whole chain works."],
           metrics: nums("wasip2", "620 kB", 3, 200), detail: D.curl,
           state: { focus: ["client", "ing", "svc", "pods"], nodes: { ...APP, client: { hidden: false, badge: "GET /tkb", badgeTone: "extnet" }, pods: { hidden: false, badge: "200 OK", badgeTone: "actual" } },
             flows: [{ path: ["cl-ing", "ing-svc", "svc-pods"], packet: "req", count: 2, period: 3.2 }] } },

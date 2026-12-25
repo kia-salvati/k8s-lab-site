@@ -71,7 +71,7 @@
     </div>
     <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
     <p class="muted small">Top row: the book's Figure 4.3, redrawn. You post the Pod; it is <b>Pending</b> while the scheduler finds a node and the kubelet has the runtime start its containers.
-      Once all containers are created and at least one is running it is <b>Running</b>, and a web server stays there indefinitely. A batch job enters <b>Succeeded</b> as soon as all its containers complete their task.
+      Once all containers are created and at least one is running it is <b>Running</b>, and a web server stays there indefinitely. For a batch job the good end is <b>Succeeded</b>: every container has finished its work without an error.
       Bottom row: the two phases the book leaves out.</p>
   </div>
   <div class="table-scroll">
@@ -96,11 +96,11 @@
       Timings are Kubernetes defaults.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>Restart policies are about containers</h4><p>The book says Pods "augment apps with restart policies". They apply to the Pod's <b>containers</b>, not to the Pod.
+    <div class="card"><h4>Restart policies are about containers</h4><p>The book counts restart policies among the things a Pod adds to an app. They apply to the Pod's <b>containers</b>, not to the Pod.
       The local kubelet restarts a container in place: same Pod, same UID, same IP, same node.</p></div>
     <div class="card"><h4>Kubernetes never restarts a Pod</h4><p>When a Pod fails, is scaled away, updated or rolled back, the old Pod is <b>deleted</b> and a new one is created.
       Whenever someone says "restart the Pod" or "update the Pod", they mean: replace it.</p></div>
-    <div class="card"><h4>A replacement is a stranger</h4><p>It is built from the same Pod spec, but it has a <b>new UID, a new IP address and no state</b>. The same happens when a node evicts Pods for maintenance or to free resources.</p></div>
+    <div class="card"><h4>A replacement is a stranger</h4><p>It is built from the same Pod spec, but the <b>UID and the IP address are new, and the old state is gone</b>. The same happens when a node evicts Pods for maintenance or to free resources.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 3 -->
@@ -123,7 +123,7 @@
       <tr><td>code 0 (it completed)</td><td>restart</td><td>leave it</td><td>leave it</td></tr>
       <tr><td>a non-zero code (it failed)</td><td>restart</td><td>restart</td><td>leave it</td></tr>
       <tr><td>Pod ends up in phase</td><td>Running, for good</td><td>Succeeded, once all exit 0</td><td>Succeeded or Failed</td></tr>
-      <tr><td>Use it for</td><td>long-living apps: web servers, data stores, message queues</td><td>batch-style work that should finish: retry only if it fails</td><td>run once; you do not care about (or want to inspect) a failure</td></tr>
+      <tr><td>Use it for</td><td>apps that should never stop, such as a web server or a database</td><td>batch-style work that should finish: retry only if it fails</td><td>run once; you do not care about (or want to inspect) a failure</td></tr>
     </table>
   </div>
   <div class="grid">
@@ -152,7 +152,7 @@
       <dl class="q5">
         <dt>What</dt><dd>You post a Pod object yourself, as in lesson <a href="02-03-pod-manifests.html">02-03</a>. The book calls the result a <b>static Pod</b>.</dd>
         <dt>How</dt><dd>It is managed only by the kubelet of the node it runs on. A kubelet can restart containers on its own node, nothing more.</dd>
-        <dt>Breaks</dt><dd>No self-healing, no scaling, no rolling updates. If the node fails, the kubelet fails with it and can do nothing for the Pod.</dd>
+        <dt>Breaks</dt><dd>No self-healing, no scaling, no rolling updates. A dead node takes its kubelet along, so nobody is left to help the Pod.</dd>
         <dt>Where</dt><dd>Learning, debugging, one-off experiments.</dd>
         <dt>Not for</dt><dd>Anything that must stay up.</dd>
       </dl>
@@ -161,7 +161,7 @@
       <h4>Through a workload resource <code>most common</code></h4>
       <dl class="q5">
         <dt>What</dt><dd>You post a Deployment, StatefulSet, DaemonSet or Job. Its <b>controller</b> creates the Pods from the template inside.</dd>
-        <dt>How</dt><dd>The controller runs on the highly available control plane and keeps watching. The local kubelet still restarts failed containers; if the node fails or the Pod is evicted, the controller creates a replacement on another node.</dd>
+        <dt>How</dt><dd>The controller runs on the highly available control plane and keeps watching. Two helpers now: a crashed container is started again by the kubelet on the spot. If the whole node is gone, or the Pod was evicted, the controller makes a new Pod somewhere else.</dd>
         <dt>Gives</dt><dd>Self-healing, scaling when demand changes, rolling updates, versioned rollbacks.</dd>
         <dt>Where</dt><dd>Everything real. The next lessons (Deployments) are about this.</dd>
         <dt>Not for</dt><dd>Keeping one particular Pod alive: "restart it on another node" means a new Pod there.</dd>
@@ -171,7 +171,7 @@
   <div class="book-vs"><b>The book; elsewhere</b> The book uses "static Pod" for any Pod created directly from a Pod manifest. In the Kubernetes documentation (and lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>) a <b>static Pod</b> is something narrower:
     a Pod the kubelet starts from a file in a folder on its own node (<code>staticPodPath</code>), with no API server involved; that is how the control plane itself starts. A Pod you post to the API without a controller is usually called a <b>bare Pod</b> (or naked Pod).
     Same warning either way: nothing recreates it.</div>
-  <div class="book-vs"><b>The book; more exactly</b> "The Deployment controller notices the failed node, deletes the Pod, and replaces it." Three control loops share that work:
+  <div class="book-vs"><b>The book; more exactly</b> The book gives the whole repair to one worker: the Deployment controller sees the dead node, removes the Pod and makes a new one. In fact three control loops share that work:
     the <b>node controller</b> marks the silent node NotReady (after 50 s) and taints it; the Pods on it are <b>evicted</b> (marked for deletion) once their 5-minute toleration runs out;
     the <b>ReplicaSet controller</b> behind the Deployment sees a Pod missing and creates the replacement. The result is what the book says.</div>
 

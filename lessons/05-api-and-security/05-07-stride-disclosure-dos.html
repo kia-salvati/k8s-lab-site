@@ -60,8 +60,8 @@
     <p class="muted small">The attacks are this course's own examples of the book's two categories; the controls are the book's. The node gauge shows the share of one worker node's CPU, memory and process IDs in use. The numbers are illustrative, not measured: the picture imagines a worker node that is a machine of its own. <b>On kind</b> a node is a container that shares your machine and reports its whole CPU count and memory, so a Pod without limits there eats your computer, not one node's share: one more reason to set them before you try this.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>etcd is the prize</h4><p>The book: the cluster store holds "network and storage configuration, passwords, the cluster CA, and more. This makes the cluster store a prime target for information disclosure attacks."</p></div>
-    <div class="card"><h4>Node access skips every gate</h4><p>Authentication, RBAC and admission all live in the API server. Someone logged in to a control plane node reads etcd's files directly: "gaining access to a cluster node can allow the logged-on user to bypass some security layers."</p></div>
+    <div class="card"><h4>etcd is the prize</h4><p>Everything is in the cluster store: network and storage settings, passwords, even the cluster's CA. Nothing in the cluster is worth more to someone who wants your data.</p></div>
+    <div class="card"><h4>Node access skips every gate</h4><p>Authentication, RBAC and admission all live in the API server. Someone logged in to a control plane node reads etcd's files directly: none of those gates is on that path.</p></div>
     <div class="card"><h4>Shared means starvable</h4><p>Pods share nodes; every client shares one API server; the whole cluster shares one etcd. Whatever is shared and unlimited can be used up by one bad actor, or one bug.</p></div>
   </div>
 
@@ -75,13 +75,13 @@
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="disclosure">3. Information disclosure</h2>
-  <p>"Information disclosure is when sensitive data is leaked. Common examples include hacked data stores and APIs that unintentionally expose sensitive data."</p>
+  <p>Information disclosure means: data reaches someone who should not have it. Two common ways: a data store is broken into, or an API shows more than it was meant to.</p>
 
   <h3 id="etcd">Protecting cluster data: etcd</h3>
   <div class="grid">
-    <div class="card"><h4>Limit and audit node access</h4><p>The book's first rule: "limit and audit access to the nodes hosting the cluster store." Few people, personal logins, an audit daemon (lesson <a href="05-06-stride-spoofing-tampering.html#auditctl">05-06</a>). On a managed cloud you cannot log in to the control plane at all: that is a feature.</p></div>
-    <div class="card"><h4>Encrypt Secrets at rest</h4><p>"Kubernetes 1.7 introduced encryption of Secrets but doesn't enable it by default." Still true: a self-managed cluster stores Secrets readable until you give the API server an <code>EncryptionConfiguration</code> (lesson <a href="../04-state-and-config/04-04-secrets.html#at-rest">04-04</a> has the file, field by field).</p></div>
-    <div class="card"><h4>Keep the key somewhere else</h4><p>Even with it on, "the data encryption key (DEK) is stored on the same node as the Secret!" So access to that node gets around the encryption. The fix is a key that never lives in the cluster.</p></div>
+    <div class="card"><h4>Limit and audit node access</h4><p>The book's first rule: on the machines where etcd runs, keep the list of people short, and log what they do. Few people, personal logins, an audit daemon (lesson <a href="05-06-stride-spoofing-tampering.html#auditctl">05-06</a>). On a managed cloud you cannot log in to the control plane at all: that is a feature.</p></div>
+    <div class="card"><h4>Encrypt Secrets at rest</h4><p>Kubernetes has been able to do this since 1.7, but you must switch it on. Still true: a self-managed cluster stores Secrets readable until you give the API server an <code>EncryptionConfiguration</code> (lesson <a href="../04-state-and-config/04-04-secrets.html#at-rest">04-04</a> has the file, field by field).</p></div>
+    <div class="card"><h4>Keep the key somewhere else</h4><p>Even with it on, the key (the <b>data encryption key</b>, DEK) lies on the same node as the Secrets it protects. So access to that node gets around the encryption. The fix is a key that never lives in the cluster.</p></div>
   </div>
   <div class="table-scroll">
     <table class="fields">
@@ -90,8 +90,8 @@
       <tr><td><b>KEK</b>, key encryption key</td><td>encrypts ("wraps") the DEK. Used rarely</td><td>in an external key service: a cloud KMS or an HSM (a hardware security module: a device that uses keys but never gives them out)</td><td>nothing: the KEK never leaves the key service; every unwrap is a logged, revocable call</td></tr>
     </table>
   </div>
-  <p>This two-key scheme is called <b>envelope encryption</b>. The book: "You should seriously consider Hardware Security Modules (HSM) or cloud-based Key Management Stores (KMS) for storing your key encryption keys."</p>
-  <div class="book-vs"><b>The book; today</b> The book: "Kubernetes 1.11 enabled a beta feature that lets you store key encryption keys (KEK) outside your Kubernetes cluster." That feature is the <b>KMS provider</b>. Its second version, <b>KMS v2, is stable since Kubernetes 1.29</b>; KMS v1 is deprecated (since 1.28) and off by default (since 1.29).
+  <p>This two-key scheme is called <b>envelope encryption</b>. A good place for the outer key (the KEK) is a device made for keys, a <b>Hardware Security Module</b> (HSM), or the key service of your cloud (KMS).</p>
+  <div class="book-vs"><b>The book; today</b> In the book, keeping the KEK outside the cluster is a beta feature (since 1.11). That feature is the <b>KMS provider</b>. Its second version, <b>KMS v2, is stable since Kubernetes 1.29</b>; KMS v1 is deprecated (since 1.28) and off by default (since 1.29).
     In the configuration file it is the provider <code>kms</code> with <code>apiVersion: v2</code>. The API server talks to a small plugin from your cloud or key vendor over a local socket; the plugin talks to the key service.</div>
   <pre class="code"><span class="cm"># what "not encrypted" looks like: read a Secret straight from etcd on the kind control plane (lab 04-04 does this)</span>
 <span class="pr">$ </span>podman exec k8s-lab-control-plane sh -c 'crictl exec $(crictl ps --name etcd -q) etcdctl \
@@ -104,8 +104,8 @@ Password123</span>
   <p class="muted small">Example output. No API request was made: no authentication, no RBAC, no audit event. That is what "bypass the security layers" means.</p>
 
   <h3 id="pods-data">Protecting data in Pods</h3>
-  <p>The book: "Kubernetes has an API resource called a Secret that is the preferred way to store and share sensitive data such as passwords." And for data your app encrypts itself (a ConfigMap with encrypted values, an encrypted volume): the <b>decryption key</b> goes into a Secret, mounted only into the container that needs it, never into the image, a plain file or the Pod spec.
-    Its warning: do not do "the hard work of locking the house but leaving the keys in the door". Keep data and key in different places with different access rules.</p>
+  <p>For passwords and the like, the API has its own object: the <b>Secret</b>. And for data your app encrypts itself (a ConfigMap with encrypted values, an encrypted volume): the <b>decryption key</b> goes into a Secret, mounted only into the container that needs it, never into the image, a plain file or the Pod spec.
+    A locked house is no use with the key still in the door. Keep data and key in different places with different access rules.</p>
 
   <h3 id="api-leaks">The API as a leak: RBAC and the Pod network</h3>
   <div class="grid">
@@ -137,17 +137,17 @@ Password123</span>
         <span class="k">matchLabels</span>: { app: web } <span class="cm"># only web Pods may connect</span>
     <span class="k">ports</span>:
     - <span class="k">port</span>: 5432</pre>
-  <p class="muted small">Not in the book as YAML; the book names NetworkPolicies as a control ("restrict Pod-to-Pod and Pod-to-external communications"). A NetworkPolicy does nothing unless the cluster's network plugin enforces it. With the first policy alone, web also loses DNS and its way to db: egress rules are needed too (lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>).</p>
+  <p class="muted small">Not in the book as YAML; the book names NetworkPolicies as a control for Pod traffic, inside the cluster and to the outside. A NetworkPolicy does nothing unless the cluster's network plugin enforces it. With the first policy alone, web also loses DNS and its way to db: egress rules are needed too (lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>).</p>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="dos">4. Denial of service</h2>
-  <p>"Denial of Service (DoS) is about making something unavailable. There are many types of DoS attacks, but a well-known variation is overloading a system to the point it can no longer service requests." The book goes through four targets.</p>
+  <p>Denial of service (DoS): an attacker makes something unusable. The best-known way is to send so much work that no time is left for real requests. The book goes through four targets.</p>
 
   <h3 id="dos-cluster">Target 1: cluster resources</h3>
   <div class="grid">
-    <div class="card"><h4>Spread out</h4><p>"It's a time-honored best practice to replicate essential services on multiple nodes": a highly available control plane with replicas in different <b>availability zones</b>, and worker nodes in several zones, so that losing one node or one data center hall does not stop the cluster.</p></div>
-    <div class="card"><h4>Limit what a Pod may use</h4><p>"Configure appropriate limits for the following: Memory, CPU, Storage." A container's <code>resources.limits</code> are enforced by the kernel: over the CPU limit it is slowed down, over the memory limit it is killed. Requests, limits and QoS classes are lesson <a href="../07-beyond-the-book/07-02-resources-qos.html">07-02</a>.</p></div>
-    <div class="card"><h4>Limit how many objects exist</h4><p>"Limiting Kubernetes objects can also be a good practice. This includes limiting things such as the number of ReplicaSets, Pods, Services, Secrets, and ConfigMaps in a particular Namespace." That is a <b>ResourceQuota</b>.</p></div>
+    <div class="card"><h4>Spread out</h4><p>What you cannot do without should run more than once, on more than one node: a highly available control plane with replicas in different <b>availability zones</b>, and worker nodes in several zones, so that losing one node or one data center hall does not stop the cluster.</p></div>
+    <div class="card"><h4>Limit what a Pod may use</h4><p>Set limits for three things: CPU, memory and storage. A container's <code>resources.limits</code> are enforced by the kernel: over the CPU limit it is slowed down, over the memory limit it is killed. Requests, limits and QoS classes are lesson <a href="../07-beyond-the-book/07-02-resources-qos.html">07-02</a>.</p></div>
+    <div class="card"><h4>Limit how many objects exist</h4><p>Not only CPU and memory can run out. You can also set how many objects a Namespace may have: Pods, ReplicaSets, Services, Secrets, ConfigMaps. That is a <b>ResourceQuota</b>.</p></div>
   </div>
 
   <div class="grid">
@@ -163,7 +163,7 @@ Password123</span>
     </div>
     <div class="card">
       <h4>The book's quota</h4>
-      <p class="code-label">limits the number of Pod objects in the skippy Namespace to 100</p>
+      <p class="code-label">at most 100 Pods in the Namespace skippy</p>
       <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: ResourceQuota
 <span class="k">metadata</span>:
@@ -183,7 +183,7 @@ Password123</span>
       <tr><td>metadata.namespace: skippy</td><td>the Namespace this quota limits</td><td><code>default</code></td><td>A quota never reaches outside its Namespace. A Namespace without a quota has no cap.</td></tr>
       <tr><td>spec.hard</td><td>a map: resource name → the most that may exist</td><td>required</td><td>Several entries in one quota are all checked.</td></tr>
       <tr><td>pods: "100"</td><td>at most 100 Pods that are not finished (not <code>Succeeded</code> or <code>Failed</code>)</td><td>no cap</td><td>The value is a quantity, written as a string. Pod number 101 is rejected.</td></tr>
-      <tr><td>count/&lt;resource&gt;.&lt;group&gt;</td><td>the general form for any kind: <code>count/deployments.apps: "20"</code>, <code>count/replicasets.apps</code>, <code>count/secrets</code>, <code>count/configmaps</code>, <code>count/services</code></td><td></td><td>Not in the book's YAML; this is how you write the book's list "ReplicaSets, Pods, Services, Secrets, and ConfigMaps". Short names also exist: <code>services</code>, <code>secrets</code>, <code>configmaps</code>, <code>persistentvolumeclaims</code>, <code>services.loadbalancers</code>.</td></tr>
+      <tr><td>count/&lt;resource&gt;.&lt;group&gt;</td><td>the general form for any kind: <code>count/deployments.apps: "20"</code>, <code>count/replicasets.apps</code>, <code>count/secrets</code>, <code>count/configmaps</code>, <code>count/services</code></td><td></td><td>Not in the book's YAML; this is how you limit the other kinds that the book names. Short names also exist: <code>services</code>, <code>secrets</code>, <code>configmaps</code>, <code>persistentvolumeclaims</code>, <code>services.loadbalancers</code>.</td></tr>
       <tr><td>requests.cpu · requests.memory · limits.cpu · limits.memory · requests.storage</td><td>caps on the <b>sum</b> over all Pods (or PVCs) of the Namespace</td><td></td><td>With a compute entry, every new Pod <b>must</b> state that request or limit, or it is rejected (break-it B). A LimitRange can fill it in.</td></tr>
     </table>
   </div>
@@ -214,26 +214,26 @@ pods        100   100</span>
   <p class="muted small">Not in the book (it names "limits for memory, CPU, storage" without an object). A ResourceQuota caps the Namespace's total; a LimitRange sets each container's default and maximum, so that "no limit at all" cannot happen. Both are admission plugins: they act on new Pods only. Lesson <a href="../07-beyond-the-book/07-02-resources-qos.html">07-02</a> goes deeper.</p>
 
   <h4 id="pids">Process IDs: the fork bomb</h4>
-  <p>The book: in a fork bomb attack "a rogue process attempts to bring the system down by creating enough processes to consume all system resources." Process IDs are a per-node resource like memory; when they run out, nothing on the node can start a process, the kubelet included. A PID limit confines the damage to the one Pod, and "ensures a single Pod doesn't exhaust the PID range for all the other Pods on the node, including the kubelet."</p>
+  <p>A fork bomb is a program that starts copies of itself, which start copies of themselves, until the machine has room for nothing else. Process IDs are a per-node resource like memory; when they run out, nothing on the node can start a process, the kubelet included. A PID limit confines the damage to the one Pod: its neighbors and the kubelet still get their process IDs.</p>
   <pre class="code"><span class="cm"># the kubelet's configuration file on each node (kind: /var/lib/kubelet/config.yaml)</span>
 <span class="k">apiVersion</span>: kubelet.config.k8s.io/v1beta1
 <span class="k">kind</span>: KubeletConfiguration
 <span class="k">podPidsLimit</span>: 1000                 <span class="cm"># each Pod on this node may have at most 1000 processes and threads</span>
 <span class="k">systemReserved</span>: { pid: "1000" }    <span class="cm"># PIDs kept back for the operating system</span>
 <span class="k">kubeReserved</span>:   { pid: "1000" }    <span class="cm"># … and for the kubelet and the runtime</span></pre>
-  <div class="book-vs"><b>The book; today</b> The book writes "if you've configured the Pod with <code>podPidsLimit</code>", as if it were a Pod setting. It is a <b>kubelet</b> setting (<code>podPidsLimit</code> in the kubelet's configuration file, or the flag <code>--pod-max-pids</code>): one number per node that applies to <b>every</b> Pod on it. The documentation: "Pod-defined PID limits are not currently supported."
-    The book also says "Kubernetes will normally restart a Pod if it exhausts its podPidsLimit". More exactly: at the limit, starting a new process fails inside the Pod; whether anything restarts depends on how the app reacts and on its liveness probe.
+  <div class="book-vs"><b>The book; today</b> The book speaks of a Pod with a <code>podPidsLimit</code>, as if it were a Pod setting. It is a <b>kubelet</b> setting (<code>podPidsLimit</code> in the kubelet's configuration file, or the flag <code>--pod-max-pids</code>): one number per node that applies to <b>every</b> Pod on it. The documentation: "Pod-defined PID limits are not currently supported."
+    The book also says that a Pod that uses up its <code>podPidsLimit</code> is normally restarted. More exactly: at the limit, starting a new process fails inside the Pod; whether anything restarts depends on how the app reacts and on its liveness probe.
     The book's sizing warning stands: you need an estimate of how many Pods run per node, or you give each Pod too many or too few.</div>
 
   <h3 id="dos-api">Target 2: the API server</h3>
-  <p>"The API server exposes a RESTful interface over a TCP socket. This makes it a target for botnet-based DoS attacks." The book's list, and what stands behind each point:</p>
+  <p>The API server listens on a network port, so anyone who reaches that port can flood it, for example with a botnet. The book's list, and what stands behind each point:</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's control</th><th>How</th></tr>
-      <tr><td>"Highly available control plane nodes": several API server replicas "across multiple availability zones"</td><td>A load balancer in front; each replica is stateless (the state is in etcd), so any of them can answer.</td></tr>
-      <tr><td>"Monitoring and alerting on API server requests based on sane thresholds"</td><td>The API server's own metrics (<code>kubectl get --raw /metrics</code>): request rate, latency, rejected requests.</td></tr>
-      <tr><td>"Using things like firewalls to limit API server exposure to the internet"</td><td>A private endpoint, or an allow-list of source addresses. Managed clouds call it "authorized networks" or "private cluster".</td></tr>
-      <tr><td>"You must safeguard access to accounts with high privileges": an attacker may "spoof a user or other control plane service to cause an overload"</td><td>An attacker with a real identity does not need a botnet. Short-lived credentials (lesson <a href="05-06-stride-spoofing-tampering.html#pod-identity">05-06</a>), and fairness between identities (next).</td></tr>
+      <tr><td>More than one control plane node: several API server replicas, in different availability zones</td><td>A load balancer in front; each replica is stateless (the state is in etcd), so any of them can answer.</td></tr>
+      <tr><td>Watch the number of requests, and raise an alarm when it is far from normal</td><td>The API server's own metrics (<code>kubectl get --raw /metrics</code>): request rate, latency, rejected requests.</td></tr>
+      <tr><td>A firewall, so that the whole internet cannot reach the port</td><td>A private endpoint, or an allow-list of source addresses. Managed clouds call it "authorized networks" or "private cluster".</td></tr>
+      <tr><td>Protect powerful accounts: with a stolen one, an attacker can cause the overload from the inside</td><td>An attacker with a real identity does not need a botnet. Short-lived credentials (lesson <a href="05-06-stride-spoofing-tampering.html#pod-identity">05-06</a>), and fairness between identities (next).</td></tr>
     </table>
   </div>
   <div class="grid">
@@ -266,38 +266,38 @@ workload-low      Limited   100                        128</span>
   </div>
 
   <h3 id="dos-etcd">Target 3: the cluster store</h3>
-  <p>"Kubernetes stores cluster configuration in etcd. This makes it vital that etcd be available and secure."</p>
+  <p>All that the cluster knows is in etcd. If etcd does not answer, nothing can be changed or healed.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's recommendation</th><th>Why</th></tr>
-      <tr><td>"Configure an HA etcd cluster with either 3 or 5 nodes"</td><td>etcd needs a majority (quorum) to accept writes: 3 members survive 1 failure, 5 survive 2. An even number adds no tolerance (lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a> has the quorum explainer).</td></tr>
-      <tr><td>"Configure monitoring and alerting of requests to etcd"</td><td>"A good place to start is by monitoring etcd log entries": slow-request warnings come before an outage.</td></tr>
-      <tr><td>"Isolate etcd at the network level so that only members of the control plane can interact with it"</td><td>etcd answers anyone who reaches its port with a valid client certificate. Only the API server should even be able to try.</td></tr>
-      <tr><td>A dedicated etcd cluster for large production clusters</td><td>The default (kubeadm, kind) runs etcd on the control plane nodes: "fine for development and testing". Separate machines give "better performance and greater resilience", and protect etcd "from other parts of the control plane that might be compromised".</td></tr>
-      <tr><td>Test the infrastructure at scale</td><td>"etcd is the most common choking point for large Kubernetes clusters … a poorly performing etcd can be as bad as an etcd cluster under a sustained DoS attack." Slow disks are the usual cause.</td></tr>
+      <tr><td>Run etcd on 3 or 5 nodes</td><td>etcd needs a majority (quorum) to accept writes: 3 members survive 1 failure, 5 survive 2. An even number adds no tolerance (lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a> has the quorum explainer).</td></tr>
+      <tr><td>Watch the requests to etcd, with alarms</td><td>Begin with etcd's own log: slow-request warnings come before an outage.</td></tr>
+      <tr><td>Close the network path to etcd for everyone except the control plane</td><td>etcd answers anyone who reaches its port with a valid client certificate. Only the API server should even be able to try.</td></tr>
+      <tr><td>A dedicated etcd cluster for large production clusters</td><td>The default (kubeadm, kind) runs etcd on the control plane nodes: all right for trying things out. On machines of its own, etcd is faster and survives more failures, and someone who has broken into another control plane component is not yet at the data.</td></tr>
+      <tr><td>Test the infrastructure at scale</td><td>In large clusters, etcd is usually the first part that cannot keep up. For the users, a slow etcd feels the same as an attack on it. Slow disks are the usual cause.</td></tr>
     </table>
   </div>
 
   <h3 id="dos-apps">Target 4: your applications, and defense in depth</h3>
-  <p>"Most Pods expose their main service on the network, and without additional controls in place, anyone with access to the network can perform a DoS attack on the Pod." The book stacks four layers (its Figure 16.1), so that an attacker has to get through all of them:</p>
+  <p>Most Pods offer something on the network. Without protection, everyone on that network can flood them. The book stacks four layers (its Figure 16.1), so that an attacker has to get through all of them:</p>
   <div class="formula wrap rule" id="depth-rule">
     <span class="eq">a request reaches the app only if it passes <span class="s-spec" data-sym="np">NetworkPolicy</span> → <span class="s-spec" data-sym="authn">mTLS / token authentication</span> → <span class="s-spec" data-sym="authz">app authorization</span>; and <span class="s-spec" data-sym="lim">requests + limits</span> cap what it can cost</span>
   </div>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="elevation">5. Elevation of privilege starts at the API</h2>
-  <p>"Privilege escalation is gaining higher access than what is granted. The aim is to cause damage or gain unauthorized access." The book splits the defenses in two: the API server's <b>authorization</b>, here; and what a <b>Pod</b> is allowed to do on its node, in <a href="05-08-pod-security.html">lesson 05-08</a>.</p>
+  <p>Elevation of privilege: someone gets more rights than they were given, and uses them to do damage or to reach data. The book splits the defenses in two: the API server's <b>authorization</b>, here; and what a <b>Pod</b> is allowed to do on its node, in <a href="05-08-pod-security.html">lesson 05-08</a>.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Authorization mode</th><th>The book</th><th>Good to know</th></tr>
-      <tr><td><b>RBAC</b>, Role-Based Access Control</td><td>"lets you restrict API operations to sub-sets of users": a user, group or ServiceAccount (<i>subject</i>) is allowed an <i>operation</i> on a <i>resource</i>. Its example: "can Mia create Pods?" = subject Mia, operation create, resource Pods.</td><td>Allow-only, deny by default. Everything in lesson <a href="05-02-rbac.html">05-02</a>.</td></tr>
-      <tr><td><b>Webhook</b></td><td>"lets you offload authorization to an external REST-based policy engine". It needs "additional effort to build and maintain the external engine", and the engine becomes "a potential single point of failure for every request to the API server".</td><td>If the engine is down, nothing it would have allowed gets through. "You should be rigorous in vetting and implementing any webhook authorization service."</td></tr>
-      <tr><td><b>Node</b></td><td>"all about authorizing API requests made by kubelets (Nodes)": those requests differ from the ones users and controllers send.</td><td>A kubelet may read only the Secrets, ConfigMaps and volumes of Pods scheduled to <b>its</b> node (lesson <a href="../04-state-and-config/04-04-secrets.html">04-04</a>'s "only that node gets the Secret"). The <code>NodeRestriction</code> admission plugin adds: it may change only its own Node object and its own Pods.</td></tr>
+      <tr><td><b>RBAC</b>, Role-Based Access Control</td><td>rules say who may do what: a user, group or ServiceAccount (<i>subject</i>) is allowed an <i>operation</i> on a <i>resource</i>. Example: may Ines create Pods? Subject Ines, operation create, resource Pods.</td><td>Allow-only, deny by default. Everything in lesson <a href="05-02-rbac.html">05-02</a>.</td></tr>
+      <tr><td><b>Webhook</b></td><td>the API server asks a separate service of yours, over HTTP, for each decision. You have to build and run that service. And if it stops, every request to the API is affected.</td><td>If the engine is down, nothing it would have allowed gets through. So test it as carefully as the cluster itself.</td></tr>
+      <tr><td><b>Node</b></td><td>made for one kind of client: the kubelets. Their requests differ from those of users and controllers.</td><td>A kubelet may read only the Secrets, ConfigMaps and volumes of Pods scheduled to <b>its</b> node (lesson <a href="../04-state-and-config/04-04-secrets.html">04-04</a>'s "only that node gets the Secret"). The <code>NodeRestriction</code> admission plugin adds: it may change only its own Node object and its own Pods.</td></tr>
     </table>
   </div>
   <pre class="code"><span class="pr">$ </span>podman exec k8s-lab-control-plane grep authorization-mode /etc/kubernetes/manifests/kube-apiserver.yaml
 <span class="out">    - --authorization-mode=Node,RBAC</span></pre>
-  <p class="muted small">"You should run multiple authorizers at the same time. For example, it's common to use the RBAC and node authorizers." Each mode is asked in order; the first one that says allow or deny decides; if none allows, the request is denied (<code>403</code>). Example output for a kubeadm-built cluster such as kind.
+  <p class="muted small">Use more than one mode; RBAC and Node together are the usual pair. Each mode is asked in order; the first one that says allow or deny decides; if none allows, the request is denied (<code>403</code>). Example output for a kubeadm-built cluster such as kind.
     A compromised kubelet credential is why the Node mode matters: without it, one node's kubelet could read every Secret of the cluster.</p>
 
   <!-- ─────────────────────────────── 6 -->
@@ -567,7 +567,7 @@ ${S("sys", "only the API servers can reach port 2379; alerts on slow requests in
             wires: { "web-api": { label: "429", narrow: { label: "" } }, "atk-web": { hidden: false } },
             flows: [{ wire: "web-api", packet: "atk", count: 2, period: 2.4 }, { wire: "others-api", packet: "ok", count: 2, period: 2.4 }] } },
         { name: "etcd HA", title: "And etcd: the store everything waits for",
-          body: ["Every write of the cluster ends in etcd. If etcd is slow or has no quorum, the whole API is.", "The book: 3 or 5 members, monitored, reachable only from the control plane; for large clusters on their own machines, with disks tested at scale.", "\"A poorly performing etcd can be as bad as an etcd cluster under a sustained DoS attack.\""],
+          body: ["Every write of the cluster ends in etcd. If etcd is slow or has no quorum, the whole API is.", "The book: 3 or 5 members, monitored, reachable only from the control plane; for large clusters on their own machines, with disks tested at scale.", "Speed matters too: an etcd that answers too slowly stops the cluster as surely as an attacker does."],
           changes: [["+", "etcd: 3 members across zones, isolated, monitored"]],
           metrics: nums("encrypted", 45, 25), detail: DETAIL[9],
           state: { focus: ["etcd", "api"], nodes: { kms: { hidden: false }, res: { bar: 0.45, barText: "45%" }, etcd: { badge: "3 members · quorum 2", badgeTone: "actual" } },
@@ -688,7 +688,7 @@ ${S("sys", "only the API servers can reach port 2379; alerts on slow requests in
         { label: "no NetworkPolicy", set: { np: 0 }, step: 4, html: `Layer 1 is red: the packet arrives. It is stopped at <b>{stop}</b>.` },
         { label: "no NetworkPolicy, no authentication", set: { np: 0, authn: 0 }, step: 4, html: `Two red layers. Stopped at <b>{stop}</b>: the last gate.` },
         { label: "only limits (a default Pod)", set: { np: 0, authn: 0, authz: 0 }, step: 4, html: `Stopped at: <b>{stop}</b>. The request is served; the limits only keep the node alive.` },
-        { label: "nothing at all", set: { np: 0, authn: 0, authz: 0, lim: 0 }, step: 4, html: `{layers} layers. The book's sentence: "anyone with access to the network can perform a DoS attack on the Pod."` },
+        { label: "nothing at all", set: { np: 0, authn: 0, authz: 0, lim: 0 }, step: 4, html: `{layers} layers. Whoever reaches the network can overload the Pod.` },
       ],
       whatIfReset: "All four layers back",
       why: [

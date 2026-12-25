@@ -72,9 +72,9 @@
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
-    <div class="card"><h4>The problem before</h4><p>The book: <b>NodePort</b> Services only work on high port numbers, and clients must keep track of node IP addresses. <b>LoadBalancer</b> Services fix that, but need a <b>one-to-one mapping</b> between a Service and a cloud load balancer.
-      A cluster with 25 internet-facing apps needs 25 cloud load balancers, "and cloud load balancers cost money!" Your cloud may also limit how many you can create.</p></div>
-    <div class="card"><h4>Why it was built</h4><p>To expose <b>many Services through a single cloud load balancer</b>. Ingress creates one load balancer on port 80 or 443 and uses <b>host-based</b> and <b>path-based</b> routing to map connections to different Services in the cluster.</p></div>
+    <div class="card"><h4>The problem before</h4><p>The book: with <b>NodePort</b> Services you are stuck with high port numbers, and every client has to know the nodes' IPs. <b>LoadBalancer</b> Services solve both, but every Service needs a cloud load balancer <b>of its own</b>.
+      Think of 25 apps that people reach from the internet: that makes 25 load balancers, and you pay for every one. And many clouds have an upper limit per account.</p></div>
+    <div class="card"><h4>Why it was built</h4><p>To expose <b>many Services through a single cloud load balancer</b>. Ingress creates one load balancer on port 80 or 443 and looks at the <b>hostname</b> and the <b>path</b> of each request to pick the Service it goes to (host-based and path-based routing).</p></div>
     <div class="card"><h4>Where you meet it</h4><p>In front of nearly every cluster that serves web traffic: <code>shop.example.com</code>, <code>api.example.com</code> and <code>example.com/blog</code> on one IP address, one TLS setup, one place for redirects.
       On new clusters you increasingly meet its successor, Gateway API (lesson <a href="03-05-gateway-api.html">03-05</a>), doing the same job.</p></div>
   </div>
@@ -83,10 +83,10 @@
   <h2 id="terms">3. Words, and where Ingress stands</h2>
   <div class="grid">
     <div class="card"><h4>Ingress, with a capital I</h4><p>A resource in the Kubernetes API, so the book capitalizes it. The word itself just means "the way in".</p></div>
-    <div class="card"><h4>LoadBalancer and load balancer</h4><p>The book's two spellings: <b>LoadBalancer</b> = a Kubernetes Service object of <code>type=LoadBalancer</code>. <b>load balancer</b> = one of your cloud's internet-facing load balancers.
+    <div class="card"><h4>LoadBalancer and load balancer</h4><p>The book's two spellings: <b>LoadBalancer</b> (one word) is an object in your cluster, a Service with <code>type=LoadBalancer</code>. <b>load balancer</b> (two words) is the cloud's product that faces the internet.
       When you create a LoadBalancer Service, Kubernetes talks to the cloud platform and a cloud load balancer is provisioned.</p></div>
-    <div class="card"><h4>Its history</h4><p>Ingress became <b>generally available (GA) in Kubernetes 1.19</b>, after more than 15 releases in beta. During those 3+ years, <b>service meshes</b> grew popular, and some of what they do overlaps.
-      The book: "if you're planning on deploying a service mesh, you may not need Ingress."</p></div>
+    <div class="card"><h4>Its history</h4><p>Ingress was a beta for a very long time, more than 15 releases. It became <b>stable (GA) in Kubernetes 1.19</b>. During those 3+ years, <b>service meshes</b> grew popular, and some of what they do overlaps.
+      The book's advice: if a service mesh is in your plans, check first whether you need Ingress at all.</p></div>
   </div>
   <div class="book-vs"><b>The book; today</b> The book presents Ingress as the stable way in and expects service meshes to take over part of its job. What happened instead: the Kubernetes project built <b>Gateway API</b> as the successor.
     The Ingress documentation now says: "The Kubernetes project recommends using Gateway instead of Ingress. The Ingress API has been frozen."
@@ -95,22 +95,22 @@
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="architecture">4. Ingress architecture: a resource and a controller</h2>
-  <p>Ingress is defined in the <code>networking.k8s.io/v1</code> API sub-group, and it needs the usual two constructs: (1) a <b>resource</b>, (2) a <b>controller</b>. The resource defines the routing rules; the controller implements them.</p>
+  <p>Ingress lives in the API group <code>networking.k8s.io/v1</code>. Like most things in Kubernetes it has two halves: a <b>resource</b>, where you write the routing rules, and a <b>controller</b>, which carries them out.</p>
   <div class="grid">
     <div class="card"><h4><span class="s-spec">The resource</span></h4><p>An object of kind <code>Ingress</code>: "for host <i>X</i> and path <i>Y</i>, send to Service <i>Z</i> on port <i>N</i>". Stored in the API like any other object. It is pure desired state: it moves no packets.</p></div>
     <div class="card"><h4><span class="s-controller">The controller</span></h4><p>A program that watches the API for Ingress resources and makes them real. Usually it is a <b>reverse proxy</b> (NGINX, Envoy, HAProxy, Traefik) running as Pods in the cluster, with a control loop that rewrites the proxy's configuration whenever a rule, a Service or an EndpointSlice changes.
       Some controllers configure a cloud load balancer instead of running a proxy in the cluster.</p></div>
-    <div class="card"><h4>Not built in</h4><p>The book: "Kubernetes doesn't have a built-in Ingress controller, meaning you need to install one." That differs from Deployments, ReplicaSets, Services and most other resources, whose controllers ship in the controller manager.
-      Some cloud platforms let you install one when you build the cluster (GKE comes with one).</p></div>
+    <div class="card"><h4>Not built in</h4><p>A new cluster has no Ingress controller: you install one yourself. Most kinds are different. The controllers for Deployments, ReplicaSets or Services are part of the controller manager and simply there.
+      With some clouds you tick a box while you create the cluster, and GKE brings one along.</p></div>
     <div class="card"><h4>How traffic reaches the controller</h4><p>Through an ordinary <b>LoadBalancer Service</b> in front of the controller's Pods: that is the single cloud load balancer. From the controller on, requests go to your apps' ClusterIP Services (many controllers send straight to the Pod IPs from the EndpointSlices).</p></div>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book installs "the popular NGINX Ingress controller", the project <code>kubernetes/ingress-nginx</code>. That project is <b>retired</b>: best-effort maintenance ended in <b>March 2026</b>, with no further releases, bug fixes or security fixes.
+  <div class="book-vs"><b>The book; today</b> The book installs the NGINX Ingress controller, the project <code>kubernetes/ingress-nginx</code>. That project is <b>retired</b>: best-effort maintenance ended in <b>March 2026</b>, with no further releases, bug fixes or security fixes.
     Existing installs keep working, but nobody patches them. The Kubernetes Steering and Security Response Committees recommend moving to Gateway API; no alternative is a drop-in replacement.
     The Ingress <b>API</b> is unaffected: other controllers implement it (cloud providers' own, Traefik, HAProxy, Kong, Contour, F5's separate "NGINX Ingress Controller", and more).
     <b>Here:</b> on the course's kind cluster, <code>cloud-provider-kind</code> implements Ingress itself, with no controller Pod in the cluster (lesson <a href="03-04-ingress-hands-on.html">03-04</a>).</div>
 
   <h3 id="layer7">Layer 7: why it can read hostnames</h3>
-  <p>The book: Ingress operates at <b>layer 7 of the OSI model</b>, the application layer. So it can inspect HTTP headers and forward traffic based on hostnames and paths.</p>
+  <p>Ingress works at <b>OSI layer 7</b>, the application layer. So it can read the HTTP headers and use the hostname and the path to decide where a request goes.</p>
   <div class="table-scroll">
     <table class="fields osi">
       <tr><th>Layer</th><th>Name</th><th>Deals with</th><th>In this module</th></tr>
@@ -123,7 +123,7 @@
       <tr><td>1</td><td>Physical</td><td>signaling and electronics: cables, radio</td><td></td></tr>
     </table>
   </div>
-  <p class="muted small">The book's note: the OSI model is the industry-standard reference model for networking, with seven layers numbered 1–7. The lowest layers are about signaling and electronics, the middle layers about reliability, the higher layers add services such as HTTP.
+  <p class="muted small">People who talk about networks use the OSI model, a stack of seven layers. Layer 1 is the cable and its signals. In the middle, layers 3 and 4 bring packets to the right machine and port. Layer 7, at the top, is what the app itself speaks, for example HTTP.
     A Service (layer 4) sees "TCP to port 8080". An Ingress controller (layer 7) sees "GET /shield, Host: mcu.com".</p>
 
   <!-- ─────────────────────────────── 5 -->
@@ -136,9 +136,9 @@
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>Host-based</h4><p>One hostname per app. DNS maps <b>both</b> hostnames to the <b>same</b> load balancer IP. Every HTTP request carries the name the client asked for in its <code>Host</code> header; the controller reads it and picks the Service
+    <div class="card"><h4>Host-based</h4><p>One hostname per app. In DNS, <b>both</b> names have the <b>same</b> address: the load balancer's. Every HTTP request carries the name the client asked for in its <code>Host</code> header; the controller reads it and picks the Service
       (the book's Figure 8.1: <code>shield.mcu.com</code> → Service shield, <code>hydra.mcu.com</code> → Service hydra).</p></div>
-    <div class="card"><h4>Path-based</h4><p>One hostname, one app per path: <code>mcu.com/shield</code>, <code>mcu.com/hydra</code>. "The logic is the same": the controller reads the request line instead of (or as well as) the Host header.</p></div>
+    <div class="card"><h4>Path-based</h4><p>One hostname, one app per path: <code>mcu.com/shield</code>, <code>mcu.com/hydra</code>. It works in the same way: the controller reads the request line instead of (or as well as) the Host header.</p></div>
     <div class="card"><h4>HTTPS</h4><p>The controller holds the certificates and ends the TLS connection. To pick the right certificate it reads the hostname the client sends in the TLS handshake (the <b>SNI</b> field), because the Host header is still encrypted at that moment. After decrypting, it routes on the Host header and the path as before: the rules stay the same. TLS on an Ingress: <a href="03-04-ingress-hands-on.html#tls">03-04</a> and <a href="../08-capstone/08-03-capstone-ingress-tls-scale.html#ingress-tls">08-03</a>; automatic certificates: <a href="../08-capstone/08-03-capstone-ingress-tls-scale.html#tls">08-03</a>.</p></div>
   </div>
 
@@ -159,7 +159,7 @@
 
   <h3 id="classes">Ingress classes: more than one controller</h3>
   <p>A cluster may run several Ingress controllers: one for internal traffic and one for the internet, or an old one and its replacement. An <b>IngressClass</b> object names each controller; every Ingress resource says which class it belongs to (<code>spec.ingressClassName</code>).
-    The book's glossary: an Ingress class "allows you to specify multiple Ingress controllers on your cluster". Lesson <a href="03-04-ingress-hands-on.html">03-04</a> works with them.</p>
+    The book's glossary: Ingress classes are there so that one cluster can have more than one controller. Lesson <a href="03-04-ingress-hands-on.html">03-04</a> works with them.</p>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
@@ -308,7 +308,7 @@ ${S("sys", "after:")}    1 × Service type ${S("ext", "LoadBalancer")}   ${S("sy
            n × ${S("spec", "Ingress")}  ${S("sys", "(the rules)")}`,
       ctrl: `${S("sys", "$ kubectl get pods,svc -n ingress-nginx")}
 pod/ingress-nginx-controller-7445ddc6c4-csf98   1/1   Running
-service/ingress-nginx-controller   ${S("ext", "LoadBalancer")}   ${S("ext", "212.2.246.150")}   80:31224/TCP,443:30757/TCP
+service/ingress-nginx-controller   ${S("ext", "LoadBalancer")}   ${S("ext", "203.0.113.140")}   80:31224/TCP,443:30757/TCP
 
 ${S("sys", "$ kubectl get ingressclass")}
 NAME    CONTROLLER
@@ -322,11 +322,11 @@ ${S("spec", "  - host: hydra.mcu.com   → svc-hydra:8080")}
 ${S("spec", "  - host: mcu.com  /shield → svc-shield:8080")}
 ${S("spec", "                   /hydra  → svc-hydra:8080")}`,
       dns: `${S("sys", "$ dig +short shield.mcu.com")}
-${S("ext", "212.2.246.150")}
+${S("ext", "203.0.113.140")}
 ${S("sys", "$ dig +short hydra.mcu.com")}
-${S("ext", "212.2.246.150")}
+${S("ext", "203.0.113.140")}
 ${S("sys", "$ dig +short mcu.com")}
-${S("ext", "212.2.246.150")}
+${S("ext", "203.0.113.140")}
 ${S("sys", "# three names, one address: the load balancer")}`,
       host: `GET / HTTP/1.1
 ${S("ext", "Host: shield.mcu.com")}
@@ -363,8 +363,8 @@ ${S("sys", "$ kubectl get ingressclass")}
 NAME    CONTROLLER
 nginx   k8s.io/ingress-nginx
 ${S("sys", "$ kubectl get ing mcu-all")}
-mcu-all   nginx   shield.mcu.com,…   ${S("ok", "212.2.246.150")}   80
-${S("sys", "$ curl -H 'Host: shield.mcu.com' 212.2.246.150")}   ${S("ok", "200 OK")}`,
+mcu-all   nginx   shield.mcu.com,…   ${S("ok", "203.0.113.140")}   80
+${S("sys", "$ curl -H 'Host: shield.mcu.com' 203.0.113.140")}   ${S("ok", "200 OK")}`,
     };
     const lbSvc = { svcS: { sub: "type LoadBalancer" }, svcH: { sub: "type LoadBalancer" } };
     K8sLab.scene($("ingress-scene"), {
@@ -420,13 +420,13 @@ ${S("sys", "$ curl -H 'Host: shield.mcu.com' 212.2.246.150")}   ${S("ok", "200 O
           state: { nodes: { lb2: show, ...lbSvc }, wires: { "lb-svcS": show, "lb2-svcH": show, "c-lb2": show, "lb-ic": hide },
             flows: [{ path: ["c-lb", "lb-svcS", "svcS-podS"], packet: "req", count: 2, period: 3.2 }, { path: ["c-lb2", "lb2-svcH", "svcH-podH"], packet: "req", count: 2, period: 3.2, phase: 0.5 }] } },
         { name: "25 LBs", tag: "problem", title: "Break it: 25 apps need 25 cloud load balancers",
-          body: ["The book's numbers: a cluster with 25 internet-facing apps needs 25 cloud load balancers.", "Cloud load balancers cost money, each one, every hour. And your cloud may limit how many you can create.", "NodePort Services are no way out: high ports only, and clients would have to track node IPs."],
+          body: ["The book's numbers: 25 apps for the internet, so 25 load balancers.", "Cloud load balancers cost money, each one, every hour. And at some number, your cloud says stop.", "NodePort Services are no way out: high ports only, and clients would have to track node IPs."],
           changes: [["!", "one cloud load balancer and one public IP per app"]],
           metrics: nums(25, { value: 25, tone: "fail" }, "IP + port"), detail: D.many,
           state: { nodes: { lb: { tone: "fail", badge: "billed", badgeTone: "fail" }, lb2: { hidden: false, tone: "fail", label: "… 24 more", badge: "quota reached", badgeTone: "fail" }, ...lbSvc },
             wires: { "lb-svcS": show, "lb2-svcH": show, "c-lb2": show, "lb-ic": hide } } },
         { name: "Ingress", tag: "fix", title: "Fix: one load balancer, and routing behind it",
-          body: ["<b>Ingress</b> exposes many Services through a <b>single</b> cloud load balancer on port 80 or 443.", "Behind it, a controller sorts the requests by hostname and path and passes each to the right Service.", "The apps' Services go back to plain <b>ClusterIP</b>: nothing but the controller is exposed."],
+          body: ["With <b>Ingress</b>, many Services share <b>one</b> cloud load balancer. It listens on port 80 or 443.", "Behind it, a controller sorts the requests by hostname and path and passes each to the right Service.", "The apps' Services go back to plain <b>ClusterIP</b>: nothing but the controller is exposed."],
           changes: [["-", "24 cloud load balancers"], ["+", "an Ingress controller and an Ingress resource"], ["~", "the apps' Services: LoadBalancer → ClusterIP"]],
           metrics: nums(25, 1, "host + path"), detail: D.one,
           state: { nodes: { ...ING, lb: { badge: ":80 / :443", badgeTone: "extnet" } }, flows: [{ path: ["c-lb", "lb-ic"], packet: "req", count: 2, period: 2.6 }] } },
@@ -443,7 +443,7 @@ ${S("sys", "$ curl -H 'Host: shield.mcu.com' 212.2.246.150")}   ${S("ok", "200 O
           state: { focus: ["ing", "ic"], nodes: { ...ING, ing: { hidden: false, badge: "4 rules", badgeTone: "spec" } },
             flows: [{ wire: "ing-ic", packet: "watch", count: 2, period: 2.4 }] } },
         { name: "DNS", title: "DNS points every hostname at the one load balancer",
-          body: ["<code>shield.mcu.com</code>, <code>hydra.mcu.com</code> and <code>mcu.com</code> all resolve to the <b>same IP</b>: the load balancer's.", "This DNS is outside the cluster: your company's or your provider's. You configure it once per hostname.", "So the IP address no longer says which app is meant. Something else must."],
+          body: ["All three names (<code>mcu.com</code>, <code>shield.mcu.com</code>, <code>hydra.mcu.com</code>) resolve to the <b>same IP</b>: the load balancer's.", "This DNS is outside the cluster: your company's or your provider's. You configure it once per hostname.", "So the IP address no longer says which app is meant. Something else must."],
           metrics: nums(2, 1, "host + path"), detail: D.dns,
           state: { focus: ["client", "dns", "lb"], nodes: { ...ING, dns: { badge: "3 names → 1 IP", badgeTone: "plumbing" } },
             flows: [{ wire: "c-dns", packet: "dns", count: 1, period: 2.4 }, { wire: "-c-dns", packet: "dns", count: 1, period: 2.4, phase: 0.5 }] } },
@@ -470,7 +470,7 @@ ${S("sys", "$ curl -H 'Host: shield.mcu.com' 212.2.246.150")}   ${S("ok", "200 O
           state: { focus: ["ing", "client"], nodes: { ing: { hidden: false, tone: "fail", badge: "ADDRESS: empty", badgeTone: "fail" }, lb: hide, client: { badge: "nowhere to go", badgeTone: "fail" } }, wires: { "c-lb": hide } } },
         { name: "Install", tag: "fix", title: "Fix: a controller for the class",
           body: ["Install an Ingress controller, or point the Ingress at a class that exists.", "The controller finds the Ingress, a load balancer appears, and its address shows up in the Ingress's ADDRESS column.", "From then on every change to the rules is picked up within seconds."],
-          changes: [["+", "controller + IngressClass + load balancer"], ["~", "ADDRESS: empty → 212.2.246.150"]],
+          changes: [["+", "controller + IngressClass + load balancer"], ["~", "ADDRESS: empty → 203.0.113.140"]],
           metrics: nums(2, 1, "host + path"), detail: D.inst,
           state: { nodes: { ...ING, ing: { hidden: false, badge: "ADDRESS set", badgeTone: "actual" }, ic: { hidden: false, badge: "class nginx", badgeTone: "controller" } },
             flows: [{ wire: "ing-ic", packet: "watch", count: 1, period: 2.4 }, { path: ["c-lb", "lb-ic", "ic-svcS"], packet: "req", count: 1, period: 3.2 }, { path: ["c-lb", "lb-ic", "ic-svcH"], packet: "req", count: 1, period: 3.2, phase: 0.5 }] } },

@@ -79,12 +79,12 @@
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why: app and configuration, apart</h2>
   <p>Most business apps are two things: the <b>application</b> and its <b>configuration</b>. NGINX or httpd without a configuration is not much use. In the past the two were packaged together.
-    The book calls that an <b>anti-pattern</b>: something that seems like a good idea and turns out to be a bad one.</p>
+    Such a trap is called an <b>anti-pattern</b>: it looks clever at first and hurts later.</p>
   <div class="worlds">
     <div>
       <h4>Coupled: the config is baked into the image</h4>
       <div class="row"><span class="bx c-workload"><b>app</b> + dev config</span><span class="bx c-workload"><b>app</b> + test config</span><span class="bx c-workload"><b>app</b> + prod config</span></div>
-      <p>Three environments, each with its own network and security policies, credentials and certificates. So: <b>three images</b> to build, <b>three repositories</b> to store and protect them, three different versions running.
+      <p>Dev, test and prod differ: other rules, other passwords, other certificates. So: <b>three images</b> to build, <b>three repositories</b> to store and protect them, three different versions running.
         Fixing one typo means building, testing, storing and re-deploying three images. And every update mixes app code with config, so problems are harder to isolate.</p>
     </div>
     <div>
@@ -95,7 +95,7 @@
     </div>
   </div>
   <div class="grid">
-    <div class="card"><h4>The three benefits (the book)</h4><p><b>Reuse</b> · <b>simpler development and testing</b> · <b>simpler and less disruptive changes</b>.</p></div>
+    <div class="card"><h4>Three benefits</h4><p><b>One image for everything</b>: dev, test and prod use the same one · <b>easier work and tests</b>: a developer changes a setting, not the image · <b>smaller changes</b>: a new setting needs no new build.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>Web-server and database config files, feature flags, hostnames, service ports, account names, log levels. Every Helm chart renders ConfigMaps. Every Namespace even has one already: <code>kube-root-ca.crt</code>, the cluster's CA certificate.</p></div>
   </div>
 
@@ -109,12 +109,12 @@
         <dt>Why built</dt><dd>So one generic image can be configured differently per environment, and so settings can change without a rebuild.</dd>
         <dt>Where</dt><dd>In one Namespace. A Pod can only use ConfigMaps of its own Namespace.</dd>
         <dt>How</dt><dd>You name it in the Pod spec: as environment variables, in the start command, or as a volume of files. Or the app reads it from the API server itself.</dd>
-        <dt>Not for</dt><dd>Certificates and passwords: "Kubernetes makes no effort to protect their contents". Use Secrets plus third-party tools (lesson <a href="04-04-secrets.html">04-04</a>). Not for large data: 1 MiB at most.</dd>
+        <dt>Not for</dt><dd>Certificates and passwords: a ConfigMap is not protected in any way. Use Secrets plus third-party tools (lesson <a href="04-04-secrets.html">04-04</a>). Not for large data: 1 MiB at most.</dd>
       </dl>
     </div>
     <div class="card">
       <h4>What "core, v1" tells you</h4>
-      <p>The book reads four things from <code>apiVersion: v1</code>: ConfigMaps are <b>stable</b> (v1); they have <b>been around for a while</b> ("new stuff never goes in the core API group"); you can define them in <b>YAML</b>; and you manage them with <b>kubectl</b>.</p>
+      <p>The book reads four things from <code>apiVersion: v1</code>: ConfigMaps are <b>stable</b> (v1); they are <b>old</b> (they sit in the core API group, where nothing new is added any more); you can define them in <b>YAML</b>; and you manage them with <b>kubectl</b>.</p>
       <h4>The rules of the map</h4>
       <ul>
         <li><b>Keys</b>: letters, digits, dashes, dots and underscores. A key can look like a file name: <code>test.conf</code>.</li>
@@ -138,7 +138,7 @@
                                     log-size = 512M</pre>
   <p class="muted small">Left: three short entries. Right: one entry whose value is a complete configuration file.</p>
   <div class="grid">
-    <div class="card"><h4>No spec, no status</h4><p>"ConfigMaps have no concept of state (desired state and actual state)." Nothing reconciles them, so instead of <code>spec</code> and <code>status</code> they have a <b><code>data</code></b> block. A ConfigMap is "just a map of key-value pairs dressed up as a Kubernetes object".</p></div>
+    <div class="card"><h4>No spec, no status</h4><p>A ConfigMap wants nothing and reports nothing: it only holds data. Nothing reconciles it, so instead of <code>spec</code> and <code>status</code> it has a <b><code>data</code></b> block. Take away the Kubernetes wrapping, and a list of keys and values is left.</p></div>
     <div class="card"><h4>Two more fields</h4><p><code>binaryData</code>: values that are not UTF-8 text, base64-encoded (a keystore, an image). <code>immutable: true</code>: the data can never be changed again; you can only delete and re-create the ConfigMap.
       Immutable ConfigMaps protect against accidental edits and take load off the API server (the kubelets stop watching them). Stable since Kubernetes 1.21.</p></div>
   </div>
@@ -147,7 +147,7 @@
   <div class="formula wrap rule" id="pipe-rule">
     <span class="eq"><span class="s-spec" data-sym="key">test.conf</span>: <span class="s-plumbing" data-sym="pipe">|</span> &nbsp;→&nbsp; <span class="s-actual" data-sym="value">everything indented below is ONE value, line breaks kept</span></span>
   </div>
-  <p>"If you look closely, you'll see the pipe character after the name of the key. This tells Kubernetes to treat everything after the pipe as a single literal value." It is a YAML rule, called a <b>literal block scalar</b>.
+  <p>The pipe (<code>|</code>) after the key means: all the indented lines below belong together, as one value, exactly as written. It is a YAML rule, called a <b>literal block scalar</b>.
     So <code>test-config</code> has <b>one</b> entry: key <code>test.conf</code>, value five lines of text.</p>
 
   <!-- ─────────────────────────────── 4 -->
@@ -155,7 +155,7 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Method</th><th>In the Pod spec</th><th>The app sees</th><th>After the ConfigMap changes</th><th>The book's verdict</th></tr>
-      <tr><td><b>1. Environment variables</b></td><td><code>env[].valueFrom.configMapKeyRef</code> (one key), or <code>envFrom[].configMapRef</code> (all keys)</td><td><code>$FIRSTNAME</code></td><td class="s-fail">never updated in a running container</td><td>"Environment variables are static… the main reason not to use them."</td></tr>
+      <tr><td><b>1. Environment variables</b></td><td><code>env[].valueFrom.configMapKeyRef</code> (one key), or <code>envFrom[].configMapRef</code> (all keys)</td><td><code>$FIRSTNAME</code></td><td class="s-fail">never updated in a running container</td><td>The value is fixed when the container starts. That is their biggest weakness.</td></tr>
       <tr><td><b>2. Start-command arguments</b></td><td><code>command</code> / <code>args</code> with <code>$(VAR)</code>, where VAR is an env variable of the container</td><td>its own arguments</td><td class="s-fail">never: it is built from env variables</td><td>The least flexible.</td></tr>
       <tr><td><b>3. Files in a volume</b></td><td><code>volumes[].configMap</code> + <code>volumeMounts</code></td><td>one file per key, in a folder</td><td class="s-actual">the files are updated, usually within about a minute</td><td>The most flexible: whole files, and updates reach running containers.</td></tr>
       <tr><td><b>4. The API</b></td><td>nothing: the app asks the API server itself</td><td>the ConfigMap object</td><td>at once, if it watches</td><td>"Kubernetes-native" apps. Simpler, but the app then only runs on Kubernetes: lock-in. It also needs RBAC rights (Module 05).</td></tr>
@@ -395,12 +395,12 @@ LASTNAME=Poulton</span></pre>
       <tr><td>describe pod → Environment</td><td>shows <b>where</b> each variable comes from, not its value</td><td>Current kubectl adds <code>Optional: false</code> to each line (the book's output ends at the <code>&gt;</code>).</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; more exactly</b> "It should be in the completed state. This is because its startup command completed, causing the Pod to succeed."
+  <div class="book-vs"><b>The book; more exactly</b> The book expects the Pod to be <code>Completed</code>: its one command ran to the end, so the Pod succeeded.
     That holds when the Pod's <code>restartPolicy</code> is <code>Never</code> or <code>OnFailure</code>, as in the file above. With the default, <code>Always</code>, the kubelet restarts a container that exits, even with exit code 0:
-    you would see the status flip between <code>Completed</code> and <code>CrashLoopBackOff</code> and the RESTARTS count rise (lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html">02-04</a>). Either way the log line is there, and the method "suffers from the same limitation" as env variables: an update to the map never reaches a running container.</div>
+    you would see the status flip between <code>Completed</code> and <code>CrashLoopBackOff</code> and the RESTARTS count rise (lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html">02-04</a>). Either way the log line is there, and the method has the same weakness as env variables: an update to the map never reaches a running container.</div>
 
   <h3 id="volume">Inject as files in a volume</h3>
-  <p>The book's four steps (its Figure 12.4): <b>1.</b> create the ConfigMap · <b>2.</b> define a ConfigMap volume in the Pod template · <b>3.</b> mount the volume into the container · <b>4.</b> the entries appear as files inside the container.</p>
+  <p>The book's four steps (its Figure 12.4): <b>1.</b> the ConfigMap exists · <b>2.</b> <code>volumes</code> in the Pod names it · <b>3.</b> <code>volumeMounts</code> in the container gives it a folder · <b>4.</b> in that folder, each key is a file.</p>
   <p class="code-label">cmpod.yml (the book's)</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Pod
@@ -415,7 +415,7 @@ LASTNAME=Poulton</span></pre>
     - <span class="k">name</span>: ctr
       <span class="k">image</span>: nginx
       <span class="k">volumeMounts</span>:                <span class="cm"># these lines mount</span>
-        - <span class="k">name</span>: volmap             <span class="cm"># the "volmap" volume into the</span>
+        - <span class="k">name</span>: volmap             <span class="cm"># the volume "volmap" goes to the</span>
           <span class="k">mountPath</span>: /etc/name     <span class="cm"># container at "/etc/name"</span></pre>
   <pre class="code"><span class="pr">$ </span>kubectl apply -f cmpod.yml
 <span class="out">pod/cmvol created</span>
@@ -464,9 +464,9 @@ Country</span>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
-      <tr><td>kubectl edit cm multimap</td><td>opens the live object in your editor (usually <code>vi</code> on Linux and Mac, <code>notepad.exe</code> on Windows); saving sends it back</td><td>The <code>#</code> lines at the top are a comment from kubectl. "If you're uncomfortable using vi": edit <code>multimap.yml</code> in any editor and <code>kubectl apply -f</code> it. That is also the declarative way, and it leaves a file that says what runs.</td></tr>
+      <tr><td>kubectl edit cm multimap</td><td>opens the live object in your editor (usually <code>vi</code> on Linux and Mac, <code>notepad.exe</code> on Windows); saving sends it back</td><td>The <code>#</code> lines at the top are a comment from kubectl. You do not like <code>vi</code>? Edit <code>multimap.yml</code> in any editor and <code>kubectl apply -f</code> it. That is also the declarative way, and it leaves a file that says what runs.</td></tr>
       <tr><td>the edit</td><td>the book replaces both entries: <code>given</code> / <code>family</code> become <code>City: Macclesfield</code> / <code>Country: UK</code></td><td>Keys are removed, not only values changed. Remember that for break-it B.</td></tr>
-      <tr><td>ls /etc/name, again</td><td>"It may take a minute for the changes to appear": then the folder lists <code>City</code> and <code>Country</code></td><td>The old files are gone at the same moment: one symlink swap.</td></tr>
+      <tr><td>ls /etc/name, again</td><td>Be patient: the kubelet can need a minute or more. Then the folder lists <code>City</code> and <code>Country</code></td><td>The old files are gone at the same moment: one symlink swap.</td></tr>
     </table>
   </div>
   <p>And the other Pod? <code>kubectl exec envpod -- env | grep NAME</code> still prints <code>FIRSTNAME=Nigel</code> and <code>LASTNAME=Poulton</code>, from keys that no longer exist. That is break-it A.</p>
@@ -755,7 +755,7 @@ ${S("sys", "mount the folder elsewhere and point the app (or a symlink) at it")}
           state: { focus: ["kubectl", "api", "cm"], nodes: { ...pods, cm: { badge: "City · Country", badgeTone: "spec" }, c1: { hidden: false, badge: "FIRSTNAME=Nigel", badgeTone: "actual" }, vol: { hidden: false, badge: "family · given", badgeTone: "actual" } },
             cycle: 6, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }, { wire: "api-cm", packet: "obj", once: true, delay: 1.3, period: 1 }] } },
         { name: "Sync", title: "The kubelet rewrites the volume, in one move",
-          body: ["The kubelet learns of the change (it watches the ConfigMaps its Pods use) and, at its next sync, writes the new files into a new hidden folder.", "Then it swaps one symlink, <code>..data</code>, to that folder. Every file changes at the same instant.", "<code>ls /etc/name</code> now shows <code>City</code> and <code>Country</code>. The book: \"it may take a minute\"."],
+          body: ["The kubelet learns of the change (it watches the ConfigMaps its Pods use) and, at its next sync, writes the new files into a new hidden folder.", "Then it swaps one symlink, <code>..data</code>, to that folder. Every file changes at the same instant.", "<code>ls /etc/name</code> now shows <code>City</code> and <code>Country</code>. That can take a minute."],
           tip: { label: "Good to know", html: "The file changed. Whether the <b>app</b> notices is up to the app: it must re-read the file, or be told to." },
           changes: [["~", "files: given, family → City, Country"]],
           metrics: nums("v2", "v1", "v2", "≤ ~1 min"), detail: DETAIL[5],

@@ -78,7 +78,7 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Word</th><th>Meaning</th></tr>
-      <tr><td>Manifest file</td><td>A YAML file that holds the configuration of one or more Kubernetes objects. You post it to the API server (usually with <code>kubectl apply</code>). Several objects in one file are separated by a line <code>---</code>.</td></tr>
+      <tr><td>Manifest file</td><td>A YAML file that describes one Kubernetes object or several. You post it to the API server (usually with <code>kubectl apply</code>). Several objects in one file are separated by a line <code>---</code>.</td></tr>
       <tr><td>YAML</td><td>A text format for data that people can read: keys and values, nesting by indentation (spaces, never tabs), lists with <code>-</code>. A superset of JSON: every JSON document is valid YAML. kubectl turns your YAML into JSON before it sends it.</td></tr>
       <tr><td>Label</td><td>A key/value pair in <code>metadata.labels</code> that <b>identifies and groups</b> objects. Other objects select by labels (a Service finds its Pods this way).</td></tr>
       <tr><td>Annotation</td><td>A key/value pair in <code>metadata.annotations</code> for everything else: notes for tools, switches for alpha and beta features, settings for third-party integrations. Never used to select objects.</td></tr>
@@ -99,7 +99,7 @@
     <div class="card"><h4>"created" is not "running"</h4><p><code>pod/hello-pod created</code> is printed after <a href="#deploy-4">step 4</a>: the object is on record.
       The image pull and the container start come later. That is why the next command is always <code>kubectl get pods</code>.</p></div>
     <div class="card"><h4>No node fits? Pending</h4><p>If the scheduler finds no suitable node in <a href="#deploy-5">step 5</a>, the Pod stays <b>Pending</b>, and the scheduler tries again when something changes.</p></div>
-    <div class="card"><h4>Atomic</h4><p>Deploying a Pod is all or nothing: it only starts serving requests when <b>all</b> its containers are up and running.</p></div>
+    <div class="card"><h4>Atomic</h4><p>Deploying a Pod is all or nothing: no request reaches it until <b>all</b> its containers run (and are ready).</p></div>
   </div>
 
   <!-- ─────────────────────────────── 3 -->
@@ -159,7 +159,7 @@
   <div class="book-vs"><b>The book; more exactly</b> Three things about these two lines.
     <b>1.</b> The book prints <code>memory: 128Mi</code> in the file, says "256MB" in the text, and its later outputs show <code>256Mi</code>. The file in the book's repository says <b>256Mi</b>: that is what is used here.
     <b>2.</b> "MB" and "Mi" are not the same unit: <code>256Mi</code> is about 268 MB (open the panel above).
-    <b>3.</b> The book says the container "tells the scheduler it needs a maximum of…". The scheduler works with <b>requests</b>, not limits. It still works out here, because when you set only limits, Kubernetes sets the requests to the same values
+    <b>3.</b> In the book, the container gives the scheduler a <b>maximum</b> that it needs. The scheduler works with <b>requests</b>, not limits. It still works out here, because when you set only limits, Kubernetes sets the requests to the same values
     (you will see <code>requests</code> appear in the stored object). Requests, limits and what each one does are a full lesson in Module 07.</div>
 
   <!-- ─────────────────────────────── 5 -->
@@ -191,7 +191,7 @@ hello-pod   0/1     ContainerCreating   0          9s</span></pre>
       <tr><th>Piece</th><th>What it does</th><th>Default</th><th>Good to know</th></tr>
       <tr><td>apply</td><td>"make the cluster match this file": creates the object if it does not exist, otherwise changes only what differs</td><td></td><td>Run it twice: the second time prints <code>pod/hello-pod unchanged</code>. That is the declarative way; <code>kubectl create</code> would fail with "already exists".</td></tr>
       <tr><td>-f pod.yml</td><td>the file to send. Also takes a folder, a URL, or <code>-</code> for standard input; may be given several times</td><td>none</td><td></td></tr>
-      <tr><td>pod/hello-pod created</td><td>the API server accepted and stored the object</td><td></td><td>It may still be pulling the image and starting the container.</td></tr>
+      <tr><td>pod/hello-pod created</td><td>the API server accepted and stored the object</td><td></td><td>Created is not running: the image download and the container start may still be ahead.</td></tr>
     </table>
   </div>
   <div class="table-scroll">
@@ -204,7 +204,7 @@ hello-pod   0/1     ContainerCreating   0          9s</span></pre>
       <tr><td>AGE</td><td>time since the object was created.</td></tr>
     </table>
   </div>
-  <p>When READY shows <code>1/1</code> and STATUS shows <code>Running</code>, the Pod runs on a healthy node and is monitored by that node's kubelet. Connecting to the app comes with Services (Module 03).</p>
+  <p><code>1/1</code> and <code>Running</code> mean: it worked. A node was found, the container runs, and from now on that node's kubelet keeps an eye on it. Connecting to the app comes with Services (Module 03).</p>
 
   <h3 id="get">kubectl get: one line, a wider line, everything</h3>
   <pre class="code"><span class="pr">$ </span>kubectl get pods -o wide
@@ -702,11 +702,11 @@ ${GET(S("ok", "1/1"), S("ok", "Running"))}`,
           state: { focus: ["kubectl", "api", "etcd"], nodes: { api: { badge: "valid ✓ + defaults", badgeTone: "actual" }, etcd: { badge: "1 Pod", badgeTone: "spec" } }, wires: { "api-etcd": { label: "write" } },
             cycle: 6, flows: [{ wire: "api-etcd", packet: "spec", once: true, period: 1.2 }, { wire: "-api-etcd", packet: "status", once: true, delay: 1.3, period: 1 }, { wire: "-k-api", packet: "status", once: true, delay: 2.4, period: 1.4 }] } },
         { name: "Filter", title: "5. The scheduler filters the nodes",
-          body: ["The scheduler watches for Pods without a node. It drops every node that cannot run this one.", "The book's list of what it looks at: nodeSelectors, affinity and anti-affinity rules, topology spread constraints, resource requirements and limits, and more.", "If <b>no</b> node is left, the Pod stays <b>Pending</b>."],
+          body: ["The scheduler watches for Pods without a node. It drops every node that cannot run this one.", "It looks at the Pod's resource requests, its nodeSelector, its affinity and anti-affinity rules and its topology spread constraints, among other things.", "If <b>no</b> node is left, the Pod stays <b>Pending</b>."],
           metrics: nums("yes", "–", "Pending", "0/1"), detail: DETAIL[4],
           state: { focus: ["api", "sched"], nodes: { sched: { badge: "2 of 3 nodes fit", badgeTone: "controller" }, etcd: { badge: "1 Pod", badgeTone: "spec" } },
             flows: [{ wire: "api-sched", packet: "watch", count: 2, period: 2.2 }] } },
-        { name: "Assign", title: "6. The Pod is assigned to a healthy node",
+        { name: "Assign", title: "6. The scheduler picks a healthy node",
           body: ["Among the nodes that passed, the scheduler picks the best and writes its name into the Pod: <code>spec.nodeName</code>.", "That is all it does. It starts nothing, so the phase is still Pending."],
           changes: [["~", "Node – → worker-1"]],
           metrics: nums("yes", "worker-1", "Pending", "0/1"), detail: DETAIL[5],

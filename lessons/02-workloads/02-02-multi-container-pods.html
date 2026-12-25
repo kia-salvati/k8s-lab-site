@@ -87,7 +87,7 @@
     <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
   </div>
   <div class="grid">
-    <div class="card"><h4>One job per container</h4><p>An app that syncs content from a repository and serves it as a web page has <b>two</b> responsibilities: sync, and serve.
+    <div class="card"><h4>One job per container</h4><p>Think of a website whose pages live in Git. Somebody must fetch the pages, and somebody must send them to visitors: <b>two</b> jobs.
       Give each its own container. This is the <b>single responsibility principle</b> (or separation of concerns): containers stay small and simple, can be reused, and are easier to troubleshoot.</p></div>
     <div class="card"><h4>Same Pod, or two Pods?</h4><p>Usually two Pods that talk over the network. Put containers in the <b>same</b> Pod only when they are tightly coupled and must share
       memory, volumes or the network stack. Sync-and-serve qualifies: the syncer writes into a volume, the web server reads the same volume (the book's Figure 4.5).</p></div>
@@ -143,13 +143,13 @@
       <div class="box c-controller a" style="--i:7"><b>mesh control plane</b><small>receives telemetry</small></div>
     </div>
     <div class="btn-row"><button type="button" data-replay>↻ Replay</button></div>
-    <p class="muted small">The book's Figures 2.8 and 4.6, redrawn. The app might be a message queue or any core feature. Encryption and telemetry are <b>not</b> in its code:
+    <p class="muted small">The book's Figures 2.8 and 4.6, redrawn. The app can be anything, for example a message queue. Encryption and telemetry are <b>not</b> in its code:
       the sidecar in the same Pod adds them. It can intercept the traffic because it shares the Pod's network namespace.</p>
   </div>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Word</th><th>Meaning</th></tr>
-      <tr><td>Sidecar</td><td>Jargon for a helper container that runs in the same Pod as the main app container and provides services to it. Meshes inject theirs into your Pods automatically.</td></tr>
+      <tr><td>Sidecar</td><td>A helper container. It shares the Pod with the main app container and does jobs for it. Meshes inject theirs into your Pods automatically.</td></tr>
       <tr><td>Service mesh</td><td>Infrastructure software that adds Pod-to-Pod encryption, telemetry and advanced routing without changing the apps. The book's glossary lists Consul, Istio, Linkerd and Open Service Mesh.</td></tr>
     </table>
   </div>
@@ -162,7 +162,7 @@
     <div class="card comp c-workload" id="init-containers">
       <h4>Init container <code>spec.initContainers[]</code></h4>
       <dl class="q5">
-        <dt>What</dt><dd>A special kind of container, defined in the Kubernetes API. It runs in the same Pod as the app containers, <b>before</b> them, and runs <b>to completion</b>. The glossary: "runs and completes before the app container".</dd>
+        <dt>What</dt><dd>A helper with one short job, listed in the Pod under <code>initContainers</code>. It runs in the same Pod as the app containers, <b>before</b> them, and runs <b>to completion</b>. Only then may the app start.</dd>
         <dt>Why built</dt><dd>To prepare and initialize the environment so it is ready for the app, without putting that logic into the app.</dd>
         <dt>How</dt><dd>Several init containers run <b>one at a time, in the order listed</b>. Each must exit with code 0 before the next starts. Only then does the kubelet start the app containers. They usually run once per Pod start, but Kubernetes may run them again (a retry after a failure, a restarted Pod sandbox): write them so a second run does no harm (<b>idempotent</b>). Example: a script that writes a file must cope with the file already being there.</dd>
         <dt>Where</dt><dd><b>Wait for a dependency:</b> the app should start only when a remote API accepts connections; the init container keeps asking until it answers.
@@ -184,8 +184,8 @@
   </div>
 
   <h3 id="native">Native sidecars: the book's "early alpha" grew up</h3>
-  <div class="book-vs"><b>The book; today</b> The book (Kubernetes 1.29): "sidecars are not a resource in the Kubernetes API… we're currently using regular containers to hack the sidecar pattern…
-    still an early alpha feature" (alpha in 1.28). <b>Today</b> sidecars are in the API: beta and on by default since 1.29, <b>stable since Kubernetes 1.33</b>.
+  <div class="book-vs"><b>The book; today</b> For the book (Kubernetes 1.29) a sidecar is only a habit: the API has no such thing, so you put an ordinary container into the Pod and give it the helper's job.
+    The real feature was brand-new then (alpha in 1.28). <b>Today</b> sidecars are in the API: beta and on by default since 1.29, <b>stable since Kubernetes 1.33</b>.
     A native sidecar is an <code>initContainers</code> entry with <code>restartPolicy: Always</code>. The book's way still works; it is no longer the recommended one.</div>
   <div class="table-scroll">
     <table class="fields">
@@ -364,9 +364,9 @@ waiting for k8sbook service</span></pre>
 <span class="out">service/k8sbook created</span>
 <span class="pr">$ </span>kubectl get pods --watch
 <span class="out">NAME      READY   STATUS            RESTARTS   AGE
-initpod   0/1     Init:0/1          0          15s
-initpod   0/1     PodInitializing   0          3m39s
-initpod   1/1     Running           0          3m57s</span>
+initpod   0/1     Init:0/1          0          9s
+initpod   0/1     PodInitializing   0          2m12s
+initpod   1/1     Running           0          2m20s</span>
 <span class="pr">$ </span>kubectl describe pod initpod
 <span class="out">…
 Init Containers:
@@ -660,16 +660,16 @@ ${S("ok", "Service found!")}
 ${S("sys", "init-ctr")}   State: Terminated   Reason: ${S("ok", "Completed")}   Exit Code: ${S("ok", "0")}`,
       `${S("sys", "$ kubectl get pods --watch")}
 NAME      READY   STATUS            RESTARTS   AGE
-initpod   0/1     Init:0/1          0          15s
-initpod   0/1     ${S("ok", "PodInitializing")}   0          3m39s
+initpod   0/1     Init:0/1          0          9s
+initpod   0/1     ${S("ok", "PodInitializing")}   0          2m12s
 
 ${S("sys", "kubelet → containerd")}
   ${S("wl", "PullImage · CreateContainer · StartContainer   web-ctr")}`,
       `${S("sys", "$ kubectl get pods --watch")}
 NAME      READY   STATUS            RESTARTS   AGE
-initpod   0/1     Init:0/1          0          15s
-initpod   0/1     PodInitializing   0          3m39s
-initpod   ${S("ok", "1/1     Running")}           0          3m57s`,
+initpod   0/1     Init:0/1          0          9s
+initpod   0/1     PodInitializing   0          2m12s
+initpod   ${S("ok", "1/1     Running")}           0          2m20s`,
     ];
 
     K8sLab.scene($("init-scene"), {

@@ -63,34 +63,34 @@
     <p class="muted small">Steps 3 to 7 are what you do in the hands-on (section 6) with the course's audit variant of the kind cluster. The two teams, the user <code>sky</code> and the kernel attack are this course's illustration of the book's isolation and auditing sections. One worker node is drawn.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>Assume a breach</h4><p>The book: "No system is 100% secure, and you should always plan for the eventuality that your systems will be breached." Then you must "recognize that a breach has occurred" and "build a detailed timeline of events that cannot be repudiated".</p></div>
-    <div class="card"><h4>Namespaces group, they do not wall off</h4><p>"Namespaces do not prevent compromised workloads in one Namespace from impacting workloads in other Namespaces." Two Namespaces on one node still share one kernel.</p></div>
-    <div class="card"><h4>Identity comes from outside</h4><p>Kubernetes has no user database. It "leverages existing IAM providers instead of implementing its own": the company directory says who you are and which groups you are in; RBAC says what those groups may do.</p></div>
+    <div class="card"><h4>Assume a breach</h4><p>No protection is perfect, so plan for the day somebody gets in. On that day you need two things: to notice it, and to show step by step what happened, with records that nobody can deny.</p></div>
+    <div class="card"><h4>Namespaces group, they do not wall off</h4><p>A workload that was taken over in one Namespace can still harm its neighbors in the next. Two Namespaces on one node still share one kernel.</p></div>
+    <div class="card"><h4>Identity comes from outside</h4><p>Kubernetes has no user database. It uses the one you already have: the company directory says who you are and which groups you are in; RBAC says what those groups may do.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
     <div class="card"><h4>The problem before</h4><p>One shared admin kubeconfig, passed around. Every team in one cluster "because Namespaces separate them". No audit log, because it is off by default. After an incident: no way to say who, when or how.</p></div>
-    <div class="card"><h4>Why it matters</h4><p>The book's four post-event questions: "What happened · How did it happen · When did it happen · Who did it". "In extreme circumstances, this information can be called upon in court." Its conclusion: "you shouldn't go live in production without" auditing and monitoring.</p></div>
+    <div class="card"><h4>Why it matters</h4><p>The book's four post-event questions: what, how, when, and who? In the worst case, the answers are evidence in court. Its conclusion: no production without auditing and monitoring.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>A customer asking whether their data runs next to another customer's. An auditor asking for the list of people with cluster-admin. An alert at night: "exec into a production Pod by a human user".</p></div>
   </div>
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="isolation">3. Workload isolation</h2>
-  <p>The book looks at three levels: "We'll start at the cluster level, switch to the runtime level, and then look outside the cluster at infrastructure such as network firewalls."</p>
+  <p>The book looks at three levels: first inside the cluster, then the container runtime, then the network and its firewalls around it.</p>
 
   <h3 id="cluster-level">Cluster level: Namespaces and multi-tenancy</h3>
-  <p>The book, "cutting straight to the chase": "<b>Kubernetes does not support secure multi-tenant clusters.</b> The only way to isolate two workloads is to run them on their own clusters with their own hardware." A <b>tenant</b> is a team, a customer or a project that shares the platform with others.</p>
+  <p>The book's answer is short: <b>one cluster cannot safely hold tenants that do not trust each other.</b> If two workloads must be really separate, each needs its own cluster, on its own machines. A <b>tenant</b> is a team, a customer or a project that shares the platform with others.</p>
   <div class="grid">
     <div class="card comp c-plumbing">
       <h4>Namespace <code>as a boundary</code></h4>
       <dl class="q5">
-        <dt>What</dt><dd>"The only way to divide a Kubernetes cluster". "Little more than a way of grouping resources and applying things such as: Limits · Quotas · RBAC rules."</dd>
+        <dt>What</dt><dd>The one tool Kubernetes has to divide a cluster. It puts objects into groups, and to a group you can attach limits, quotas and RBAC rules. It does not do much more than that.</dd>
         <dt>Why built</dt><dd>To let several teams share one cluster without name clashes, each with its own quotas and permissions (lesson <a href="../02-workloads/02-05-namespaces.html">02-05</a>).</dd>
         <dt>Where</dt><dd>In the API: names, RBAC, quotas, NetworkPolicy and Pod Security labels are all per Namespace.</dd>
         <dt>How</dt><dd>It scopes <b>API objects</b>. It does nothing on the node: Pods of all Namespaces run side by side on the same kernel, and by default on the same flat network.</dd>
-        <dt>Not for</dt><dd>Security between workloads that do not trust each other. "Kubernetes Namespaces are useful, and you should use them. Just don't use them as security boundaries."</dd>
+        <dt>Not for</dt><dd>Security between workloads that do not trust each other. Do use Namespaces, for order. Do not count on them as a wall.</dd>
       </dl>
     </div>
     <div class="card">
@@ -98,18 +98,18 @@
       <div class="table-scroll">
         <table class="fields">
           <tr><th></th><th>Soft multi-tenancy</th><th>Hard multi-tenancy</th></tr>
-          <tr><td>The book's definition</td><td>"hosting multiple trusted workloads on shared infrastructure": workloads "that don't require absolute guarantees that one workload cannot impact another"</td><td>"hosting untrusted and potentially hostile workloads on shared infrastructure"</td></tr>
-          <tr><td>Its example</td><td>"an e-commerce application with a web front-end service and a back-end recommendation service": not hostile, but with their "own resource limits managed by different teams"</td><td>"Isolating production and non-production workloads · Isolating different customers · Isolating sensitive projects and business functions"</td></tr>
-          <tr><td>Its answer</td><td>"a single cluster with a Namespace for the front-end service and another for the back-end service"</td><td>"this isn't currently possible with Kubernetes": "workloads requiring strong separation need their own clusters"</td></tr>
+          <tr><td>The book's definition</td><td>the workloads on the shared machines trust each other. If one disturbs another, that is annoying, not a disaster</td><td>somebody on the shared machines may want to harm the others</td></tr>
+          <tr><td>Its example</td><td>an online shop: one team runs the web front end, another the recommendations behind it. No enemies, but each needs resource limits of its own</td><td>production next to tests; one customer next to another; a secret project next to everything else</td></tr>
+          <tr><td>Its answer</td><td>one cluster, and a Namespace for each of the two services</td><td>Kubernetes cannot do it: use separate clusters</td></tr>
         </table>
       </div>
     </div>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book notes that a "Multitenancy Working Group" is "actively working on multitenancy models". Kubernetes still has no built-in hard multi-tenancy. What exists today, and where the documentation now describes "hardness" as "a broad spectrum":
+  <div class="book-vs"><b>The book; today</b> The book notes that a working group of the project is looking for ways to do it. Kubernetes still has no built-in hard multi-tenancy. What exists today, and where the documentation now describes "hardness" as "a broad spectrum":
     Namespaces with RBAC, quotas, NetworkPolicy and Pod Security (soft); <b>sandboxed runtimes</b> and <b>dedicated nodes</b> per tenant (harder, below); a <b>virtual control plane</b> per tenant (tools such as vCluster or Kamaji run a separate API server for each tenant on a shared set of nodes); and <b>one cluster per tenant</b>, which stays the only answer for tenants that are hostile to each other.</div>
 
   <h3 id="node-isolation">Node isolation</h3>
-  <p>"There will be times when you have applications that require non-standard privileges, such as running as root or executing non-standard syscalls. Isolating these on their own clusters might be overkill, but you might justify running them on a ring-fenced subset of worker nodes." A compromised workload then only reaches "other workloads on the same node". Add "stricter audit logging and tighter runtime defense options" on those nodes.</p>
+  <p>Some apps need more than is good for their neighbors: root, or unusual syscalls. A cluster of their own may be too much. A middle way: a few worker nodes only for them. If such an app is taken over, the attacker finds only the other apps of that group on the node. Give those nodes more audit logging and a stricter runtime.</p>
   <pre class="code"><span class="cm"># ring-fence two nodes for workloads with special privileges (scheduling is lesson 07-06)</span>
 <span class="pr">$ </span>kubectl label node k8s-lab-worker2 workload-class=privileged
 <span class="pr">$ </span>kubectl taint node k8s-lab-worker2 workload-class=privileged:NoSchedule
@@ -118,18 +118,18 @@
   <span class="k">nodeSelector</span>: { workload-class: privileged }
   <span class="k">tolerations</span>:
   - { <span class="k">key</span>: workload-class, <span class="k">operator</span>: Equal, <span class="k">value</span>: privileged, <span class="k">effect</span>: NoSchedule }</pre>
-  <p class="muted small">The book names the tools: "labels, affinity and anti-affinity rules, and taints". The taint keeps everyone else <b>off</b> the node; the node selector keeps this Pod <b>on</b> it. You need both. Not in the book: the commands.</p>
+  <p class="muted small">The tools are labels, affinity rules and taints. The taint keeps everyone else <b>off</b> the node; the node selector keeps this Pod <b>on</b> it. You need both. Not in the book: the commands.</p>
 
   <h3 id="runtime-isolation">Runtime isolation</h3>
-  <p>"When it came to workload isolation there is only ever one winner… virtual machines." Most platforms run <b>namespaced containers</b>: "every container shares the host's kernel, and isolation is provided by kernel constructs, such as namespaces and cgroups, that were never designed as strong security boundaries." Docker, containerd and CRI-O work this way. In "the hypervisor model … every virtual machine gets its own dedicated kernel and is strongly isolated from other virtual machines using hardware enforcement."</p>
+  <p>Virtual machines separate best. In that model (a <b>hypervisor</b>), each VM has a kernel for itself, and the processor's hardware keeps the VMs apart. Containers work differently: all containers on a node use <b>one</b> kernel. Namespaces and cgroups divide it, but they were not built to stop an attacker. Docker, containerd and CRI-O all work this way; the book calls the result <b>namespaced containers</b>.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's five options</th><th>Kernel</th><th>Isolation</th><th>Cost</th></tr>
-      <tr><td>1. <b>Virtual machines</b></td><td>"Every workload gets its own dedicated kernel"</td><td>"excellent"</td><td>"comparatively slow and resource-intensive"</td></tr>
-      <tr><td>2. <b>Namespaced containers</b></td><td>"All containers share the host's kernel"</td><td>needs "extra effort": AppArmor, SELinux, seccomp, capabilities, user namespaces (lesson <a href="05-08-pod-security.html">05-08</a>). Runtimes and hosted services set "sensible defaults for them all", but "they can still be complex, especially when troubleshooting"</td><td>"fast and lightweight"</td></tr>
-      <tr><td>3. <b>Every container in its own virtual machine</b></td><td>one small VM per container</td><td>"the security of VMs"</td><td>"lose much of the appeal of containers, and they're not very popular"</td></tr>
+      <tr><td>1. <b>Virtual machines</b></td><td>one kernel per workload</td><td>very strong</td><td>slower to start, and each VM needs more memory and CPU</td></tr>
+      <tr><td>2. <b>Namespaced containers</b></td><td>one kernel for all of them</td><td>has to be hardened: AppArmor, SELinux, seccomp, capabilities, user namespaces (lesson <a href="05-08-pod-security.html">05-08</a>). Runtimes and hosted services bring good starting values for these, but when something fails, the cause can be hard to find</td><td>"fast and lightweight"</td></tr>
+      <tr><td>3. <b>Every container in its own virtual machine</b></td><td>one small VM per container</td><td>as strong as a VM</td><td>slower and heavier, so few people do it: much of what makes containers attractive is gone</td></tr>
       <tr><td>4. <b>Different runtime classes</b></td><td>per workload: the shared kernel for most, a sandbox for those "requiring stronger isolation"</td><td>as strong as the runtime you pick</td><td>only the sandboxed workloads pay</td></tr>
-      <tr><td>5. <b>Wasm containers</b></td><td>the app runs "inside a secure deny-by-default Wasm host"; containers are used only "for packaging and scheduling"</td><td>the Wasm sandbox</td><td>the app must be compiled to WebAssembly (Module 06)</td></tr>
+      <tr><td>5. <b>Wasm containers</b></td><td>the app runs in a Wasm host that forbids everything you did not allow; the container is only the package that Kubernetes can schedule</td><td>the Wasm sandbox</td><td>the app must be compiled to WebAssembly (Module 06)</td></tr>
     </table>
   </div>
   <div class="grid">
@@ -137,7 +137,7 @@
       <h4>RuntimeClass <code>node.k8s.io/v1</code></h4>
       <dl class="q5">
         <dt>What</dt><dd>A named pointer to a container runtime configured on the nodes. A Pod picks one with <code>spec.runtimeClassName</code>.</dd>
-        <dt>Why built</dt><dd>So one cluster can run most Pods with the normal runtime and some with a stronger (or different) one. The book: gVisor and Kata Containers "are easy to integrate with Kubernetes thanks to the Container Runtime Interface (CRI) and Runtime Classes."</dd>
+        <dt>Why built</dt><dd>So one cluster can run most Pods with the normal runtime and some with a stronger (or different) one. gVisor and Kata Containers fit in easily: they speak the CRI, and a RuntimeClass selects them.</dd>
         <dt>Where</dt><dd>Cluster-scoped object. The runtime itself must be installed on the nodes and registered in containerd's configuration under the <code>handler</code> name.</dd>
         <dt>How</dt><dd>The kubelet passes the handler name through the CRI; containerd starts the Pod with that runtime's shim instead of <code>runc</code>. Lesson <a href="../06-wasm/06-02-wasm-runtimes.html#runtimeclass">06-02</a> follows this path step by step, for Wasm.</dd>
         <dt>Not for</dt><dd>Installing a runtime (it only names one), or isolating the network or the API: it changes what stands between the container and the kernel.</dd>
@@ -167,29 +167,29 @@
   </div>
 
   <h3 id="network-isolation">Network isolation</h3>
-  <p>"Firewalls are an integral part of any layered information security system. The goal is only to allow authorized communications." Pods talk over the <b>pod network</b>, which Kubernetes does not implement itself: a CNI plugin does (lesson <a href="../03-networking/03-01-service-theory.html">03-01</a>). Plugins "fall into two broad categories", and the category decides what a firewall between your nodes can see.</p>
+  <p>One layer of defense is always the network: a firewall lets through what is allowed, and nothing else. Pods talk over the <b>pod network</b>, which Kubernetes does not implement itself: a CNI plugin does (lesson <a href="../03-networking/03-01-service-theory.html">03-01</a>). There are two sorts of plugins, and the sort decides what a firewall between your nodes can see.</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th></th><th>Overlay</th><th>BGP</th></tr>
-      <tr><td>Idea</td><td>"a simple flat overlay network that hides any network complexity between cluster nodes": nodes may sit "across ten different networks connected by routers", Pods see one flat network (the book's Figure 17.4)</td><td>"the protocol that powers the internet": "peer relationships that are used to share routes". The nodes tell the network's routers where each Pod range lives</td></tr>
-      <tr><td>On the wire</td><td>VXLAN (the book prints "VLXAN") <b>encapsulates</b>: the Pod's packet travels inside another packet from node to node (Figure 17.5)</td><td>"BGP doesn't encapsulate packets": the Pod's packet travels as it is (Figure 17.6)</td></tr>
-      <tr><td>What a firewall between nodes sees</td><td>node IP → node IP. The encapsulation "hides the original source and target IP addresses, making it harder for firewalls to know what's going on"</td><td>Pod IP → Pod IP: "much simpler for firewalls"</td></tr>
-      <tr><td>The book's analogy</td><td></td><td>A birthday card for a friend whose address you lost: you give it to your child, who gives it to a school friend, whose parents know the address. "A network of peers that help each other find routes."</td></tr>
+      <tr><td>Idea</td><td>a second network on top of the real one. The nodes may stand in ten networks with routers in between; the Pods see one flat network (the book's Figure 17.4)</td><td>the protocol with which the networks of the internet tell each other their routes. Here the nodes tell the network's routers where each Pod range lives</td></tr>
+      <tr><td>On the wire</td><td>VXLAN (the book prints "VLXAN") <b>encapsulates</b>: the Pod's packet travels inside another packet from node to node (Figure 17.5)</td><td>no wrapping: the Pod's packet travels as it is (Figure 17.6)</td></tr>
+      <tr><td>What a firewall between nodes sees</td><td>node IP → node IP. The Pods' addresses are inside the packet, where a simple firewall does not look</td><td>Pod IP → Pod IP: both ends are visible</td></tr>
+      <tr><td>The book's analogy</td><td></td><td>A birthday card for a friend whose address you lost: you give it to your child, who gives it to a school friend, whose parents know the address. Each knows only the next one, and the card arrives.</td></tr>
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>How this impacts firewalls</h4><p>Firewalls decide by address: "Allow traffic from the 10.0.0.0/24 network · Disallow traffic from the 192.168.0.0/24 network". With an overlay, "only firewalls that can open packets and inspect their contents will be able to make useful decisions". If yours cannot: "consider a BGP pod network".</p></div>
-    <div class="card"><h4>Physical or host-based</h4><p>"Physical firewalls are dedicated network hardware devices … usually managed by a central team. Host-based firewalls are operating system (OS) features." Combining both "is often the most secure". But a "long and complex procedure" for changing physical firewalls "might not suit the nature of your Kubernetes environment", where things change every minute.</p></div>
-    <div class="card"><h4>Packet capture and IP churn</h4><p>Pod IPs are "dynamic and can be recycled and re-used by different Pods. We call this IP churn". An address in a capture from last night may belong to another Pod today. Tools that attach "Pod IDs, Service aliases, and container IDs" to the addresses "can be extremely useful".</p></div>
+    <div class="card"><h4>How this impacts firewalls</h4><p>Firewalls decide by address: this network may pass, that one may not. With an overlay, the address that counts is inside the packet, so the firewall must be able to open it. If yours cannot, a BGP pod network is the way out.</p></div>
+    <div class="card"><h4>Physical or host-based</h4><p>A physical firewall is a device of its own, usually looked after by one central team. A host-based firewall is part of the node's operating system. Both together are often the safest. But if every change to the physical one takes a long procedure, it does not fit Kubernetes, where things change every minute.</p></div>
+    <div class="card"><h4>Packet capture and IP churn</h4><p>A Pod's IP does not belong to it for long: when the Pod is gone, another Pod may get it. This is called <b>IP churn</b>. An address in a capture from last night may belong to another Pod today. So use a tool that also records which Pod, container and Service an address belonged to at that moment.</p></div>
   </div>
   <p class="muted small">Inside the cluster, the firewall that understands Pods is a NetworkPolicy (previewed in lesson <a href="05-07-stride-disclosure-dos.html#api-leaks">05-07</a>, taught in lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>): it selects by label, so IP churn does not matter. kind's network plugin routes Pod traffic between nodes without encapsulation.</p>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="iam">4. Identity and access management (IAM)</h2>
   <div class="grid">
-    <div class="card"><h4>One directory, many systems</h4><p>"Most organizations already have a centralized IAM provider that's integrated with company HR systems to simplify employee lifecycle management": Active Directory, another LDAP system, or a cloud's IAM. Kubernetes RBAC "integrates with existing IAM providers".</p></div>
-    <div class="card"><h4>Joiners and leavers</h4><p>"New employees get an identity in the corporate IAM database, and assuming you make them members of the appropriate groups, they will automatically get permissions in Kubernetes." When they leave, "an HR process will automatically remove their identity … and their Kubernetes access will cease."</p></div>
-    <div class="card"><h4>RBAC is the other half</h4><p>"RBAC has been a stable Kubernetes feature since v1.8 and you should leverage its full capabilities." The directory answers <i>who</i>; RoleBindings to <b>groups</b> answer <i>what</i> (lesson <a href="05-02-rbac.html">05-02</a>). Bind groups, never single people.</p></div>
+    <div class="card"><h4>One directory, many systems</h4><p>A company usually has one directory of its people already, connected to its HR system: Active Directory, another LDAP system, or a cloud's IAM. Kubernetes RBAC uses the names and groups from there.</p></div>
+    <div class="card"><h4>Joiners and leavers</h4><p>Someone starts: HR creates the account and puts it into the right groups, and the rights in Kubernetes come with the groups. Someone leaves: HR removes the account, and the access to Kubernetes is gone too. Nobody had to touch the cluster.</p></div>
+    <div class="card"><h4>RBAC is the other half</h4><p>RBAC is stable since v1.8; use all of it. The directory answers <i>who</i>; RoleBindings to <b>groups</b> answer <i>what</i> (lesson <a href="05-02-rbac.html">05-02</a>). Bind groups, never single people.</p></div>
   </div>
   <div class="table-scroll">
     <table class="fields">
@@ -214,22 +214,22 @@
     </div>
     <div class="card">
       <h4>SSH to nodes: rarely</h4>
-      <p>"You'll do almost all Kubernetes administration via REST calls to the API server", so "users should rarely need remote SSH access to Kubernetes cluster nodes". Only for:</p>
+      <p>Nearly all the work on a cluster goes through the API. So people seldom have a reason to log in to a node. Three are left:</p>
       <ul>
-        <li>"Node management activities that you cannot perform via the Kubernetes API"</li>
-        <li>"Break the Glass activities, such as when the API server is down"</li>
-        <li>"Deep troubleshooting"</li>
+        <li>work on the node itself that the API does not offer</li>
+        <li>an emergency, for example a dead API server ("break the glass")</li>
+        <li>a fault you cannot find from outside</li>
       </ul>
       <p>Why so strict: SSH goes around every gate of the API (lesson <a href="05-07-stride-disclosure-dos.html">05-07</a>), and around the API's audit log.</p>
     </div>
     <div class="card">
       <h4>Multi-factor authentication (MFA)</h4>
-      <p>"Accounts with root access to the API server and root access to cluster nodes are extremely powerful and are prime targets for attackers and disgruntled employees." Protect them with two stages:</p>
+      <p>Whoever is root on the API server or on a node can do everything. Attackers look for such accounts, and an angry employee may already have one. Protect them with two stages:</p>
       <ul>
-        <li>"Stage 1: Tests knowledge of a username and password"</li>
-        <li>"Stage 2: Tests possession of something like a one-time password"</li>
+        <li>Stage 1, something you <b>know</b>: user name and password</li>
+        <li>Stage 2, something you <b>have</b>: for example a device that shows a one-time code</li>
       </ul>
-      <p>MFA is enforced by the identity provider at login, not by Kubernetes. "You should also secure access to workstations and user profiles that have kubectl installed": a kubeconfig on an unlocked laptop is a logged-in admin.</p>
+      <p>MFA is enforced by the identity provider at login, not by Kubernetes. Think of the computers with kubectl too: a kubeconfig on an unlocked laptop is a logged-in admin.</p>
     </div>
   </div>
 
@@ -238,24 +238,24 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's topic</th><th>What it says</th><th>In practice</th></tr>
-      <tr><td><b>Baseline best practices</b></td><td>"The Center for Information Security (CIS) publishes an industry-standard benchmark for Kubernetes security"; Aqua Security's <code>kube-bench</code> runs "the CIS tests against your cluster" and generates reports. It "can't inspect the control plane nodes of hosted Kubernetes services".</td><td>Run it "as part of the node provisioning process and pass or fail node provisioning based on the results". Keep the reports: after an incident, compare "before and after … and determine if and where any configuration changes occurred".</td></tr>
-      <tr><td><b>Container and Pod lifecycle events</b></td><td>"Pods and containers are ephemeral objects that come and go all the time": many events about new and terminated ones.</td><td>"Configure log retention to keep the logs from terminated Pods": by default a Pod's logs are deleted with it, and Kubernetes events after about an hour. Ship both off the cluster. The runtime keeps its own lifecycle logs.</td></tr>
-      <tr><td><b>Forensic checkpointing</b></td><td>"Checkpoint/Restore in Userspace (CRIU)" makes it possible "to silently capture the state of running containers and restore them in a sandbox environment for deeper analysis".</td><td>Freeze the evidence before you delete a compromised Pod. See the note below.</td></tr>
-      <tr><td><b>Application logs</b></td><td>Some apps log to "standard out (stdout) or standard error (stderr)", where logging tools pick them up; "some send logs to proprietary log files in bespoke locations".</td><td>"Research this for each application and configure things so you don't miss logs." A sidecar that tails the file to stdout is the usual fix (lesson <a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>).</td></tr>
-      <tr><td><b>Actions performed by users</b></td><td>API requests "should be logged". But attackers may "gain remote SSH access to control plane nodes and directly manipulate Kubernetes objects", including etcd.</td><td>"Log all SSH activity and ship it to a secure log aggregator." "Consider mandating that two competent people be present for all SSH access to control plane nodes."</td></tr>
-      <tr><td><b>Managing log data</b></td><td>Container density means "massive amounts of log data and audit data that is overwhelming without specialized tools".</td><td>A log platform that stores, searches and correlates: "proactive analysis as well as post-event reactive analysis". Observability is lesson <a href="../07-beyond-the-book/07-10-observability.html">07-10</a>.</td></tr>
+      <tr><td><b>Baseline best practices</b></td><td>The CIS (Center for Internet Security) publishes a list of checks for a safe cluster, and the whole industry uses it. Aqua Security's <code>kube-bench</code> goes through that list on your cluster and writes a report. On a hosted service it cannot look at the control plane nodes.</td><td>Run it when a node is created: a node that fails does not join. Keep the reports: after an incident, an old and a new one side by side show if a setting was changed, and which.</td></tr>
+      <tr><td><b>Container and Pod lifecycle events</b></td><td>Pods and containers live for a short time, so there is a steady flow of events: started, stopped, started.</td><td>Keep the logs of Pods that are gone: by default a Pod's logs are deleted with it, and Kubernetes events after about an hour. Ship both off the cluster. The runtime keeps its own lifecycle logs.</td></tr>
+      <tr><td><b>Forensic checkpointing</b></td><td>With <b>CRIU</b> (Checkpoint/Restore in Userspace) you can save the whole state of a running container without the attacker noticing. Later you start the copy in a closed test environment and study it.</td><td>Freeze the evidence before you delete a compromised Pod. See the note below.</td></tr>
+      <tr><td><b>Application logs</b></td><td>Some apps write their log to stdout or stderr, where logging tools find it. Others write files of their own, in places of their own.</td><td>Find out for each app, or you will miss logs. A sidecar that tails the file to stdout is the usual fix (lesson <a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>).</td></tr>
+      <tr><td><b>Actions performed by users</b></td><td>Log the API requests. But there is a way around the API: over SSH to a control plane node, and from there straight to the objects in etcd.</td><td>Record every SSH session, and send the records to a safe place outside the node. For control plane nodes, the book suggests a four-eyes rule: always two people who know what they are doing.</td></tr>
+      <tr><td><b>Managing log data</b></td><td>Many containers per node write many logs. Without a tool made for it, nobody can read them all.</td><td>A log platform that stores, searches and correlates: to see trouble coming, and to explain it afterwards. Observability is lesson <a href="../07-beyond-the-book/07-10-observability.html">07-10</a>.</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book: "At the time of writing, CRIU is an alpha feature in Kubernetes, and the only runtime currently supporting it is CRI-O." Today the kubelet's checkpoint API is <b>beta since Kubernetes 1.30 and on by default</b>: <code>POST /checkpoint/{namespace}/{pod}/{container}</code> on the kubelet's own port writes an archive to <code>/var/lib/kubelet/checkpoints/</code> on the node.
+  <div class="book-vs"><b>The book; today</b> In the book this is an alpha feature, and only CRI-O can do it. Today the kubelet's checkpoint API is <b>beta since Kubernetes 1.30 and on by default</b>: <code>POST /checkpoint/{namespace}/{pod}/{container}</code> on the kubelet's own port writes an archive to <code>/var/lib/kubelet/checkpoints/</code> on the node.
     It works when the container runtime implements checkpointing: CRI-O does, and containerd added it in its 2.x releases (the second point is from a secondary source, not re-checked for this lesson). The archive holds the container's memory: treat it like a Secret.</div>
 
   <h3 id="alerts">Events worth an immediate alert</h3>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>The book's example</th><th>Why</th><th>How it looks in the API audit log</th></tr>
-      <tr><td>"Privileged Pod creation by a human user"</td><td>"Privileged Pods can often gain root-level access on the node." When needed at all, "they will usually be created by automated processes with service accounts".</td><td><code>verb: create</code>, <code>objectRef.resource: pods</code>, a <code>user.username</code> that does not start with <code>system:</code>, and in <code>requestObject</code>: <code>"privileged":true</code> (needs level <code>Request</code>)</td></tr>
-      <tr><td>"Exec sessions by human users"</td><td>"Exec sessions grant shell-like access to containers and are typically only used to troubleshoot issues." Investigate the others, "and consider deleting them to prevent tampering" (delete the Pod: it may have been changed).</td><td><code>objectRef.resource: pods</code>, <code>objectRef.subresource: exec</code>; the first command is in <code>requestURI</code></td></tr>
-      <tr><td>"Attempts to access the cluster from the internet"</td><td>The control plane should not be reachable from there. Successful attempts "typically indicate a security misconfiguration you should fix".</td><td><code>sourceIPs</code> outside your networks; <code>responseStatus.code</code> 401 or 403 for failed attempts</td></tr>
+      <tr><td>A person creates a privileged Pod</td><td>From a privileged Pod it is a short way to root on the node. The few that are really needed are normally created by automation, with a ServiceAccount, not by a person.</td><td><code>verb: create</code>, <code>objectRef.resource: pods</code>, a <code>user.username</code> that does not start with <code>system:</code>, and in <code>requestObject</code>: <code>"privileged":true</code> (needs level <code>Request</code>)</td></tr>
+      <tr><td>A person opens an exec session</td><td>Exec gives a shell in the container. There is one normal reason for it: looking for a fault. Ask about every other case, and delete the Pod afterwards: it may have been changed.</td><td><code>objectRef.resource: pods</code>, <code>objectRef.subresource: exec</code>; the first command is in <code>requestURI</code></td></tr>
+      <tr><td>Someone tries to reach the cluster from the internet</td><td>The control plane should not be reachable from there. If one gets through, a setting is wrong: find it and close the hole.</td><td><code>sourceIPs</code> outside your networks; <code>responseStatus.code</code> 401 or 403 for failed attempts</td></tr>
     </table>
   </div>
   <p class="muted small">Tools that watch for such events as they happen: a log platform with alert rules on the audit log, or a runtime security tool such as Falco, which also sees what happens <b>inside</b> containers (a shell started, a sensitive file read) from the node's kernel. Not in the book.</p>
@@ -453,18 +453,18 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="migration">7. Moving existing apps in, and a real-world example</h2>
   <div class="grid">
-    <div class="card"><h4>Crawl</h4><p>"Threat modeling your existing apps will help you understand their current security posture. For example, which of your existing apps do and don't communicate over TLS."</p></div>
-    <div class="card"><h4>Walk</h4><p>"When moving to Kubernetes, ensure the security posture of these apps remains unchanged. For example, if an app doesn't communicate over TLS, do not change this as part of the migration."</p></div>
-    <div class="card"><h4>Run</h4><p>"Start improving the security of applications after the migration. Start with simple non-critical apps, and carefully work your way up to mission-critical apps." Go deeper step by step: "one-way TLS and then eventually … two-way TLS".</p></div>
+    <div class="card"><h4>Crawl</h4><p>Before the move, look at each app and write down how safe it is today. Example: which ones talk over TLS, and which do not?</p></div>
+    <div class="card"><h4>Walk</h4><p>During the move, leave the security as it is, better or worse. An app without TLS arrives without TLS.</p></div>
+    <div class="card"><h4>Run</h4><p>After the move, improve. Begin with small apps that nobody depends on, and take the most important ones last. Go in steps there too: first TLS on one side, later on both.</p></div>
   </div>
-  <p>"The key point is not to change the security posture of an app as part of migrating it to Kubernetes. This is because performing a migration and making changes can make it easier to misdiagnose issues — was it the security change or the migration?"</p>
+  <p>Why not do both at once? Suppose the app fails afterwards. Was it the move, or the new security setting? With one change at a time, you know.</p>
   <div class="callout">
     <strong>The book's real-world example: CVE-2019-5736</strong>
-    In February 2019 a vulnerability in <code>runc</code>, the low-level runtime under containerd and CRI-O, "allowed a container process running as root to gain root access on the worker node and all containers running on the host". The book: three things from this chapter "would've prevented the issue":
+    In February 2019 a vulnerability in <code>runc</code>, the low-level runtime under containerd and CRI-O, let a root process in a container become root on the node, and so master of every container there. The book: three things from this chapter would have stopped it:
     <ul>
-      <li>"Image vulnerability scanning": "as the vulnerability has a CVE number, scanning tools would've found it and alerted on it" (lesson <a href="05-09-supply-chain.html#scanning">05-09</a>).</li>
-      <li>"Not running processes as root": the attack needed UID 0 in the container (lesson <a href="05-08-pod-security.html#non-root">05-08</a>).</li>
-      <li>"Enabling SELinux": "standard SELinux policies would have prevented exploitation".</li>
+      <li>Image scanning: the hole has a CVE number, so a scanner knows it and reports it (lesson <a href="05-09-supply-chain.html#scanning">05-09</a>).</li>
+      <li>No root in containers: the attack needed UID 0 in the container (lesson <a href="05-08-pod-security.html#non-root">05-08</a>).</li>
+      <li>SELinux switched on: its normal rules would have stopped the attack.</li>
     </ul>
     Three independent layers, any one of which was enough: defense in depth, with a date on it. Today a user namespace (<code>hostUsers: false</code>) is a fourth: root in the container would not have been root on the node.
   </div>
@@ -626,7 +626,7 @@ $ kubectl taint node k8s-lab-worker2 tenant=team-b:NoSchedule`,
   teams of one company, trusted code        Namespaces + RBAC + quotas + NetworkPolicy + PSA
   code you did not write                    + a sandboxed RuntimeClass, or dedicated nodes
   ${S("ok", "different customers, regulated data        separate clusters, separate hardware")}
-${S("sys", "the book: \"workloads requiring strong separation need their own clusters\"")}`,
+${S("sys", "tenants that must be strongly separated: one cluster each")}`,
     ];
     K8sLab.scene($("audit-scene"), {
       id: "audit", label: "A log store, an identity provider and the user sky outside the cluster; a control plane node with the audit log and the API server; a worker node with team A's Pod, the host kernel, a sandbox and team B's Pod",
@@ -685,7 +685,7 @@ ${S("sys", "the book: \"workloads requiring strong separation need their own clu
             wires: { "user-idp": { label: "login", narrow: { label: "" } }, "user-api": { label: "token", narrow: { label: "" } } },
             flows: [{ wire: "user-idp", packet: "req", once: true, period: 1.2 }, { wire: "user-api", packet: "req", once: true, delay: 1.3, period: 1.2 }], cycle: 6 } },
         { name: "No record", tag: "problem", title: "Break it: a Secret was read, and nobody can say by whom",
-          body: ["Someone reads team A's database password and opens a shell in its Pod. Both are allowed by RBAC.", "The next day the question is: who? The API server has no audit log. It writes none until you configure it.", "The book: \"you shouldn't go live in production without\" auditing and monitoring."],
+          body: ["Someone reads team A's database password and opens a shell in its Pod. Both are allowed by RBAC.", "The next day the question is: who? The API server has no audit log. It writes none until you configure it.", "So switch on auditing and monitoring <b>before</b> production."],
           changes: [["!", "no record of who read <code>db-pass</code>"]],
           metrics: nums(bad("unknown"), bad("none"), "soft"), detail: DETAIL[2],
           state: { focus: ["user", "api", "ta"], nodes: { api: { tone: "fail", badge: "no audit policy", badgeTone: "fail" }, ta: { badge: "exec + Secret read", badgeTone: "fail" } },
@@ -720,7 +720,7 @@ ${S("sys", "the book: \"workloads requiring strong separation need their own clu
             wires: { "api-alog": { label: "who + what", narrow: { label: "" } } },
             flows: [{ path: ["api-alog", "alog-store"], packet: "rec", count: 1, period: 2.8 }] } },
         { name: "Escape", tag: "problem", title: "Break it: a hostile tenant and a shared kernel",
-          body: ["Team B's Pod runs code from outside the company. That code exploits a kernel bug and becomes root on the node.", "From there it reads team A's process memory and files. Nothing in the API was asked: Namespaces, RBAC and quotas do not exist at this level.", "The book: \"Namespaces do not prevent compromised workloads in one Namespace from impacting workloads in other Namespaces.\""],
+          body: ["Team B's Pod runs code from outside the company. That code exploits a kernel bug and becomes root on the node.", "From there it reads team A's process memory and files. Nothing in the API was asked: Namespaces, RBAC and quotas do not exist at this level.", "A Namespace is a label for the API server, not a wall on the node."],
           changes: [["!", "team B reads team A's data through the node"]],
           metrics: nums("sky", "per rule", bad("broken")), detail: DETAIL[7],
           state: { focus: ["tb", "kernel", "ta"], nodes: { alog: { hidden: false }, store: { hidden: false }, tb: { tone: "fail", badge: "hostile code", badgeTone: "fail" }, kernel: { tone: "fail", badge: "exploited", badgeTone: "fail" }, ta: { badge: "data read", badgeTone: "fail" } },

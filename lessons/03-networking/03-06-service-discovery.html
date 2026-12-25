@@ -68,12 +68,12 @@
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
-    <div class="card"><h4>The problem</h4><p>"Finding things on busy platforms like Kubernetes is hard; service discovery makes it easy." Most clusters run hundreds or thousands of microservices. Each sits behind its own Service for a reliable name and IP.
-      When one app talks to another, it really talks to the <b>Service in front of it</b> (the book's Figure 10.1: app-a → Service → app-b).</p></div>
-    <div class="card"><h4>Two things an app needs</h4><p>(1) A way to know the <b>name</b> of the other app, meaning the name of its Service. (2) A way to convert that name into an <b>IP address</b>.
-      Developers are responsible for the first; Kubernetes is responsible for the second.</p></div>
-    <div class="card"><h4>Four steps, one of them yours</h4><p>The book's Figure 10.2: (1) the developer configures app-a to talk to app-b; (2) app-a asks Kubernetes for app-b's IP; (3) Kubernetes returns it; (4) app-a sends requests to that IP.
-      "Step 1 is the only manual step."</p></div>
+    <div class="card"><h4>The problem</h4><p>On a busy platform, apps have to find each other, and addresses keep changing. Service discovery is the answer. A real cluster has hundreds of microservices, or thousands. Each has a Service in front of it, because a Service's name and IP stay the same.
+      So an app that calls another app really talks to the <b>Service in front of it</b> (the book's Figure 10.1: app-a → Service → app-b).</p></div>
+    <div class="card"><h4>Two things an app needs</h4><p>(1) The other app's <b>name</b>, which is the name of its Service. (2) Something that turns the name into an <b>IP address</b>.
+      The first is the developer's job, the second is Kubernetes' job.</p></div>
+    <div class="card"><h4>Four steps, one of them yours</h4><p>The book's Figure 10.2: (1) you write app-b's name into app-a's settings; (2) app-a looks the name up; (3) Kubernetes answers with an IP; (4) app-a talks to that IP.
+      Only step 1 is work for a person.</p></div>
   </div>
   <div class="callout">
     <strong>Where you meet it</strong>
@@ -83,11 +83,11 @@
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="registry">3. The service registry is the cluster DNS</h2>
-  <p>A <b>service registry</b> keeps a list of Service names and their IP addresses; apps use it to turn names into IPs. Every Kubernetes cluster has a built-in <b>cluster DNS</b> that is this registry.</p>
+  <p>A <b>service registry</b> is a phone book: you look up a Service's name and find its IP address. In Kubernetes the registry is a DNS server that comes with the cluster: the <b>cluster DNS</b>.</p>
   <div class="grid">
-    <div class="card"><h4>What it is made of</h4><p>A Kubernetes-native application: two or more Pods, managed by a Deployment, fronted by a Service (the book's Figure 10.3). The Deployment is usually called <code>coredns</code> (or <code>kube-dns</code>). The Service is <b>always called <code>kube-dns</code></b>.
+    <div class="card"><h4>What it is made of</h4><p>The same parts as your own apps: a Deployment, at least two Pods, and a Service in front (the book's Figure 10.3). The Deployment's name is normally <code>coredns</code>, on some clusters <code>kube-dns</code>. The Service is <b>always called <code>kube-dns</code></b>.
       All in the Namespace <code>kube-system</code>, all labeled <code>k8s-app=kube-dns</code>.</p></div>
-    <div class="card"><h4>The software</h4><p>Usually <b>CoreDNS</b>, image <code>registry.k8s.io/coredns/coredns</code>. GKE and some other clusters use a different image and call the Pods and the Deployment <code>kube-dns</code>.
+    <div class="card"><h4>The software</h4><p>Usually <b>CoreDNS</b>, image <code>registry.k8s.io/coredns/coredns</code>. Some clusters differ: on GKE, for example, the image is another one, and Pods and Deployment are named <code>kube-dns</code>.
       The Service kept the old name <code>kube-dns</code> when CoreDNS replaced the original kube-dns software, so nothing that depended on the name broke.</p></div>
     <div class="card"><h4>It eats its own cooking</h4><p>The cluster DNS is reached through a ClusterIP Service like any other app: <code>10.96.0.10</code> on a kubeadm or kind cluster (the tenth address of the Service range). That IP is what every container is told to ask.</p></div>
   </div>
@@ -108,27 +108,27 @@ kube-dns   ClusterIP   10.96.0.10   &lt;none&gt;        53/UDP,53/TCP,9153/TCP  
       <tr><td>-l k8s-app=kube-dns</td><td>only objects with this label: the same label on the Pods, the Deployment and the Service</td><td>One label finds all the DNS pieces, whatever the software is called.</td></tr>
       <tr><td>coredns Pods</td><td>the DNS servers. Each one can answer every query</td><td>Two for availability. They watch the API server and keep all records in memory.</td></tr>
       <tr><td>Deployment coredns 2/2</td><td>keeps the right number of DNS Pods running</td><td>Delete a Pod and it is replaced: the fix of last resort in lesson <a href="03-07-dns-troubleshooting.html">03-07</a>.</td></tr>
-      <tr><td>Service kube-dns</td><td>the stable address in front of them. "It gets a different IP on each cluster"</td><td>On clusters built with kubeadm (kind too) it is the 10th IP of the Service range: <code>10.96.0.10</code>.</td></tr>
+      <tr><td>Service kube-dns</td><td>the stable address in front of them. The IP is not the same on every cluster</td><td>On clusters built with kubeadm (kind too) it is the 10th IP of the Service range: <code>10.96.0.10</code>.</td></tr>
       <tr><td>53/UDP, 53/TCP</td><td>DNS: UDP for normal queries, TCP for large answers</td><td></td></tr>
       <tr><td>9153/TCP</td><td>CoreDNS's metrics, for monitoring (Prometheus format)</td><td>Not used by apps.</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; more exactly</b> The book says the cluster DNS runs "on the control plane of every Kubernetes cluster". It is part of the cluster's <b>system</b> software, but its Pods are ordinary Pods in <code>kube-system</code>, scheduled like any others.
+  <div class="book-vs"><b>The book; more exactly</b> The book places the cluster DNS on the control plane. It is part of the cluster's <b>system</b> software, but its Pods are ordinary Pods in <code>kube-system</code>, scheduled like any others.
     They often land on a control plane node (they tolerate its taint, and on a new cluster that node is ready first), yet they may run on any node. <code>kubectl get pods -n kube-system -l k8s-app=kube-dns -o wide</code> shows where yours are.</div>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="registration">4. Service registration</h2>
-  <p>"The most important thing to know about service registration on Kubernetes is that it's automatic!" There are three steps:</p>
+  <p>Registration means: a new Service gets into that list. Nobody has to do it by hand. There are three steps:</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Step</th><th>Who</th><th>Example: a web app other apps will call <code>valkyrie-web</code></th></tr>
-      <tr><td>1. Give the Service a name</td><td>the developer</td><td>You put the app behind a Service called <code>valkyrie-web</code> and post it to the API server. Kubernetes makes sure the name is unique (in its Namespace).</td></tr>
+      <tr><td>1. Give the Service a name</td><td>the developer</td><td>You write a Service named <code>valkyrie-web</code> for the app and apply it. If the Namespace already has a Service of that name, no second one is made.</td></tr>
       <tr><td>2. Give the Service an IP</td><td>Kubernetes</td><td>The API server assigns a ClusterIP.</td></tr>
-      <tr><td>3. Register name and IP in the cluster DNS</td><td>Kubernetes</td><td>The cluster DNS sees the new Service and creates its records.</td></tr>
+      <tr><td>3. Put both into the DNS</td><td>Kubernetes</td><td>The cluster DNS sees the new Service and creates its records.</td></tr>
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>Why it can be automatic</h4><p>The cluster DNS is a <b>Kubernetes-native application that watches the API server</b> for new Services. Every time it sees one, it takes the name and IP and registers them.
+    <div class="card"><h4>Why it can be automatic</h4><p>The cluster DNS is itself an <b>app written for Kubernetes: it watches the API server</b>. When a new Service appears, it adds the name and the IP to its records.
       So applications need no registration logic: put them behind a Service, and that is it. Delete the Service, and the records are gone.</p></div>
     <div class="card"><h4>The whole flow (the book's Figure 10.4)</h4><p>You post a Service manifest → it is <b>authenticated and authorized</b> → Kubernetes allocates a <b>ClusterIP</b> and stores the Service in the cluster store → the cluster DNS creates the <b>DNS A and SRV records</b> →
       <b>EndpointSlices</b> are created with the healthy Pod IPs that match the selector → <b>kube-proxy</b> on every node sees the new objects and writes local rules so traffic to the ClusterIP reaches Pods.</p></div>
@@ -150,16 +150,16 @@ kube-dns   ClusterIP   10.96.0.10   &lt;none&gt;        53/UDP,53/TCP,9153/TCP  
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="discovery">5. Service discovery</h2>
-  <p>The book's example: two apps, each behind a ClusterIP Service. Both Services have a ClusterIP, and the cluster DNS has registered both (the book's Figure 10.5).</p>
+  <p>The book's example: two apps, each behind a ClusterIP Service. DNS knows both names and their ClusterIPs (the book's Figure 10.5).</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>App</th><th>Service name</th><th>ClusterIP (the book's)</th></tr>
-      <tr><td>Enterprise</td><td><code>ent</code></td><td>192.168.201.240</td></tr>
+      <tr><td>Enterprise</td><td><code>ent</code></td><td><code>192.168.201.240</code></td></tr>
       <tr><td>Cerritos</td><td><code>cer</code></td><td>192.168.200.217</td></tr>
     </table>
   </div>
-  <p>The enterprise app must send requests to cerritos. Its developers configured it with the name of the Service in front of cerritos: <code>cer</code>. The app sends to <code>cer</code>. Something must now turn <code>cer</code> into an IP.
-    "Fortunately, Kubernetes configures every container to ask the cluster DNS to convert names to IPs."</p>
+  <p>The enterprise app must send requests to cerritos. All its settings contain is a Service name: <code>cer</code>. The app sends to <code>cer</code>. Something must now turn <code>cer</code> into an IP.
+    That is the cluster DNS, and Kubernetes sets up every container to ask it.</p>
 
   <h3 id="resolv">How: the kubelet writes <code>/etc/resolv.conf</code></h3>
   <p>On Linux, programs look names up through the resolver library, and the resolver reads <code>/etc/resolv.conf</code>. The <b>kubelet</b> writes that file into every container when it starts the Pod: the IP of the cluster DNS Service, and search domains to append to unqualified names.</p>
@@ -175,7 +175,7 @@ options ndots:5</span></pre>
       <tr><td>options ndots:5</td><td>a name with <b>fewer than 5 dots</b> is tried with the search domains first, and only then as written</td><td>5</td><td>With the usual Linux default (1), names like <code>cer.prod</code> or <code>cer.prod.svc</code> would skip the search list and fail.</td></tr>
     </table>
   </div>
-  <p>An <b>unqualified name</b> is a short name such as <code>ent</code>. Appending a search domain turns it into a <b>fully qualified domain name (FQDN)</b>: <code>ent.default.svc.cluster.local</code>.
+  <p>A short name such as <code>ent</code> is called <b>unqualified</b>. Short name + search domain = the full address, the <b>fully qualified domain name (FQDN)</b>: <code>ent.default.svc.cluster.local</code>.
     Verify the nameserver line against the Service:</p>
   <pre class="code"><span class="pr">$ </span>kubectl get svc -n kube-system -l k8s-app=kube-dns
 <span class="out">NAME       TYPE        CLUSTER-IP   PORT(S)                  AGE
@@ -202,14 +202,14 @@ kube-dns   ClusterIP   10.96.0.10   53/UDP,53/TCP,9153/TCP   13d</span></pre>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="routing">6. ClusterIP routing: from a virtual IP to a Pod</h2>
-  <p>The cluster DNS answered with the ClusterIP of <code>cer</code>, and the app sends its request there. "However, ClusterIPs are virtual IPs that require additional magic to ensure requests eventually reach the cerritos Pods."</p>
+  <p>The app now has an IP for <code>cer</code>, the ClusterIP, and sends its request to it. But a ClusterIP is virtual: no machine owns it. So how does the request get to a cerritos Pod?</p>
   <div class="grid">
-    <div class="card"><h4>The service network has no routes</h4><p>ClusterIPs are on a special network called the <b>service network</b>, and no route leads to it. No interface on any machine has such an address.</p></div>
-    <div class="card"><h4>Terminology: default gateway</h4><p>The book: a default gateway is where a system sends traffic when it has no route for it. The gateway forwards it to another device, hoping the next one has a route to the destination.</p></div>
-    <div class="card"><h4>Container → node → kernel</h4><p>The container has no route to the ClusterIP, so it sends the packet to its default gateway: the <b>node</b> it runs on. The node has no route either, so it would send it to its own default gateway.
-      But first the node's <b>kernel</b> processes the packet, "which is where the magic happens".</p></div>
-    <div class="card"><h4>kube-proxy's rules catch it</h4><p>Every node runs <b>kube-proxy</b>, a controller that watches the API server for Services and EndpointSlices and creates kernel rules that intercept ClusterIP traffic and forward it to individual Pod IPs.
-      So whenever a node's kernel handles traffic for a ClusterIP, it redirects it to the IP of a healthy Pod matching the Service's selector.</p></div>
+    <div class="card"><h4>The service network has no routes</h4><p>ClusterIPs come from an address range of their own, the <b>service network</b>, and no route leads to it. No interface on any machine has such an address.</p></div>
+    <div class="card"><h4>Terminology: default gateway</h4><p>"I do not know the way to this address, so I give the packet to my neighbor." That neighbor is the <b>default gateway</b>. It does the same: it passes the packet on, until some device knows the way.</p></div>
+    <div class="card"><h4>Container → node → kernel</h4><p>The container has no route to the ClusterIP, so it sends the packet to its default gateway: the <b>node</b> it runs on. The node does not know a way there either. Normally it would now pass the packet on, out of the cluster.
+      But first the node's <b>kernel</b> processes the packet, and there it gets a new destination.</p></div>
+    <div class="card"><h4>kube-proxy's rules catch it</h4><p>Every node runs <b>kube-proxy</b>, a controller that watches the API server for Services and EndpointSlices and writes kernel rules: packets for a ClusterIP are caught and sent on to a Pod IP.
+      So the kernel of the node swaps the ClusterIP for the IP of one healthy Pod that the Service selects.</p></div>
   </div>
   <pre class="code"><span class="pr">$ </span>kubectl exec -it &lt;an enterprise Pod&gt; -- ip route
 <span class="out">default via 10.244.1.1 dev eth0
@@ -223,8 +223,8 @@ kube-dns   ClusterIP   10.96.0.10   53/UDP,53/TCP,9153/TCP   13d</span></pre>
     The second block, on the node: the rule that matches the ClusterIP, and the two rules that rewrite the destination (DNAT) to a Pod IP. In nftables mode the same lives in <code>nft list ruleset</code>. The modes and their status: <a href="03-01-service-theory.html#kube-proxy">lesson 03-01</a>.</p>
   <div class="callout">
     <strong>Summing up (the book's Figure 10.6)</strong>
-    The enterprise app sends to <code>cer</code>. The container converts the name by asking the cluster DNS named in its <code>/etc/resolv.conf</code>. The cluster DNS answers with the ClusterIP. The container sends the traffic to that IP; it has no route, so it goes to its default gateway, the node.
-    The node has no route either; its kernel processes the packet and redirects it to the IP of a Pod that matches the Service's label selector.
+    The enterprise app sends to <code>cer</code>. In the container's <code>/etc/resolv.conf</code> stands the address of the cluster DNS, so the question goes there. The cluster DNS answers with the ClusterIP. The container sends the traffic to that IP; it has no route, so it goes to its default gateway, the node.
+    The node has no route either; its kernel processes the packet and changes the destination to the IP of one of the Service's Pods.
   </div>
 
   <!-- ─────────────────────────────── 7 -->
@@ -330,7 +330,7 @@ Address:   10.96.200.217</span>
   </div>
 
   <div class="callout book">
-    <strong>The book, chapter 10: "Service discovery deep dive", "Setting the scene", "The service registry", "Service registration", "Service discovery", "Chapter summary" (pages 143–151, 159)</strong>
+    <strong>The book, chapter 10: service discovery, from the introduction to the lookup, and the summary (pages 143–151, 159)</strong>
     This lesson covers the first four sections and the summary. Added here, beyond the book: where the DNS Pods really run, the record types in full (AAAA, SRV format, headless, ExternalName), environment variables,
     what each resolv.conf line does and its default, the ndots walk-through, <code>dnsPolicy</code> and <code>dnsConfig</code>, upstream forwarding, the route table and the node's rules, and two break-its.
     Labeled in place: the book's ClusterIPs versus a kind cluster's; "on the control plane".
@@ -479,7 +479,7 @@ Address: ${S("svc", CIP)}`,
       state: { nodes: { svc: hide } },
       steps: [
         { name: "Name", title: "Registration 1: the developer names the Service",
-          body: ["The cerritos app must be reachable as <code>cer</code>. You write a Service with that name and post it to the API server.", "It is authenticated and authorized like any request.", "Choosing the name is the only part of registration that is yours."],
+          body: ["The cerritos app must be reachable as <code>cer</code>. So you apply a Service that has this name.", "It is authenticated and authorized like any request.", "Choosing the name is the only part of registration that is yours."],
           metrics: nums("–", "–", "2/2", "–"), detail: D.name,
           state: { focus: ["kubectl", "api"], wires: { "k-api": { label: "Service cer" } }, flows: [{ wire: "k-api", packet: "obj", once: true, period: 1.2 }], cycle: 6 } },
         { name: "IP", title: "Registration 2: Kubernetes gives it a ClusterIP",

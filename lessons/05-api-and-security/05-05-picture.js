@@ -16,9 +16,9 @@ K8sLab.onePicture.define("05-05", {
         { id: "custom", label: "Your group", sub: "/apis/nigelpoulton.com/v1/books · kind Book · short name bk · validated against the CRD's schema", kind: "actual", icon: "table", n: [3, 4, 5, 6], wrap: 30 },
       ] },
       { plain: true, gap: 44, narrow: { cols: 1, gap: 24 }, items: [
-        { id: "crd", label: "CustomResourceDefinition", sub: "apiextensions.k8s.io/v1 · name = plural.group · scope Cluster | Namespaced · names · versions[]: served, storage, schema · additionalPrinterColumns", kind: "spec", icon: "doc", n: [2, 11], wrap: 44 },
+        { id: "crd", label: "CustomResourceDefinition", sub: "apiextensions.k8s.io/v1 · name = plural.group · scope Cluster | Namespaced · names · versions[]: served, storage, schema, subresources.status · additionalPrinterColumns", kind: "spec", icon: "doc", n: [2, 11], wrap: 44 },
         { id: "etcd", label: "etcd", sub: "the CRD and every Book. Delete the CRD = delete all Books", kind: "plumbing", icon: "etcd", n: [4, 7, 11], wrap: 28 },
-        { id: "ctl", label: "Custom controller", sub: "watches books, acts, writes status: the operator pattern. Without it a Book is only a record", kind: "controller", icon: "loop", optional: true, n: [7, 8], wrap: 30 },
+        { id: "ctl", label: "Custom controller", sub: "watches books, acts, writes books/status: the operator pattern. Without it a Book is only a record", kind: "controller", icon: "loop", optional: true, n: [7, 8], wrap: 30 },
       ] },
     ] },
     { plain: true, narrow: { cols: 1 }, items: [

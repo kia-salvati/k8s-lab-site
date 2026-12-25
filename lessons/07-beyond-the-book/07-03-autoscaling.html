@@ -66,9 +66,9 @@
     <p class="muted small">Steps 7 to 10 are the book's example (page 74): an HPA between two and ten Pods, two Pods left Pending, a new node. The CPU numbers and the two break-its are added here. Steps 9 and 10 need a cloud: a kind cluster cannot add nodes by itself. Step 8 imagines small nodes (400m of free CPU each); <a href="#kind-room">kind nodes report your whole machine</a>, so there the six Pods fit.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>HPA: more Pods</h4><p>The book: "The Horizontal Pod Autoscaler (HPA) adds and removes Pods to meet current demand." It edits <code>replicas</code> of a Deployment or StatefulSet.</p></div>
-    <div class="card"><h4>VPA: bigger Pods</h4><p>"The Vertical Pod Autoscaler (VPA) increases and decreases the CPU and memory allocated to running Pods." It edits requests and limits.</p></div>
-    <div class="card"><h4>CA: more nodes</h4><p>"The Cluster Autoscaler (CA) adds and removes cluster nodes so you always have enough to run all scheduled Pods." It edits the cluster itself, through a cloud's API.</p></div>
+    <div class="card"><h4>HPA: more Pods</h4><p>The <b>Horizontal Pod Autoscaler</b> changes the <b>number</b> of Pods: more when there is much to do, fewer when it is quiet. It edits <code>replicas</code> of a Deployment or StatefulSet.</p></div>
+    <div class="card"><h4>VPA: bigger Pods</h4><p>The <b>Vertical Pod Autoscaler</b> changes the <b>size</b>: how much CPU and memory each Pod gets. It edits requests and limits.</p></div>
+    <div class="card"><h4>CA: more nodes</h4><p>The <b>Cluster Autoscaler</b> changes the number of <b>nodes</b>: one more when Pods find no room, one less when a node is hardly used. It edits the cluster itself, through a cloud's API.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 2 -->
@@ -78,9 +78,9 @@
     <div class="card"><h4>Why it was built</h4><p>Scaling is one more reconcile loop (<a href="../01-big-picture/01-03-declarative-model.html">01-03</a>): observe a metric, compare with a target, change the desired state. The Deployment controller, the scheduler and the kubelets do the rest, exactly as when you scale by hand.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>Web and API tiers behind an HPA. Queue workers scaled on queue length. Managed clusters with a node autoscaler switched on. A VPA in recommendation mode to find honest requests.</p></div>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book says of the HPA "Most clusters install it by default", and of the Cluster Autoscaler "This is also installed by default and widely used."
+  <div class="book-vs"><b>The book; today</b> According to the book, most clusters come with the HPA, and with the Cluster Autoscaler too.
     More exactly: the HPA <b>controller</b> is built into every cluster (it is part of <code>kube-controller-manager</code>), but it can only work on CPU and memory if the add-on <b>metrics-server</b> is installed, and kind, kubeadm and several other clusters come without it.
-    A node autoscaler exists only where a cloud can create machines: it is an option you switch on in GKE, EKS, AKS or LKE, not a default of Kubernetes. The VPA, as the book says, "isn't installed by default".</div>
+    A node autoscaler exists only where a cloud can create machines: it is an option you switch on in GKE, EKS, AKS or LKE, not a default of Kubernetes. The VPA is always something you install yourself; the book says so too.</div>
 
   <!-- ─────────────────────────────── 3 -->
   <h2 id="metrics-server">3. metrics-server: where the numbers come from</h2>
@@ -152,7 +152,7 @@ k8s-lab-worker2         38m          0%       295Mi           1%</span></pre>
       <tr><td>target.type: AverageValue · averageValue</td><td>an absolute amount per Pod, such as <code>200m</code></td><td></td><td>Works without requests.</td></tr>
     </table>
   </div>
-  <p class="muted small">The one-line form: <code>kubectl autoscale deployment web --cpu=50% --min=2 --max=10</code> (older kubectl: <code>--cpu-percent=50</code>). The book's example, "autoscale the number of application Pods between two and ten", is <code>--min=2 --max=10</code>.</p>
+  <p class="muted small">The one-line form: <code>kubectl autoscale deployment web --cpu=50% --min=2 --max=10</code> (older kubectl: <code>--cpu-percent=50</code>). The book's example, never fewer than 2 Pods and never more than 10, is <code>--min=2 --max=10</code>.</p>
 
   <h3 id="formula">The algorithm</h3>
   <div class="formula wrap rule" id="hpa-rule">
@@ -249,7 +249,7 @@ k8s-lab-worker2         38m          0%       295Mi           1%</span></pre>
       <tr><td><code>Auto</code></td><td>the old default name; today an alias of <code>Recreate</code></td><td>deprecated since VPA 1.4.0</td></tr>
     </table>
   </div>
-  <div class="book-vs"><b>The book; today</b> The book: "Current implementations delete the existing Pod and replace it with a new one every time it scales the Pods resources… However, work is underway to enable in place updates to live Pods."
+  <div class="book-vs"><b>The book; today</b> In the book, the VPA has to replace a Pod to give it another size: delete the old one, start a new one, at every change. Changing a running Pod was still being worked on.
     Today: in-place Pod resize is stable since Kubernetes 1.35 (<a href="../02-workloads/02-04-pod-lifecycle-exec.html#resize">02-04</a>, <a href="07-02-resources-qos.html#resize">07-02</a>), and the VPA has the mode <code>InPlaceOrRecreate</code> that uses it. The VPA is still not installed by default.</div>
   <p><b>HPA and VPA together.</b> Never on the same metric. An HPA on CPU percent and a VPA changing the CPU request would chase each other: the VPA raises the request, the percentage drops, the HPA removes Pods, use per Pod rises, and round again.
     Safe combinations: HPA on a custom metric + VPA on CPU and memory; or HPA on CPU + VPA limited to memory with <code>controlledResources: ["memory"]</code>; or the VPA in <code>Off</code> mode.</p>
@@ -258,7 +258,7 @@ k8s-lab-worker2         38m          0%       295Mi           1%</span></pre>
   <h2 id="nodes">6. Node autoscaling: Cluster Autoscaler and Karpenter</h2>
   <div class="grid">
     <div class="card"><h4>The trigger is a Pending Pod</h4><p>A node autoscaler does not watch CPU graphs. It watches for Pods the scheduler could not place, and asks: would a new node help? It reasons from <b>requests</b>, like the scheduler, never from real usage.</p></div>
-    <div class="card"><h4>The way back</h4><p>A node whose Pods would all fit elsewhere is drained and deleted. The book: "Kubernetes has to evict all Pods on the node and replace them with new Pods on the surviving nodes." PodDisruptionBudgets (<a href="07-13-node-maintenance.html">07-13</a>) and graceful shutdown (<a href="07-01-probes-lifecycle.html">07-01</a>) decide how gentle that is.</p></div>
+    <div class="card"><h4>The way back</h4><p>A node whose Pods would all fit elsewhere is drained and deleted. No Pod moves: each one on that node is evicted, and a new one starts somewhere else. PodDisruptionBudgets (<a href="07-13-node-maintenance.html">07-13</a>) and graceful shutdown (<a href="07-01-probes-lifecycle.html">07-01</a>) decide how gentle that is.</p></div>
     <div class="card" id="kind-room"><h4>Not on kind, and kind nodes are not small</h4><p>Adding a node means creating a machine, so it needs a cloud API. A kind cluster's nodes are fixed when it is created.
       <b>Step 8 of the scene uses imagined numbers</b> (two small workers with 400m of free CPU each). Real kind nodes are containers that share your machine: each one reports the machine's <b>whole</b> CPU count as allocatable (<code>kubectl describe node</code>, the <code>Allocatable</code> block; lesson <a href="../01-big-picture/01-02-architecture.html#kind-cpu">01-02</a>). Six Pods of 200m fit easily, so on kind the scene ends at step 7 with 6 Running Pods.
       To see <code>Pending</code> on kind, request more than a third of one node per Pod (2 fit on each worker, a 3rd does not) and scale to 6 by hand; the lab's break-it D does this. Then they stay Pending for good: nothing adds a node.</p></div>
@@ -273,9 +273,9 @@ k8s-lab-worker2         38m          0%       295Mi           1%</span></pre>
   </div>
   <h3 id="book-example">The book's example, and its vocabulary</h3>
   <div class="grid">
-    <div class="card"><h4>HPA + CA</h4><p>"Demand increases, and the HPA asks… to increase the number of Pods from two to four. This works, but demand continues rising, and the HPA asks… for another two Pods. However, the scheduler can't find a node with sufficient resources this time and marks the two new Pods as pending. The CA notices the pending Pods and dynamically adds a new cluster node." That is the scene's steps 7 to 9. <span class="muted small">(The book says the HPA "asks the scheduler"; precisely, it changes the Deployment's replica count, and the scheduler then meets the new Pods.)</span></p></div>
-    <div class="card"><h4>Multi-dimensional autoscaling</h4><p>The book: "jargon for combining multiple scaling methods: scaling Pods and nodes, or scaling apps horizontally (adding more Pods) and vertically (adding more resources to existing Pods)."</p></div>
-    <div class="card"><h4>Across clusters</h4><p>"Community projects like karmada take things further by allowing you to scale apps across multiple clusters." Karmada is a CNCF project: one control plane that spreads workloads over many clusters.</p></div>
+    <div class="card"><h4>HPA + CA</h4><p>More users come, and the HPA goes from two Pods to four. Still more come, and it wants six. But now the nodes are full: the last two Pods stay Pending. That is the sign the CA waits for, and it adds a node. That is the scene's steps 7 to 9. <span class="muted small">(In the book the HPA asks the scheduler for Pods; precisely, it changes the Deployment's replica count, and the scheduler then meets the new Pods.)</span></p></div>
+    <div class="card"><h4>Multi-dimensional autoscaling</h4><p>A long word for: more than one kind of scaling at the same time. For example more Pods <b>and</b> more nodes, or more Pods <b>and</b> bigger ones.</p></div>
+    <div class="card"><h4>Across clusters</h4><p>One app, spread over several clusters. The book names Karmada for this. It is a CNCF project: one control plane that spreads workloads over many clusters.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 7 -->
@@ -567,7 +567,7 @@ ${S("sys", "later: the node autoscaler finds a node it can empty, drains it, del
             wires: { "d-p": { tone: "fail", label: "no room", labelOffset: [0, 20], narrow: { label: "" } } },
             flows: [{ wire: "l-p", packet: "req", count: 5, period: 2 }, { wire: "d-p", packet: "no", count: 1, period: 2.5 }] } },
         { name: "Add node", tag: "fix", title: "Fix (cloud): the node autoscaler adds a node",
-          body: ["The book: \"The CA notices the pending Pods and dynamically adds a new cluster node.\"", "It asks the cloud for one more machine of a type the Pods would fit on. The machine boots, its kubelet registers, the scheduler binds the two Pods.", "This takes minutes, not seconds. Cluster Autoscaler grows a node group; Karpenter picks a machine type itself."],
+          body: ["Two Pods are Pending because no node has room. The CA was waiting for exactly that.", "It asks the cloud for one more machine of a type the Pods would fit on. The machine boots, its kubelet registers, the scheduler binds the two Pods.", "This takes minutes, not seconds. Cluster Autoscaler grows a node group; Karpenter picks a machine type itself."],
           changes: [["+", "one node"], ["~", "Pending 2 → 0, Ready Pods 4 → 6"]],
           metrics: nums("50% / 50%", 6, 6, 0), detail: DETAIL[8],
           state: { nodes: { pods: { queue: run(4), queueText: "4 Ready" }, ca: { hidden: false, badge: "saw 2 Pending", badgeTone: "controller" }, pods2: { hidden: false, queue: run(2), queueText: "2 Ready" } },

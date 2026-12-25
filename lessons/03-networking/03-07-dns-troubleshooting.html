@@ -75,7 +75,7 @@
   <div class="grid">
     <div class="card"><h4>The problem</h4><p>Teams and environments share a cluster. Everyone wants to call their database <code>db</code> and their API <code>api</code>. Without partitions, names collide; with them, an app must be able to say which <code>db</code> it means.</p></div>
     <div class="card"><h4>Why it was built this way</h4><p>Namespaces partition the cluster's DNS address space. The same manifests, with the same short names, run unchanged in <code>dev</code> and in <code>prod</code>:
-      "This makes Namespaces a good tool for running parallel dev and prod configurations on the same cluster."</p></div>
+      So one cluster can hold a dev and a prod copy of the same app, next to each other.</p></div>
     <div class="card"><h4>Where you meet it</h4><p>Whenever one team's app calls another team's Service (<code>payments.billing</code>), in every shared service (<code>kube-dns.kube-system</code>, a monitoring stack), and in most "it works in dev but not in prod" tickets.</p></div>
   </div>
 
@@ -92,18 +92,18 @@
     <p class="muted small">A fully qualified domain name (FQDN): <code>&lt;object-name&gt;.&lt;namespace&gt;.svc.cluster.local</code>. Purple here is only a fourth color for the picture, not a controller.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>The cluster address space</h4><p>"Every Kubernetes object gets a name in the cluster address space." That space is a DNS domain, the <b>cluster domain</b>, usually <code>cluster.local</code>. Names must be unique within it:
-      you can have only one Service called <code>cer</code> in the <code>default</code> Namespace, and it is <code>cer.default.svc.cluster.local</code>.</p></div>
-    <div class="card"><h4>Namespaces partition it</h4><p>With Namespaces <code>dev</code> and <code>prod</code>, the address space below the cluster domain splits into <code>&lt;service-name&gt;.dev.svc.cluster.local</code> and <code>&lt;service-name&gt;.prod.svc.cluster.local</code>.
-      Object names must be unique <b>within</b> a Namespace, not across Namespaces (the book's Figure 10.7: two identical <code>cer</code> Services, one per Namespace).</p></div>
-    <div class="card"><h4>Short names and long names</h4><p>The book: apps can use short names such as <code>ent</code> and <code>cer</code> for Services in the <b>local</b> Namespace, but need fully qualified names for Services in <b>remote</b> Namespaces.
+    <div class="card"><h4>The cluster address space</h4><p>Every Service gets a DNS name, and all these names live in one shared space. That space is a DNS domain, the <b>cluster domain</b>, usually <code>cluster.local</code>. A full name exists only once in it:
+      <code>cer.default.svc.cluster.local</code> is the Service <code>cer</code> in <code>default</code>, and there can be no second one.</p></div>
+    <div class="card"><h4>Namespaces partition it</h4><p>With Namespaces <code>dev</code> and <code>prod</code>, there are two halves: names that end in <code>.dev.svc.cluster.local</code> and names that end in <code>.prod.svc.cluster.local</code>. In front stands the Service's name.
+      So a name may be taken once <b>per</b> Namespace, and used again in the next one (the book's Figure 10.7: two identical <code>cer</code> Services, one per Namespace).</p></div>
+    <div class="card"><h4>Short names and long names</h4><p>For a Service in its <b>own</b> Namespace, an app needs only the short name (<code>cer</code>). For a Service in <b>another</b> one, the book uses the fully qualified name.
       <b>More exactly:</b> <code>ent.prod</code> is enough. It has one dot, the search list is tried, and the second search domain (<code>svc.cluster.local</code>) completes it (the ndots panel of <a href="03-06-service-discovery.html#ndots">lesson 03-06</a>).</p></div>
   </div>
   <p class="muted small">The cluster domain is a setting of the cluster (the kubelet's <code>clusterDomain</code> and the DNS configuration); <code>cluster.local</code> is the default nearly everyone keeps. Namespaces separate <b>names</b>, not traffic: any Pod may still call any Service in any Namespace, unless a NetworkPolicy forbids it.</p>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="sd-example">4. The example: <code>sd-example.yml</code></h2>
-  <p>The file defines two Namespaces, two Deployments, two Services and one standalone Pod (the book's Figure 10.8). The Deployments and Services have identical names because they are in different Namespaces. The Pod <code>jump</code> exists only in <code>dev</code>.</p>
+  <p>One file, seven objects: the Namespaces <code>dev</code> and <code>prod</code>, in each a Deployment and a Service, and one Pod on its own (the book's Figure 10.8). The Deployments share one name, and so do the Services: allowed, because each pair is split over the two Namespaces. The Pod <code>jump</code> exists only in <code>dev</code>.</p>
   <p class="code-label">sd-example.yml (the book's file from the <code>service-discovery</code> folder, complete)</p>
   <pre class="code"><span class="k">apiVersion</span>: v1
 <span class="k">kind</span>: Namespace
@@ -212,7 +212,7 @@ deployment.apps/enterprise   2/2     2            2           1m24s
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="test">5. Test it from the jump Pod</h2>
-  <p>The book's four steps: (1) log on to the jump Pod in <code>dev</code>; (2) check its <code>/etc/resolv.conf</code>; (3) connect to <code>ent</code> in the local Namespace; (4) connect to <code>ent</code> in the remote <code>prod</code> Namespace.</p>
+  <p>The book's four steps: (1) open a shell in the Pod <code>jump</code>, in <code>dev</code>; (2) read <code>/etc/resolv.conf</code> there; (3) call <code>ent</code>, the one next door; (4) call the other <code>ent</code>, in <code>prod</code>.</p>
   <pre class="code"><span class="pr">$ </span>kubectl exec -it jump --namespace dev -- bash
 <span class="pr">root@jump:/# </span>cat /etc/resolv.conf
 <span class="out">search dev.svc.cluster.local svc.cluster.local cluster.local
@@ -238,16 +238,16 @@ Hostname: enterprise-5cfcd578d7-nvzlp</span>
       <tr><td>exit</td><td>leaves the shell and detaches your terminal</td><td>The Pod keeps running.</td></tr>
     </table>
   </div>
-  <p><b>Why the first answer comes from DEV</b>, in the book's words: the container automatically appended <code>dev.svc.cluster.local</code> to the name and sent the query to the cluster DNS named in its <code>/etc/resolv.conf</code>.
-    The cluster DNS returned the ClusterIP of the <code>ent</code> Service in the local <code>dev</code> Namespace, and the app sent the traffic to that address. On its way to the node's default gateway the traffic caused a trap in the node's kernel and was redirected to a Pod hosting the app.</p>
-  <p>The tests prove it: Kubernetes resolves short names to the <b>local</b> Namespace, and you name the Namespace to connect <b>across</b> Namespaces.</p>
+  <p><b>Why the first answer comes from DEV</b>: the container completed the short name with <code>dev.svc.cluster.local</code>, then asked the cluster DNS, whose address is in its <code>/etc/resolv.conf</code>.
+    The answer was the ClusterIP of <code>ent</code> in <code>dev</code>, the container's own Namespace, and the app sent its traffic there. The packets headed for the node's default gateway. In the node's kernel they matched a rule for that ClusterIP and went to one of the app's Pods instead.</p>
+  <p>The tests prove it: a short name finds the Service in the Pod's <b>own</b> Namespace. For one in <b>another</b> Namespace, that Namespace must be part of the name.</p>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="troubleshooting">6. Troubleshooting service discovery</h2>
-  <p>Registration and discovery are automatic, but a lot happens behind the scenes, and it helps to know how to inspect and restart things. The pieces of the cluster DNS, all in <code>kube-system</code> and all labeled <code>k8s-app=kube-dns</code>:</p>
+  <p>Registration and discovery need no help from you, until the day they fail. Then you must know which parts there are, how to look at them, and how to restart them. The pieces of the cluster DNS, all in <code>kube-system</code> and all labeled <code>k8s-app=kube-dns</code>:</p>
   <ul>
     <li><b>Pods</b>, managed by the <code>coredns</code> Deployment;</li>
-    <li>a <b>Service</b>: the ClusterIP Service <code>kube-dns</code>, listening on port 53 TCP and UDP;</li>
+    <li>a <b>Service</b>: <code>kube-dns</code>, of type ClusterIP. DNS uses port 53, over UDP and over TCP;</li>
     <li><b>EndpointSlice</b> objects whose names start with <code>kube-dns</code>.</li>
   </ul>
   <h3 id="components">Step 1: are the DNS components up?</h3>
@@ -275,7 +275,7 @@ kube-dns-jb72g   IPv4          9153,53,53   10.244.1.9,10.244.1.14   14d</span><
       <tr><td>Deployment, Pods</td><td><code>2/2</code>, both Pods <code>1/1 Running</code></td><td><code>kubectl describe pod</code> on the bad one: Pending (no room, no node), CrashLoopBackOff (read its logs).</td></tr>
       <tr><td>kubectl logs &lt;a coredns Pod&gt; -n kube-system</td><td>the book's four lines: <code>.:53</code> (serving all zones on port 53), the reload plugin's configuration hash, the CoreDNS version, platform and Go version. Use a Pod name from <b>your</b> cluster; <code>kubectl logs -n kube-system -l k8s-app=kube-dns</code> prints all of them</td><td>Lines with <code>[ERROR]</code>, timeouts to upstream servers, or "Loop … detected" (CoreDNS forwarding to itself through the node's resolv.conf). The version line of a current cluster is newer than the book's 1.11.1.</td></tr>
       <tr><td>Service kube-dns</td><td>up, an IP in CLUSTER-IP, port 53 over UDP and TCP</td><td>It must exist under exactly this name.</td></tr>
-      <tr><td>its ClusterIP = the <code>nameserver</code> in every container's <code>/etc/resolv.conf</code></td><td>equal (here <code>10.96.0.10</code>)</td><td>"If it doesn't, containers will send DNS requests to the wrong place." The kubelet writes the address from its own configuration (<code>clusterDNS</code>); a mismatch is a cluster setup error.</td></tr>
+      <tr><td>its ClusterIP = the <code>nameserver</code> in every container's <code>/etc/resolv.conf</code></td><td>equal (here <code>10.96.0.10</code>)</td><td>If they differ, containers ask an address where no DNS server listens. The kubelet writes the address from its own configuration (<code>clusterDNS</code>); a mismatch is a cluster setup error.</td></tr>
       <tr><td>EndpointSlice kube-dns-…</td><td>up, with the IPs of the coredns Pods, on ports 53 (and 9153 for metrics)</td><td>No endpoints = no Ready DNS Pod. Select with <code>-l k8s-app=kube-dns</code> or <code>-l kubernetes.io/service-name=kube-dns</code>.</td></tr>
     </table>
   </div>
@@ -311,7 +311,7 @@ kube-dns-jb72g   IPv4          9153,53,53   10.244.1.9,10.244.1.14   14d</span><
     To see every query in the logs while debugging, add a line <code>log</code> (<code>kubectl -n kube-system edit configmap coredns</code>) and remove it afterwards.</p>
 
   <h3 id="dnsutils">Step 2: ask from inside, with a troubleshooting Pod</h3>
-  <p>Start a Pod that has your favorite networking tools (ping, traceroute, curl, dig, nslookup). The book: the image <code>registry.k8s.io/e2e-test-images/jessie-dnsutils</code> is a popular choice if you have no image of your own; browse <code>explore.ggcr.dev</code> for the <code>registry.k8s.io/e2e-test-images</code> repository to find newer versions.</p>
+  <p>You need a Pod with network tools inside: <code>nslookup</code> or <code>dig</code> for DNS, <code>curl</code>, <code>ping</code> and <code>traceroute</code> for the rest. The book: the image <code>registry.k8s.io/e2e-test-images/jessie-dnsutils</code> is a popular choice if you have no image of your own; browse <code>explore.ggcr.dev</code> for the <code>registry.k8s.io/e2e-test-images</code> repository to find newer versions.</p>
   <pre class="code"><span class="pr">$ </span>kubectl run -it dnsutils \
     --image registry.k8s.io/e2e-test-images/jessie-dnsutils:1.7
 <span class="pr"># </span>nslookup kubernetes
@@ -330,7 +330,7 @@ Address:   10.96.0.1</span>
       <tr><td>kubectl run -it dnsutils --image …</td><td>starts a standalone Pod named <code>dnsutils</code> (in the current Namespace) and connects your terminal to it. May take a few seconds: the image is pulled first</td><td></td><td>Add <code>-n dev</code> to test from the Namespace of the app that has the problem: the search list depends on it.</td></tr>
       <tr><td>--rm</td><td>delete the Pod when you leave the shell</td><td>off</td><td>Not used by the book, which deletes the Pod in its cleanup. Handy for one-off checks.</td></tr>
       <tr><td>--restart=Never</td><td>a Pod that is not restarted when its command ends</td><td>Always</td><td>With the default, typing <code>exit</code> restarts the container; kubectl tells you how to re-attach.</td></tr>
-      <tr><td>nslookup kubernetes</td><td>resolves the Service <code>kubernetes</code>, which exists on every cluster and exposes the API server to all Pods</td><td></td><td>A test name that is always there. Lines 1–2: the DNS server that answered = your cluster DNS. Lines 3–4: the FQDN and its ClusterIP; compare with <code>kubectl get svc kubernetes</code>.</td></tr>
+      <tr><td>nslookup kubernetes</td><td>looks up the Service <code>kubernetes</code>. Every cluster has it: Pods reach the API server through it</td><td></td><td>A test name that is always there. Lines 1–2: the DNS server that answered = your cluster DNS. Lines 3–4: the FQDN and its ClusterIP; compare with <code>kubectl get svc kubernetes</code>.</td></tr>
       <tr><td>dig +search +short &lt;name&gt;</td><td><code>dig</code> prints raw DNS answers. <code>+search</code>: use the search list (dig ignores it by default). <code>+short</code>: only the answer</td><td>no search list</td><td>Without <code>+search</code>, give dig full names. Without <code>+short</code> you see the status (<code>NOERROR</code>, <code>NXDOMAIN</code>), the record's lifetime and the server.</td></tr>
       <tr><td>dig SRV _https._tcp.…</td><td>asks for the SRV record of a named port</td><td></td><td>The <code>kubernetes</code> Service's port is named <code>https</code>.</td></tr>
     </table>
@@ -345,7 +345,7 @@ Address:   10.96.0.1</span>
 <span class="out">pod "coredns-76f75df574-d6nn5" deleted
 pod "coredns-76f75df574-n7qzk" deleted</span>
 <span class="pr">$ </span>kubectl get pods -n kube-system -l k8s-app=kube-dns       <span class="cm"># two new Pods, Running; then test DNS again</span></pre>
-  <p>Errors such as <code>nslookup: can't resolve kubernetes</code> are a sign that DNS is not working. The book's possible solution: delete the coredns Pods; the <code>coredns</code> Deployment recreates them. <code>delete pod -l …</code> deletes every Pod with that label; type <code>exit</code> first if you are still in the dnsutils Pod.</p>
+  <p><code>nslookup: can't resolve kubernetes</code> means that DNS itself is broken, because this name always exists. The book's possible solution: delete the coredns Pods; the <code>coredns</code> Deployment recreates them. <code>delete pod -l …</code> deletes every Pod with that label; type <code>exit</code> first if you are still in the dnsutils Pod.</p>
   <p class="muted small"><b>Added:</b> <code>kubectl -n kube-system rollout restart deployment coredns</code> does the same more gently: it replaces the Pods one after another, so DNS keeps answering meanwhile (lesson <a href="../02-workloads/02-08-rolling-updates.html">02-08</a>).
     A restart fixes a stuck process. It does not fix a wrong Corefile, a broken upstream resolver or a network problem between nodes: read the logs before, and after.</p>
 

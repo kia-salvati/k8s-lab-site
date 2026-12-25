@@ -70,9 +70,9 @@
   <h2 id="plan">2. Real-world why, and the plan</h2>
   <div class="grid">
     <div class="card"><h4>Why this exercise</h4><p>It is the smallest real setup of what most web clusters do: several sites and paths behind one entry point. Every piece is here once: controller, class, apps, rules, DNS, test.</p></div>
-    <div class="card"><h4>What you need</h4><p>The book: a cluster and a clone of the book's GitHub repo (folder <code>ingress</code>). On a cloud cluster you get an internet-facing load balancer and public addresses; on a local cluster, "localhost and private IP addresses".
+    <div class="card"><h4>What you need</h4><p>The book: a cluster and a clone of the book's GitHub repo (folder <code>ingress</code>). On a cloud cluster you get an internet-facing load balancer and public addresses; on a local cluster, <code>localhost</code> or a private address.
       Here: the course's kind cluster, the two files in the lab folder, and <code>cloud-provider-kind</code>.</p></div>
-    <div class="card"><h4>The book's seven steps</h4><p>1. Install the NGINX Ingress controller · 2. Configure an Ingress class · 3. Deploy a sample app · 4. Configure an Ingress object · 5. Inspect the Ingress object · 6. Configure DNS name resolution · 7. Test the Ingress.</p></div>
+    <div class="card"><h4>The book's seven steps</h4><p>1. NGINX Ingress controller · 2. Ingress class · 3. sample app · 4. write the Ingress · 5. look at it · 6. make the hostnames resolve · 7. test.</p></div>
   </div>
   <div class="table-scroll">
     <table class="fields">
@@ -104,11 +104,11 @@ ingress-nginx-controller-7445ddc6c4-csf98   0/1     Running     0          26s</
     <table class="fields">
       <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
       <tr><td>kubectl apply -f &lt;URL&gt;</td><td><code>-f</code> takes a URL as well as a file: kubectl downloads the YAML and applies it. The book prints the long URL on two lines; type it on one</td><td>Convenient, and you run whatever is at that URL today. Read a manifest before applying it; pin a version (here: the tag <code>controller-v1.9.4</code>), never a moving branch.</td></tr>
-      <tr><td>what it installs</td><td>"a bunch of Kubernetes constructs": a Namespace, ServiceAccounts, a ConfigMap, Roles and RoleBindings, a Deployment for the controller, a LoadBalancer Service in front of it, an IngressClass, and more</td><td>A controller needs permission to read Ingresses, Services and EndpointSlices from the API: hence the RBAC objects (lesson <a href="../05-api-and-security/05-02-rbac.html">05-02</a>).</td></tr>
+      <tr><td>what it installs</td><td>many objects at once: a Namespace, ServiceAccounts, a ConfigMap, Roles and RoleBindings, a Deployment for the controller, a LoadBalancer Service in front of it, an IngressClass, and more</td><td>A controller needs permission to read Ingresses, Services and EndpointSlices from the API: hence the RBAC objects (lesson <a href="../05-api-and-security/05-02-rbac.html">05-02</a>).</td></tr>
       <tr><td>get pods -n ingress-nginx</td><td>the Pods in the controller's own Namespace</td><td><code>-n</code> = <code>--namespace</code>.</td></tr>
       <tr><td>-l app.kubernetes.io/name=ingress-nginx</td><td><code>-l</code> (<code>--selector</code>) = only objects with this label</td><td><code>app.kubernetes.io/…</code> are the recommended common labels: name, instance, version, component, part-of.</td></tr>
       <tr><td><code>\</code> at the end of a line</td><td>the command continues on the next line (Linux, macOS)</td><td>The book: Windows users replace the backslash with a backtick (<code>`</code>) in PowerShell.</td></tr>
-      <tr><td>STATUS Completed</td><td>two short-lived Pods that prepared the environment (they create and patch a certificate for the controller's admission webhook) and exited successfully</td><td>They belong to Jobs (lesson <a href="../07-beyond-the-book/07-04-jobs-cronjobs.html">07-04</a>). "Don't worry about the Completed Pods." 0/1 Ready is normal for a finished Pod.</td></tr>
+      <tr><td>STATUS Completed</td><td>two short-lived Pods that prepared the environment (they create and patch a certificate for the controller's admission webhook) and exited successfully</td><td>They belong to Jobs (lesson <a href="../07-beyond-the-book/07-04-jobs-cronjobs.html">07-04</a>). Two Pods say <code>Completed</code>, and that is fine: 0/1 Ready is normal for a finished Pod.</td></tr>
       <tr><td>controller … Running</td><td>the controller itself; wait until it is 1/1</td><td>Then you have an Ingress controller and can create Ingress objects.</td></tr>
     </table>
   </div>
@@ -119,7 +119,7 @@ ingress-nginx-controller-7445ddc6c4-csf98   0/1     Running     0          26s</
 <span class="pr">$ </span>cloud-provider-kind --enable-lb-port-mapping</pre></div>
 
   <h3 id="classes">Ingress classes</h3>
-  <p>Ingress classes let you run several Ingress controllers on one cluster. The process, in the book's words: (1) you assign each Ingress controller to an Ingress class; (2) when you create Ingress objects, you assign them to an Ingress class.</p>
+  <p>Two Ingress controllers in one cluster: who takes which Ingress? The <b>class</b> decides. It works in two steps: (1) every Ingress controller gets a class of its own; (2) every Ingress object names the class it wants, and so the controller that serves it.</p>
   <pre class="code"><span class="pr">$ </span>kubectl get ingressclass
 <span class="out">NAME    CONTROLLER             PARAMETERS   AGE
 nginx   k8s.io/ingress-nginx   &lt;none&gt;       2m25s</span>
@@ -137,7 +137,7 @@ Events:       &lt;none&gt;</span></pre>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Piece</th><th>What it tells you</th></tr>
-      <tr><td>ingressclass</td><td>a cluster-wide object (no Namespace). "There is no shortname for Ingress class objects": you type the whole word.</td></tr>
+      <tr><td>ingressclass</td><td>a cluster-wide object (no Namespace). It has no short name: you type the whole word.</td></tr>
       <tr><td>NAME</td><td>what you write in an Ingress's <code>spec.ingressClassName</code>.</td></tr>
       <tr><td>CONTROLLER</td><td>a string naming the controller that implements the class (<code>spec.controller</code>). Each controller only takes the classes with its own string.</td></tr>
       <tr><td>PARAMETERS</td><td>an optional reference to an object with extra settings for that class.</td></tr>
@@ -266,22 +266,22 @@ pod/hydra created</span></pre>
       <tr><th>Lines · field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
       <tr><td>1–2 · apiVersion, kind</td><td>an Ingress object, by the schema in the <code>networking.k8s.io/v1</code> API</td><td>none</td><td>Rejected.</td></tr>
       <tr><td>4 · metadata.name: mcu-all</td><td>the Ingress's name</td><td>none</td><td>Rejected. It lives in a Namespace (here <code>default</code>) and can only point at Services of that Namespace.</td></tr>
-      <tr><td>5–6 · annotations: nginx.ingress.kubernetes.io/rewrite-target: /</td><td>tells the <b>NGINX</b> controller to make a best-effort attempt to rewrite the path to the one the app expects, here to <code>/</code>: a request for <code>mcu.com/shield</code> reaches the app as <code>mcu.com/</code></td><td>no rewrite</td><td>"This annotation is specific to the NGINX Ingress controller"; the book says to comment it out with another controller. Other controllers ignore annotations they do not know, so here it does nothing (and the path arrives unchanged).</td></tr>
-      <tr><td>8 · spec.ingressClassName: nginx</td><td>this Ingress is meant for the controller of class <code>nginx</code></td><td>the default IngressClass, if one exists</td><td>The book: "You'll have to change this line, or comment it out, if you're using a different Ingress controller." <b>Here: <code>cloud-provider-kind</code>.</b></td></tr>
+      <tr><td>5–6 · annotations: nginx.ingress.kubernetes.io/rewrite-target: /</td><td>tells the <b>NGINX</b> controller to make a best-effort attempt to rewrite the path to the one the app expects, here to <code>/</code>: a request for <code>mcu.com/shield</code> reaches the app as <code>mcu.com/</code></td><td>no rewrite</td><td>Only the NGINX Ingress controller knows it; the book says to comment it out with another controller. Other controllers ignore annotations they do not know, so here it does nothing (and the path arrives unchanged).</td></tr>
+      <tr><td>8 · spec.ingressClassName: nginx</td><td>this Ingress is meant for the controller of class <code>nginx</code></td><td>the default IngressClass, if one exists</td><td>With another controller this line needs another value, or must go. <b>Here: <code>cloud-provider-kind</code>.</b></td></tr>
       <tr><td>9 · spec.rules</td><td>the list of rules. Each has an optional <code>host</code> and a list of paths under <code>http</code></td><td>none</td><td>No rules: you must give <code>spec.defaultBackend</code> instead (everything goes to one Service).</td></tr>
       <tr><td>10 · host: shield.mcu.com</td><td>the rule applies to requests that arrive under this hostname</td><td>any host</td><td>A full name, or a wildcard like <code>*.mcu.com</code>. No IP addresses, no ports.</td></tr>
       <tr><td>11–12 · http.paths</td><td>the paths of this host</td><td>none</td><td>Required in a rule. Ingress rules are always HTTP rules.</td></tr>
-      <tr><td>13 · path: /</td><td>"arriving at root (no subpath specified)"</td><td>none</td><td>Must start with <code>/</code>.</td></tr>
+      <tr><td>13 · path: /</td><td>the root: a request with nothing after the hostname</td><td>none</td><td>Must start with <code>/</code>.</td></tr>
       <tr><td>14 · pathType: Prefix</td><td>match by path prefix, element by element; <code>/</code> matches every path</td><td>none: required</td><td><code>Exact</code> = this path only. <code>ImplementationSpecific</code> = the controller decides (lesson <a href="03-03-ingress-theory.html">03-03</a>).</td></tr>
-      <tr><td>15–19 · backend.service.name / port.number</td><td>the next five lines reference an <b>existing</b> ClusterIP Service called <code>svc-shield</code> that listens on port 8080</td><td>none</td><td>The Service's <code>port</code>, not the Pod's. <code>port.name</code> works instead of <code>number</code>. A Service that does not exist is accepted; requests then fail (break-it B).</td></tr>
+      <tr><td>15–19 · backend.service.name / port.number</td><td>where matching requests go: Service <code>svc-shield</code>, port 8080. The Service must <b>exist already</b>; the Ingress does not create it</td><td>none</td><td>The Service's <code>port</code>, not the Pod's. <code>port.name</code> works instead of <code>number</code>. A Service that does not exist is accepted; requests then fail (break-it B).</td></tr>
     </table>
   </div>
-  <p>The four rules, as the book lists them:</p>
+  <p>The file has four rules, two of each type:</p>
   <ul>
-    <li>Lines 10–19: a <b>host-based</b> rule for traffic arriving on <code>shield.mcu.com</code> → <code>svc-shield</code>.</li>
-    <li>Lines 20–29: a <b>host-based</b> rule for traffic arriving on <code>hydra.mcu.com</code> → <code>svc-hydra</code>.</li>
-    <li>Lines 30–39: a <b>path-based</b> rule for traffic arriving on <code>mcu.com/shield</code> → <code>svc-shield</code>.</li>
-    <li>Lines 40–46: a <b>path-based</b> rule for traffic arriving on <code>mcu.com/hydra</code> → <code>svc-hydra</code>.</li>
+    <li>Lines 10–19, <b>by host</b>: <code>shield.mcu.com</code> → <code>svc-shield</code>.</li>
+    <li>Lines 20–29, <b>by host</b>: <code>hydra.mcu.com</code> → <code>svc-hydra</code>.</li>
+    <li>Lines 30–39, <b>by path</b>: <code>mcu.com/shield</code> → <code>svc-shield</code>.</li>
+    <li>Lines 40–46, <b>by path</b>: <code>mcu.com/hydra</code> → <code>svc-hydra</code>.</li>
   </ul>
   <p class="muted small"><b>Book slips, corrected above:</b> the book calls the fourth rule "host-based" and gives it "lines 40–49" (the file ends at line 46), and its comment on line 40 says "Path rule for shield app" (it is the hydra path).
     Note the structure: rules three and four share one <code>host</code> entry with two paths under it.</p>
@@ -292,21 +292,21 @@ pod/hydra created</span></pre>
   <h2 id="inspect">6. Inspect the Ingress</h2>
   <pre class="code"><span class="pr">$ </span>kubectl get ing
 <span class="out">NAME      CLASS   HOSTS                                  ADDRESS         PORTS   AGE
-mcu-all   nginx   shield.mcu.com,hydra.mcu.com,mcu.com   212.2.246.150   80      30s</span></pre>
+mcu-all   nginx   shield.mcu.com,hydra.mcu.com,mcu.com   203.0.113.140   80      30s</span></pre>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Column</th><th>What it tells you</th></tr>
       <tr><td><code>ing</code></td><td>the short name of <code>ingresses</code>. Without <code>-n</code>: the Ingress objects of the default Namespace.</td></tr>
-      <tr><td>CLASS</td><td>the Ingress class that handles this set of rules. It may show <code>&lt;none&gt;</code> if you have a single controller and configured no classes.</td></tr>
+      <tr><td>CLASS</td><td>the Ingress class that handles this set of rules. <code>&lt;none&gt;</code> here is no fault when there is one controller and no class was ever set up.</td></tr>
       <tr><td>HOSTS</td><td>the hostnames the Ingress handles traffic for.</td></tr>
-      <tr><td>ADDRESS</td><td>the load balancer's endpoint: a public IP or DNS name on a cloud, probably <code>localhost</code> on a local cluster such as Docker Desktop. On a cloud it can take a minute or so to appear. <b>Empty = no controller has taken the Ingress.</b></td></tr>
-      <tr><td>PORTS</td><td>80, or 80 and 443 when the Ingress has a <code>tls</code> section. "Ingress only supports HTTP and HTTPS."</td></tr>
+      <tr><td>ADDRESS</td><td>the load balancer's endpoint: a public IP or DNS name on a cloud, probably <code>localhost</code> on a local cluster such as Docker Desktop. A cloud needs about a minute before there is one. <b>Empty = no controller has taken the Ingress.</b></td></tr>
+      <tr><td>PORTS</td><td>80, or 80 and 443 when the Ingress has a <code>tls</code> section. Other protocols do not fit into an Ingress.</td></tr>
     </table>
   </div>
   <pre class="code"><span class="pr">$ </span>kubectl describe ing mcu-all
 <span class="out">Name:             mcu-all
 Namespace:        default
-Address:          212.2.246.150
+Address:          203.0.113.140
 Ingress Class:    nginx
 Default backend:  &lt;default&gt;
 Rules:
@@ -325,10 +325,10 @@ Events:
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Line</th><th>What it tells you</th></tr>
-      <tr><td>Address</td><td>the IP or DNS name of the load balancer created for the Ingress (might be <code>localhost</code> on local clusters).</td></tr>
-      <tr><td>Default backend</td><td>where the controller sends traffic that arrives on a hostname or path it has no route for. <code>&lt;default&gt;</code> = the Ingress sets none (<code>spec.defaultBackend</code>), so the controller's own default applies. "Not all Ingress controllers implement a default backend."</td></tr>
+      <tr><td>Address</td><td>where the Ingress's load balancer can be reached: an IP or a DNS name (might be <code>localhost</code> on local clusters).</td></tr>
+      <tr><td>Default backend</td><td>where the controller sends traffic that arrives on a hostname or path it has no route for. <code>&lt;default&gt;</code> = the Ingress sets none (<code>spec.defaultBackend</code>), so the controller's own default applies. Some controllers have none at all.</td></tr>
       <tr><td>Rules</td><td>the mappings between hosts, paths and backends. In brackets: the Pod IPs behind each Service, read from its endpoints. Empty brackets = a Service without Ready Pods; an error text = a Service that does not exist.</td></tr>
-      <tr><td>Annotations</td><td>controller-specific features and integrations with your cloud back end. Here: rewrite all paths to look as if they arrived on <code>/</code>. Best effort; it does not work with all apps (section 8).</td></tr>
+      <tr><td>Annotations</td><td>switches for features that only this controller, or your cloud, knows. Here: the app always sees the path <code>/</code>, whatever the client asked for. Best effort; it does not work with all apps (section 8).</td></tr>
       <tr><td>Events</td><td>what the controller reported: ingress-nginx writes <code>Sync</code>. Another controller writes other events, or none.</td></tr>
     </table>
   </div>
@@ -337,7 +337,7 @@ Events:
   <!-- ─────────────────────────────── 7 -->
   <h2 id="dns">7. Name resolution for the three hostnames</h2>
   <div class="grid">
-    <div class="card"><h4>In the real world</h4><p>You configure your internal DNS or internet DNS to point the hostnames at the Ingress load balancer: an A record (or a CNAME to the load balancer's DNS name) per hostname. How depends on your environment and on who provides your DNS.</p></div>
+    <div class="card"><h4>In the real world</h4><p>Whoever runs your DNS (inside the company or on the internet) adds records that lead to the Ingress load balancer: an A record (or a CNAME to the load balancer's DNS name) per hostname. Where you do that is different in every company.</p></div>
     <div class="card"><h4>The book's lab way: the hosts file</h4><p>Edit the hosts file of your computer and map the three names to the load balancer's IP (from <code>kubectl get ing mcu-all</code>; if yours says <code>localhost</code>, use <code>127.0.0.1</code>).
       macOS and Linux: <code>/etc/hosts</code>, root needed. Windows: <code>C:\Windows\System32\drivers\etc\hosts</code>; open <code>notepad.exe</code> as administrator and set the open dialog to "All files (*.*)".</p></div>
     <div class="card"><h4>Here: tell curl directly</h4><p>No root and nothing to revert: give the name-to-address mapping to the test tool itself, with a <code>Host</code> header or <code>--resolve</code>. Recommended on a machine you also use for other things.</p></div>
@@ -346,9 +346,9 @@ Events:
 <span class="pr">$ </span>sudo vi /etc/hosts
 <span class="out"># Host Database
 &lt;Snip&gt;
-212.2.246.150 shield.mcu.com
-212.2.246.150 hydra.mcu.com
-212.2.246.150 mcu.com</span>
+203.0.113.140 shield.mcu.com
+203.0.113.140 hydra.mcu.com
+203.0.113.140 mcu.com</span>
 
 <span class="cm"># here: no hosts file. PORT = the localhost port of the Ingress proxy (podman ps, PORTS column, the entry for port 80)</span>
 <span class="pr">$ </span>curl -s -H "Host: shield.mcu.com" localhost:$PORT/
@@ -356,7 +356,7 @@ Events:
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
-      <tr><td>&lt;IP&gt; &lt;name&gt; in the hosts file</td><td>the machine's resolver answers that name with that IP, before asking DNS</td><td>Affects every program on the machine until you remove the line. "Remember to save your changes", and to undo them (cleanup).</td></tr>
+      <tr><td>&lt;IP&gt; &lt;name&gt; in the hosts file</td><td>the machine's resolver answers that name with that IP, before asking DNS</td><td>Affects every program on the machine until you remove the line. Save the file, and undo the change afterwards (cleanup).</td></tr>
       <tr><td>curl -H "Host: shield.mcu.com"</td><td>connect to the address in the URL, but send this <code>Host</code> header: exactly what the controller routes on</td><td>Plain HTTP only: with HTTPS the name must also be in the TLS handshake, so use <code>--resolve</code>.</td></tr>
       <tr><td>curl --resolve NAME:PORT:ADDRESS</td><td>for this one command, resolve NAME (on PORT) to ADDRESS. The URL then uses the real name</td><td>Works with HTTPS too. This is the hosts-file trick scoped to one command.</td></tr>
     </table>
@@ -364,7 +364,7 @@ Events:
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="test">8. Test the Ingress</h2>
-  <p>The book: open a browser and try <code>shield.mcu.com</code>, <code>hydra.mcu.com</code> and <code>mcu.com</code>. Traffic hits the load balancer that was created with the Ingress, on port 80, and the Ingress sends it to an internal ClusterIP Service based on the hostname in the headers (the book's Figure 8.4).</p>
+  <p>The book does this in a browser: first <code>mcu.com</code>, then the two names in front of it, <code>shield.</code> and <code>hydra.</code> The request reaches port 80 of the load balancer that came with the Ingress. The Ingress reads the hostname in the headers and picks the matching ClusterIP Service (the book's Figure 8.4).</p>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Request</th><th>Rule</th><th>Result</th></tr>
@@ -377,12 +377,12 @@ Events:
   </div>
   <div class="callout warn">
     <strong>Path rewrites do not fit every app</strong>
-    The book: on the path-based URLs "the image doesn't display because path rewrites like this don't work for all apps". Why: the page comes back fine, but it links to its image with a path such as <code>/image.png</code>.
+    In the book, the two path-based URLs show the page without its picture. The rewrite is the cause. Why: the page comes back fine, but it links to its image with a path such as <code>/image.png</code>.
     The browser asks for <code>mcu.com/image.png</code>, which matches neither <code>/shield</code> nor <code>/hydra</code>. The app does not know it is mounted under a sub-path.
     <b>Here:</b> without the nginx annotation nothing is rewritten: the app receives <code>/shield</code> as the path and answers whatever it has there.
     Either way the lesson is the same: path-based routing needs apps that know their path prefix, or a rewrite written for that app. Host-based routing has no such problem.
   </div>
-  <p>"Congratulations": two applications, fronted by two ClusterIP Services, both exposed through a single load balancer created and managed by Kubernetes Ingress.</p>
+  <p>"Congratulations": two applications, fronted by two ClusterIP Services, both reachable through one load balancer that Ingress created and looks after.</p>
 
   <h3 id="tls">Not in the book's lab: HTTPS</h3>
   <pre class="code"><span class="k">spec</span>:
@@ -469,7 +469,7 @@ service "svc-hydra" deleted
 pod "shield" deleted
 pod "hydra" deleted</span></pre>
   <p class="muted small">The book's cluster then holds: Pods shield and hydra, Services svc-shield and svc-hydra, the controller ingress-nginx, the Ingress mcu-all. It deletes the Ingress, then the app (the Pods take a few seconds to terminate gracefully),
-    then the controller with <code>kubectl delete -f &lt;the same URL&gt;</code>, and last it removes the three lines from <code>/etc/hosts</code> ("don't forget to revert your /etc/hosts file").
+    then the controller with <code>kubectl delete -f &lt;the same URL&gt;</code>, and last it removes the three lines from <code>/etc/hosts</code> (easy to forget).
     Here: no controller to delete (stop <code>cloud-provider-kind</code> with Ctrl+C when you are done with the module) and no hosts file to revert. Keep <code>app.yml</code> running if you go straight on to lesson <a href="03-05-gateway-api.html">03-05</a>.</p>
 
   <!-- ─────────────────────────────── one picture -->
@@ -578,9 +578,9 @@ Rules:
   mcu.com         /shield  ${S("svc", "svc-shield:8080")} (${S("pod", "10.244.1.5:8080")})
                   /hydra   ${S("svc", "svc-hydra:8080")} (${S("pod", "10.244.2.7:8080")})`,
       dns: `${S("sys", "# the book: /etc/hosts, as root")}
-212.2.246.150 shield.mcu.com
-212.2.246.150 hydra.mcu.com
-212.2.246.150 mcu.com
+203.0.113.140 shield.mcu.com
+203.0.113.140 hydra.mcu.com
+203.0.113.140 mcu.com
 
 ${S("sys", "# here: per command, no root")}
 ${S("sys", '$ curl -H "Host: shield.mcu.com" localhost:43117/')}
@@ -701,7 +701,7 @@ ${S("ok", "200")}`,
             flows: [{ wire: "-cpk-api", packet: "watch", count: 1, period: 2.6 }] } },
         { name: "Class", tag: "fix", title: "Fix: the class this cluster has",
           body: ["Change one line: <code>ingressClassName: cloud-provider-kind</code>, and apply.", "cloud-provider-kind now takes the Ingress: it starts a proxy container (Envoy) for it, configures the four rules, and writes the proxy's address into the Ingress's status.", "With <code>--enable-lb-port-mapping</code> the proxy's port 80 is also published on a port of <code>localhost</code>."],
-          tip: { label: "The book", html: "\"You'll have to change this line, or comment it out, if you're using a different Ingress controller.\"" },
+          tip: { label: "The book", html: "The book's file says <code>nginx</code>. With any other controller, change that line or remove it." },
           changes: [["~", "class nginx → cloud-provider-kind"], ["+", "proxy container, ADDRESS 10.89.0.10"]],
           metrics: nums("cloud-prov…", ADDR, 4, "–"), detail: D.cls,
           state: { focus: ["ing", "cpk", "api", "proxy"], nodes: { ing: { hidden: false, badge: "ADDRESS set", badgeTone: "actual" }, cpk: { badge: "my class", badgeTone: "controller" }, proxy: { hidden: false, badge: "localhost:43117", badgeTone: "extnet" } },
@@ -711,7 +711,7 @@ ${S("ok", "200")}`,
           metrics: nums("cloud-prov…", ADDR, 4, "–"), detail: D.inspect,
           state: { focus: ["kubectl", "api", "ing"], nodes: { ...UP }, flows: [{ wire: "k-api", packet: "obj", count: 1, period: 2.6 }] } },
         { name: "DNS", title: "Three hostnames must lead to the one address",
-          body: ["In production: DNS records that point <code>shield.mcu.com</code>, <code>hydra.mcu.com</code> and <code>mcu.com</code> at the Ingress's address.", "The book's lab: three lines in <code>/etc/hosts</code>, as root.", "Here: tell <code>curl</code> the hostname with a <code>Host</code> header (or <code>--resolve</code>). Nothing on your machine changes."],
+          body: ["In production: one DNS record per name (<code>mcu.com</code>, <code>shield.mcu.com</code>, <code>hydra.mcu.com</code>), all with the Ingress's address.", "The book's lab: three lines in <code>/etc/hosts</code>, as root.", "Here: tell <code>curl</code> the hostname with a <code>Host</code> header (or <code>--resolve</code>). Nothing on your machine changes."],
           metrics: nums("cloud-prov…", ADDR, 4, "–"), detail: D.dns,
           state: { focus: ["curl", "proxy"], nodes: { ...UP, curl: { badge: "3 names → 1 address", badgeTone: "extnet" } }, flows: [{ wire: "curl-proxy", packet: "req", count: 1, period: 2.6 }] } },
         { name: "shield", title: "Host: shield.mcu.com → svc-shield",
@@ -730,7 +730,7 @@ ${S("ok", "200")}`,
           state: { focus: ["curl", "proxy", "svcS", "podS"], nodes: { ...UP, curl: { badge: "mcu.com/shield", badgeTone: "extnet" } }, wires: { "px-svcS": { label: "rule 3" } },
             flows: [{ path: ["curl-proxy", "px-svcS"], packet: "req", count: 2, period: 3 }, { wire: "svcS-podS", packet: "pod", count: 2, period: 3, phase: 0.6 }] } },
         { name: "mcu.com/", tag: "problem", title: "Break it: mcu.com/ matches no rule",
-          body: ["<code>Host: mcu.com</code>, path <code>/</code>. The host is known, but its only paths are <code>/shield</code> and <code>/hydra</code>.", "No rule matches, so the request goes to the <b>default backend</b>: here a 404 from the proxy.", "This is the book's expected result (\"you didn't create an Ingress rule for mcu.com\"). What you see depends on the controller."],
+          body: ["<code>Host: mcu.com</code>, path <code>/</code>. The host is known, but its only paths are <code>/shield</code> and <code>/hydra</code>.", "No rule matches, so the request goes to the <b>default backend</b>: here a 404 from the proxy.", "The book expects exactly this: the Ingress has rules for the paths, but none for plain mcu.com. What you see depends on the controller."],
           changes: [["!", "no rule for host mcu.com, path /"]],
           metrics: nums("cloud-prov…", ADDR, 4, { value: 404, tone: "fail" }), detail: D.root,
           state: { focus: ["curl", "proxy"], nodes: { ...UP, curl: { badge: "mcu.com/", badgeTone: "extnet" }, proxy: { hidden: false, badge: "no rule: 404", badgeTone: "fail" } },

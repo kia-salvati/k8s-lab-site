@@ -57,16 +57,16 @@
 
   <!-- ─────────────────────────────── 1 -->
   <h2 id="admit-flow">1. See it: a Deployment without a label</h2>
-  <p>The book's example policy: on a production cluster, "all new and updated objects must have the <code>env=prod</code> label".</p>
+  <p>The book's example policy: on a production cluster, nothing is created or changed without the label <code>env=prod</code>.</p>
   <div class="card">
     <div id="admit-scene"></div>
     <p class="muted small">The policy is the book's example. <b>Added here:</b> the real phases and their order, the two in-cluster policy kinds that implement the example today, etcd, and the two break-its.
       The five stages are steps inside one process, <code>kube-apiserver</code>.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>Two types</h4><p>The book: "Mutating controllers check for compliance and can modify requests, whereas validating controllers check for compliance but cannot modify requests."</p></div>
-    <div class="card"><h4>One order</h4><p>"Mutating controllers always run first." Then the object is checked against its schema, then the validating controllers see the final result.</p></div>
-    <div class="card"><h4>Writes only, and all must agree</h4><p>"Read requests are not subjected to admission control." And: "If any admission controller rejects a request, the request is immediately rejected without checking other admission controllers."</p></div>
+    <div class="card"><h4>Two types</h4><p>A <b>mutating</b> controller may change the object: it can add what is missing. A <b>validating</b> controller only says yes or no.</p></div>
+    <div class="card"><h4>One order</h4><p>First all the mutating controllers. Then the object is checked against its schema, then the validating controllers see the final result.</p></div>
+    <div class="card"><h4>Writes only, and all must agree</h4><p>Reading (<code>get</code>, <code>list</code>, <code>watch</code>) skips admission. For a write, one "no" is enough: the request ends there, and the remaining controllers are not asked.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 2 -->
@@ -83,7 +83,7 @@
     <div class="card comp c-controller">
       <h4>Admission controller</h4>
       <dl class="q5">
-        <dt>What</dt><dd>"A piece of code that intercepts requests to the Kubernetes API server prior to persistence of the resource, but after the request is authenticated and authorized." The book: it "is all about policies".</dd>
+        <dt>What</dt><dd>"A piece of code that intercepts requests to the Kubernetes API server prior to persistence of the resource, but after the request is authenticated and authorized." In short: the place for your rules.</dd>
         <dt>Why built</dt><dd>To enforce rules about what objects contain, and to set defaults, in one place that no client can skip.</dd>
         <dt>Where</dt><dd>Inside <code>kube-apiserver</code>: compiled-in plugins, policies stored in the API, and webhooks that call out to your own service.</dd>
         <dt>How</dt><dd>Phase 1: mutating controllers, one after the other. Then schema validation. Phase 2: validating controllers. Any rejection ends the request with an error.</dd>
@@ -94,8 +94,8 @@
       <h4>The book's example, both ways</h4>
       <p>Policy: every new and updated object must carry the label <code>env=prod</code>.</p>
       <ul>
-        <li>A <b>mutating</b> controller "can check new and updated objects for the presence of the label and add it if it doesn't exist".</li>
-        <li>A <b>validating</b> controller "can only reject the request if the label doesn't exist".</li>
+        <li>A <b>mutating</b> controller sees that the label is missing and writes it into the object.</li>
+        <li>A <b>validating</b> controller sees that the label is missing and refuses the request. More it cannot do.</li>
       </ul>
       <p>Often you use both: mutate to help, validate to be sure. Validation runs last, so it also catches what a later mutation or another webhook changed.</p>
     </div>
@@ -104,13 +104,13 @@
     <table class="fields">
       <tr><th>Three ways to add admission logic</th><th>Where the logic runs</th><th>Written in</th><th>Can it be "down"?</th><th>Use it for</th></tr>
       <tr><td><b>Built-in plugins</b> (<code>--enable-admission-plugins</code>)</td><td>compiled into the API server</td><td>Go, by the Kubernetes project</td><td>no</td><td>what Kubernetes itself needs: quotas, defaults, ServiceAccounts, Pod Security</td></tr>
-      <tr><td><b>Admission policies</b>: <code>ValidatingAdmissionPolicy</code>, <code>MutatingAdmissionPolicy</code></td><td>inside the API server</td><td>CEL expressions in a YAML object</td><td>no</td><td>your own rules about fields, labels, limits. The first choice today</td></tr>
+      <tr><td><b>Admission policies</b>: <code>ValidatingAdmissionPolicy</code>, <code>MutatingAdmissionPolicy</code></td><td>inside the API server</td><td>CEL expressions (one-line conditions, <a href="#cel">section 5</a>) in a YAML object</td><td>no</td><td>your own rules about fields, labels, limits. The first choice today</td></tr>
       <tr><td><b>Admission webhooks</b>: <code>ValidatingWebhookConfiguration</code>, <code>MutatingWebhookConfiguration</code></td><td>in a service you run (usually a Pod), called over HTTPS</td><td>any language</td><td><b>yes</b></td><td>logic that needs outside data or real code: image signature checks, sidecar injection; policy engines such as Kyverno, OPA Gatekeeper, Kubewarden</td></tr>
     </table>
   </div>
   <div class="book-vs"><b>The book; today</b> The book (Kubernetes 1.29) knows built-in admission controllers and, in later chapters, external policy engines.
     Since then two kinds of policy moved <b>into</b> the API server: <b>ValidatingAdmissionPolicy</b> is stable since Kubernetes <b>1.30</b>, and <b>MutatingAdmissionPolicy</b> is stable since Kubernetes <b>1.36</b> (both <code>admissionregistration.k8s.io/v1</code>).
-    You write the rule as a CEL expression in an object; no webhook server to build, run, secure and keep alive. Section 6 writes the book's <code>env=prod</code> example with them.</div>
+    You write the rule as a CEL expression (a one-line condition, <a href="#cel">explained in section 5</a>) in an object; no webhook server to build, run, secure and keep alive. Section 6 writes the book's <code>env=prod</code> example with them.</div>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="plugins">4. Built-in admission plugins</h2>
@@ -122,7 +122,7 @@
       <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
       <tr><td>describe pod kube-apiserver-… -n kube-system</td><td>prints the API server's Pod, including its command line</td><td>On kubeadm and kind the API server is a static Pod named <code>kube-apiserver-&lt;node name&gt;</code>. The book's cluster: <code>kube-apiserver-docker-desktop</code>. On a managed cloud cluster you cannot see this Pod.</td></tr>
       <tr><td>| grep admission</td><td>keeps the lines with "admission"</td><td></td></tr>
-      <tr><td>--enable-admission-plugins=NodeRestriction</td><td>plugins switched on <b>in addition to</b> the default set</td><td>The book: "the API server is configured to use the NodeRestriction admission controller." It is one of about 26: the defaults are on without being listed.</td></tr>
+      <tr><td>--enable-admission-plugins=NodeRestriction</td><td>plugins switched on <b>in addition to</b> the default set</td><td>The book's cluster has this line too. NodeRestriction is one of about 26: the defaults are on without being listed.</td></tr>
       <tr><td>--disable-admission-plugins=…</td><td>switches off a default plugin</td><td>Rarely a good idea.</td></tr>
     </table>
   </div>
@@ -145,7 +145,7 @@
   </div>
   <p class="muted small">Default set of Kubernetes 1.37, from the <code>kube-apiserver</code> reference (also: <code>StorageObjectInUseProtection</code>, <code>PersistentVolumeClaimResize</code>, the three <code>Certificate…</code> plugins, <code>ClusterTrustBundleAttest</code>, <code>PodGroupProtection</code>, <code>PodTopologyLabels</code>, <code>NodeDeclaredFeatureValidator</code>, <code>PodResizeValidator</code>). The order in the flag does not matter; the API server runs them in its own fixed order.</p>
   <div class="grid">
-    <div class="card"><h4>The book's example: AlwaysPullImages</h4><p>"A mutating controller that sets the <code>spec.containers.imagePullPolicy</code> of all new Pods to <code>Always</code>. This prevents Pods from using locally cached images and forces all images to be pulled from the registry. This requires all nodes to have valid credentials for pulling images."</p></div>
+    <div class="card"><h4>The book's example: AlwaysPullImages</h4><p>It changes every new Pod: <code>imagePullPolicy</code> becomes <code>Always</code>. So a node never starts a container just from the copy it already has; it asks the registry each time. The price: every Pod needs valid registry credentials, on every node.</p></div>
     <div class="card"><h4>Why anyone wants that</h4><p>On a shared cluster, a private image that one team pulled sits in the node's cache. Without this plugin another team's Pod could run it with <code>imagePullPolicy: IfNotPresent</code>, without ever proving it may pull it. With it, every start checks the registry credentials.</p></div>
     <div class="card"><h4>The price</h4><p>Every Pod start needs the registry. Registry down = no new Pods, even for images that are on the node. The documentation lists it as mutating <b>and</b> validating: it also rejects an update that tries to set the policy back.</p></div>
   </div>
@@ -182,6 +182,33 @@
     <span class="k">namespaceSelector</span>:
       <span class="k">matchLabels</span>:
         <span class="k">policy-lab</span>: "on"</pre>
+  <h3 id="cel">What is CEL, and how do you read it?</h3>
+  <p><b>CEL</b> = <b>Common Expression Language</b>. It is a small language for one job: a question about some data, written on one line, with an answer such as <code>true</code> or <code>false</code>. It comes from Google and is not specific to Kubernetes. If you can read an <code>if</code> condition in JavaScript or Java, you can read most of it.</p>
+  <p><b>Why not a real programming language?</b> This code runs inside the API server, on every matching request. So CEL can do little on purpose: it has no endless loops, cannot open files or call the network, and cannot change anything. The API server also checks the expression when you create the policy and stops one that costs too much to run.</p>
+  <p>The policy's expression, part by part:</p>
+  <pre class="code">has(object.metadata.labels) &amp;&amp; 'env' in object.metadata.labels</pre>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Part</th><th>Read it as</th><th>Good to know</th></tr>
+      <tr><td>object</td><td>the object in the request: here the Deployment somebody wants to create</td><td>A variable the API server fills in.</td></tr>
+      <tr><td>object.metadata.labels</td><td>walk down the YAML: <code>metadata:</code>, then <code>labels:</code></td><td>The same path as in your manifest, with dots. The result is a map of keys and values.</td></tr>
+      <tr><td>has( … )</td><td>"is this field there at all?"</td><td>A Deployment may have no labels. Reading a field that is missing is an <b>error</b> in CEL, not an empty value. So ask first.</td></tr>
+      <tr><td>&amp;&amp;</td><td>"and": both sides must be true</td><td><code>||</code> = or, <code>!</code> = not. When the left side is <code>false</code>, the answer is <code>false</code>, whatever the right side does.</td></tr>
+      <tr><td>'env' in …labels</td><td>"is there a <b>key</b> called <code>env</code> in this map?"</td><td>It looks at keys only. For the value: <code>object.metadata.labels['env'] == 'prod'</code>. Text goes in single quotes here because the YAML string around it uses double quotes.</td></tr>
+    </table>
+  </div>
+  <p>Now run it in your head for three Deployments:</p>
+  <div class="table-scroll">
+    <table class="fields">
+      <tr><th>Labels</th><th>Labels there?</th><th>Key env there?</th><th>Result</th></tr>
+      <tr><td>none</td><td>false</td><td>does not matter</td><td><code>false</code>: rejected, with your <code>message</code></td></tr>
+      <tr><td>app: hive</td><td>true</td><td>false</td><td><code>false</code>: rejected</td></tr>
+      <tr><td>app: hive, env: prod</td><td>true</td><td>true</td><td><code>true</code>: passes</td></tr>
+    </table>
+  </div>
+  <p>Without the <code>has( … ) &amp;&amp;</code> part, the first Deployment would cause an error instead of a clean "no", and <code>failurePolicy</code> would have to decide. Another one to practice on: <code>object.spec.replicas &lt;= 5</code> reads "the Deployment asks for at most five replicas".</p>
+  <p class="muted small">Not in the book. You meet the same language in <code>matchConditions</code> (below), in the validation rules of a CRD (<a href="05-05-api-groups-crds.html#controllers">05-05</a>) and in the mutating policy further down, where the expression builds a piece of an object instead of answering true or false.</p>
+  <h3>The policy, field by field</h3>
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Field</th><th>What it does</th><th>Default</th><th>What breaks without it / good to know</th></tr>
@@ -341,7 +368,7 @@ hive   1/1     1            1           3s    app=hive</span></pre>
       <tr><th>Piece</th><th>What it does</th><th>Good to know</th></tr>
       <tr><td>label namespace policy-lab policy-lab=on</td><td>the label that both bindings select</td><td>Only this Namespace is affected. The last command shows <code>default</code> untouched.</td></tr>
       <tr><td>require-env.yml · add-env.yml</td><td>the two YAML blocks of section 5 (this course's file names)</td><td>A new policy can take a few seconds until the API server enforces it.</td></tr>
-      <tr><td>first create: refused</td><td>only the validating policy exists: "a validating controller can only reject"</td><td>The message names policy and binding. Example output; the words before <code>ValidatingAdmissionPolicy</code> differ between versions.</td></tr>
+      <tr><td>first create: refused</td><td>only the validating policy exists, and that one can refuse but not repair</td><td>The message names policy and binding. Example output; the words before <code>ValidatingAdmissionPolicy</code> differ between versions.</td></tr>
       <tr><td>--dry-run=server</td><td>runs the request through all gates and does not store it</td><td><code>--dry-run=client</code> never leaves your machine and shows no mutation.</td></tr>
       <tr><td>second create: stored, with env=prod</td><td>the mutating policy ran first and added the label; validation then passed</td><td>You typed no label.</td></tr>
     </table>
@@ -380,7 +407,7 @@ hive   1/1     1            1           3s    app=hive</span></pre>
   <div class="recap">
     <h2>Recap</h2>
     <ul>
-      <li><b>Admission control</b> runs after authentication and authorization and "is all about policies": it looks inside the object.</li>
+      <li><b>Admission control</b> comes third, when it is clear who you are and what you may do. It enforces policies: it looks inside the object.</li>
       <li>Two types: <b>mutating</b> (may modify the request) and <b>validating</b> (may only accept or reject). Mutating always runs first; schema validation sits between them.</li>
       <li>Only requests that change the cluster are admitted; <b>reads skip admission</b>. Any one rejection ends the request: all must approve.</li>
       <li>Built-in plugins: <code>kubectl describe pod kube-apiserver-… -n kube-system | grep admission</code> shows the extra ones (kubeadm and kind: <code>NodeRestriction</code>); about 25 more are on by default. <code>AlwaysPullImages</code> forces <code>imagePullPolicy: Always</code>.</li>
@@ -551,19 +578,19 @@ ${S("sys", "3. or express the rule as a ValidatingAdmissionPolicy: nothing to ke
       state: { nodes: { hook: hide } },
       steps: [
         { name: "Arrive", title: "A write that was authenticated and authorized",
-          body: ["<code>kubectl apply</code> sends a Deployment <code>hive</code> to the Namespace <code>policy-lab</code>. It has no <code>env</code> label.", "The user is known and RBAC allows the create. Now admission looks at the <b>content</b>.", "The book: both types \"only apply to requests attempting to modify the state of the cluster. Read requests are not subjected to admission control.\""],
+          body: ["<code>kubectl apply</code> sends a Deployment <code>hive</code> to the Namespace <code>policy-lab</code>. It has no <code>env</code> label.", "The user is known and RBAC allows the create. Now admission looks at the <b>content</b>.", "Admission runs because this request wants to change something. A read would have gone straight through."],
           changes: [["+", "a CREATE request for <code>policy-lab/hive</code>"]],
           metrics: nums("–", "authZ", "–", "no"), detail: DETAIL[0],
           state: { focus: ["kubectl", "gate"], nodes: { gate: { badge: "allowed", badgeTone: "actual" } },
             cycle: 6, flows: [{ wire: "k-gate", packet: "req", once: true, period: 1.5 }] } },
         { name: "Built-in", title: "Mutating, part 1: the built-in plugins",
-          body: ["\"Mutating controllers always run first.\" First come the plugins compiled into the API server.", "They fill in what Kubernetes itself needs: a ServiceAccount and its token volume on Pods, default tolerations, the default StorageClass on a PVC.", "For this Deployment they have nothing to add. For each Pod it creates later, they will."],
+          body: ["Mutation comes before validation, always. First the plugins compiled into the API server.", "They fill in what Kubernetes itself needs: a ServiceAccount and its token volume on Pods, default tolerations, the default StorageClass on a PVC.", "For this Deployment they have nothing to add. For each Pod it creates later, they will."],
           changes: [["~", "nothing changed in this object"]],
           metrics: nums("–", "mutating", "–", "no"), detail: DETAIL[1],
           state: { focus: ["gate", "mutb"], nodes: { mutb: { badge: "nothing to add", badgeTone: "plumbing" } }, wires: { "gate-mutb": { label: "writes only", narrow: { label: "" } } },
             cycle: 6, flows: [{ wire: "gate-mutb", packet: "req", once: true, period: 1.2 }] } },
         { name: "Policy", title: "Mutating, part 2: your policies and webhooks",
-          body: ["Then your own mutations: MutatingAdmissionPolicies (inside the API server) and mutating webhooks (your service).", "The policy <code>add-env-label</code> matches Deployments in this Namespace and sees no <code>env</code> label. It adds <code>env=prod</code>.", "The book: a mutating controller \"can check new and updated objects for the presence of the label and add it if it doesn't exist\"."],
+          body: ["Then your own mutations: MutatingAdmissionPolicies (inside the API server) and mutating webhooks (your service).", "The policy <code>add-env-label</code> matches Deployments in this Namespace and sees no <code>env</code> label. It adds <code>env=prod</code>.", "Only a mutating controller can do this: it may change the object."],
           changes: [["+", "label <code>env=prod</code>"]],
           metrics: nums("prod", "mutating", "–", "no"), detail: DETAIL[2],
           state: { focus: ["mutb", "mutp"], nodes: { mutp: { badge: "+ env=prod", badgeTone: "controller" } },
@@ -575,7 +602,7 @@ ${S("sys", "3. or express the rule as a ValidatingAdmissionPolicy: nothing to ke
           state: { focus: ["mutp", "schema"], nodes: { schema: { badge: "valid", badgeTone: "actual" } },
             cycle: 6, flows: [{ wire: "mutp-schema", packet: "chg", once: true, period: 1.2 }] } },
         { name: "Validate", title: "Validating: every controller must approve",
-          body: ["Validating controllers see the <b>final</b> object and may only accept or reject.", "The quota plugin approves. The policy <code>require-env-label</code> finds the label that the mutation just added, and approves.", "\"All admission controllers must approve a request before it runs on the cluster.\""],
+          body: ["Validating controllers see the <b>final</b> object and may only accept or reject.", "The quota plugin approves. The policy <code>require-env-label</code> finds the label that the mutation just added, and approves.", "Every controller has said yes. One no would have stopped the request."],
           changes: [["~", "approved by every validating controller"]],
           metrics: nums("prod", "validating", "–", "no"), detail: DETAIL[4],
           state: { focus: ["schema", "val"], nodes: { val: { badge: "all approve", badgeTone: "actual" } },
@@ -587,7 +614,7 @@ ${S("sys", "3. or express the rule as a ValidatingAdmissionPolicy: nothing to ke
           state: { focus: ["val", "etcd", "kubectl", "gate"], nodes: { etcd: { badge: "hive · env=prod", badgeTone: "actual" } }, wires: { "val-etcd": { label: "write", narrow: { label: "" } }, "k-gate": { label: "201 Created", narrow: { label: "" } } },
             cycle: 7, flows: [{ wire: "val-etcd", packet: "ok", once: true, period: 1.2 }, { wire: "-k-gate", packet: "ok", once: true, delay: 1.4, period: 1.5 }] } },
         { name: "Refused", tag: "problem", title: "Break it: only the validating policy exists",
-          body: ["Take the mutating policy away. The next Deployment without the label reaches validation unchanged.", "The book: \"a validating controller can only reject the request if the label doesn't exist.\" It does.", "The request ends here. Nothing is stored, and no other controller is asked."],
+          body: ["Take the mutating policy away. The next Deployment without the label reaches validation unchanged.", "A validating controller cannot add the label. It can only refuse, and it does.", "The request ends here. Nothing is stored, and no other controller is asked."],
           changes: [["!", "<code>ValidatingAdmissionPolicy 'require-env-label' … denied request</code>"]],
           metrics: nums(bad("missing"), bad("validating"), bad("denied"), "no"), detail: DETAIL[6],
           state: { focus: ["kubectl", "gate", "mutp", "val"], nodes: { mutp: { badge: "no policy", badgeTone: "plumbing" }, val: { tone: "fail", badge: "no env label: reject", badgeTone: "fail" } }, wires: { "k-gate": { tone: "fail", label: "denied", narrow: { label: "" } } },

@@ -64,16 +64,16 @@
     <p class="muted small">The numbers in the Pod <code>web</code> are the book's snippet. The picture imagines a worker node with 4 CPUs and 8 GiB of its own. <b>A kind node is a container:</b> every kind node reports the whole host's CPUs and memory as its own, so on kind the scheduler's arithmetic is the same but the "nodes" share one real machine.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>Requests: for the scheduler</h4><p>The book: "Requests are minimum values." The scheduler adds up the requests of all containers in the Pod and looks for a node with that much unrequested room.</p></div>
-    <div class="card"><h4>Limits: for the kernel</h4><p>"Limits are maximum values." The kubelet hands them to the container runtime, which writes them into the container's cgroup. From then on the kernel enforces them, without asking Kubernetes.</p></div>
-    <div class="card"><h4>Between the two</h4><p>"It's allowed to use more if the node has additional available resources, but it's never allowed to use more than what you specify in its limits." That zone is called bursting.</p></div>
+    <div class="card"><h4>Requests: for the scheduler</h4><p>A request says: at least this much. The scheduler adds up the requests of all containers in the Pod and looks for a node with that much unrequested room.</p></div>
+    <div class="card"><h4>Limits: for the kernel</h4><p>A limit says: never more than this. The kubelet hands them to the container runtime, which writes them into the container's cgroup. From then on the kernel enforces them, without asking Kubernetes.</p></div>
+    <div class="card"><h4>Between the two</h4><p>When the node has something to spare, the container may take more than it asked for. The limit is where this ends. That zone is called bursting.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 2 -->
   <h2 id="why">2. Real-world why</h2>
   <div class="grid">
     <div class="card"><h4>The problem</h4><p>A node is a shared machine. Without numbers the scheduler packs Pods blind, one leaking container eats all the memory, and the kernel's out-of-memory killer picks victims you did not choose, possibly the kubelet's neighbors.</p></div>
-    <div class="card"><h4>Why it was built</h4><p>Requests make placement a calculation instead of a guess. Limits turn "one bad container" into "one container restarted". The book: "every Pod should use them… If you don't specify them, the scheduler cannot know what resources a Pod requires and may schedule it to a node with insufficient resources."</p></div>
+    <div class="card"><h4>Why it was built</h4><p>Requests make placement a calculation instead of a guess. Limits turn "one bad container" into "one container restarted". The book wants requests on every Pod: without them the scheduler does not know what a Pod needs, and may put it on a node that is too small.</p></div>
     <div class="card"><h4>Where you meet it</h4><p><code>Pending</code> with "Insufficient cpu". <code>OOMKilled</code> and exit code 137. An API that is slow for no visible reason (throttling). <code>Evicted</code> Pods after a busy night. The cloud bill: nodes are bought to fit <b>requests</b>.</p></div>
   </div>
 
@@ -84,7 +84,7 @@
   <span class="k">requests</span>:             <span class="cm"># minimums for scheduling</span>
     <span class="k">cpu</span>: 0.5
     <span class="k">memory</span>: 256Mi
-  <span class="k">limits</span>:               <span class="cm"># maximums for the kubelet to cap</span>
+  <span class="k">limits</span>:               <span class="cm"># the ceiling, enforced on the node</span>
     <span class="k">cpu</span>: 1.0
     <span class="k">memory</span>: 512Mi</pre>
   <div class="table-scroll">
@@ -98,9 +98,9 @@
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>The Pod's request = the sum</h4><p>The book: "For multi-container Pods, the scheduler combines the requests for all containers and finds a node with enough resources to satisfy the full Pod." Init containers run one after another, so for them the largest single one counts if it is bigger than the sum of the app containers (<a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>).</p></div>
-    <div class="card"><h4>Limits only → requests copied</h4><p>The book: "Kubernetes automatically sets requests to match limits if you only specify limits." That is why its <code>pod.yml</code>, which has only limits, shows requests in <code>kubectl describe</code> (<a href="../02-workloads/02-03-pod-manifests.html">02-03</a>). The other way round nothing is copied: requests only = no limit.</p></div>
-    <div class="card"><h4>No room anywhere</h4><p>The book: "If it can't find a suitable node, it marks the Pod as pending, and the cluster autoscaler will attempt to provision a new cluster node." Only where a cluster autoscaler runs (<a href="07-03-autoscaling.html">07-03</a>). On kind the Pod stays Pending.</p></div>
+    <div class="card"><h4>The Pod's request = the sum</h4><p>A Pod goes to one node as a whole. So the scheduler adds up what its containers ask for and needs a node with room for all of it. Init containers run one after another, so for them the largest single one counts if it is bigger than the sum of the app containers (<a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>).</p></div>
+    <div class="card"><h4>Limits only → requests copied</h4><p>If you write only a limit, Kubernetes uses the same number as the request. That is why its <code>pod.yml</code>, which has only limits, shows requests in <code>kubectl describe</code> (<a href="../02-workloads/02-03-pod-manifests.html">02-03</a>). The other way round nothing is copied: requests only = no limit.</p></div>
+    <div class="card"><h4>No room anywhere</h4><p>The Pod stays Pending. A cluster autoscaler may then try to add a node. Only where a cluster autoscaler runs (<a href="07-03-autoscaling.html">07-03</a>). On kind the Pod stays Pending.</p></div>
   </div>
   <div class="grid">
     <div class="card comp c-spec">
@@ -154,9 +154,9 @@
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>The book; more exactly</h4><p>The book: "the kubelet reserves the requested CPU and memory, guaranteeing the resources will be there when needed." The reservation is arithmetic, not a fence: nothing is set aside physically. It holds because the scheduler never lets the requests on a node add up to more than the node's allocatable (<a href="../01-big-picture/01-02-architecture.html#allocatable">01-02</a>).</p></div>
+    <div class="card"><h4>The book; more exactly</h4><p>In the book, the kubelet puts the requested CPU and memory aside, so the container can count on them. The reservation is arithmetic, not a fence: nothing is set aside physically. It holds because the scheduler never lets the requests on a node add up to more than the node's allocatable (<a href="../01-big-picture/01-02-architecture.html#allocatable">01-02</a>).</p></div>
     <div class="card"><h4>The scheduler never measures</h4><p>A node at 5 % real CPU use can be "full" (all of it requested) and a node at 100 % can look empty (nobody set requests). <code>kubectl describe node</code> shows the bookkeeping under <b>Allocated resources</b>; <code>kubectl top node</code> shows the reality.</p></div>
-    <div class="card"><h4>cgroup v2</h4><p>The file names are cgroup v2's. cgroup v1 is deprecated in Kubernetes since 1.35 (<a href="../00-containers/00-03-namespaces-cgroups.html#memory-max">00-03</a>). The book: "Most runtimes will also enforce resource limits, but how each runtime implements this can vary": a VM-based runtime sizes the VM instead.</p></div>
+    <div class="card"><h4>cgroup v2</h4><p>The file names are cgroup v2's. cgroup v1 is deprecated in Kubernetes since 1.35 (<a href="../00-containers/00-03-namespaces-cgroups.html#memory-max">00-03</a>). Other runtimes may enforce a limit in another way: a VM-based runtime sizes the VM instead.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 6 -->
@@ -244,7 +244,7 @@
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="resize">9. Changing the numbers on a running Pod</h2>
-  <div class="book-vs"><b>The book; today</b> The book (page 74): the Vertical Pod Autoscaler must "delete the existing Pod and replace it with a new one every time it scales the Pods resources… work is underway to enable in place updates to live Pods."
+  <div class="book-vs"><b>The book; today</b> The book (page 74): the Vertical Pod Autoscaler cannot change a running Pod. For every new size it deletes the Pod and starts another; a way without that was still being built.
     That work is finished: <b>in-place Pod resize</b> is stable since Kubernetes 1.35. Lesson <a href="../02-workloads/02-04-pod-lifecycle-exec.html#resize">02-04</a> has the full walk-through; the short form:</div>
   <pre class="code"><span class="pr">$ </span>kubectl patch pod web --subresource resize --patch \
     '{"spec":{"containers":[{"name":"app","resources":{"limits":{"cpu":"2"}}}]}}'
@@ -514,7 +514,7 @@ ${S("sys", "sum of memory requests on the node ≤ allocatable → no pressure b
       state: { nodes: withQos({}) },
       steps: [
         { name: "Spec", title: "Two pairs of numbers per container",
-          body: ["The Pod <code>web</code> has one container with the book's snippet: requests <code>cpu: 0.5</code>, <code>memory: 256Mi</code>; limits <code>cpu: 1.0</code>, <code>memory: 512Mi</code>.", "Requests are \"minimums for scheduling\". Limits are \"maximums for the kubelet to cap\".", "Two readers will use them, at two different moments."],
+          body: ["The Pod <code>web</code> has one container with the book's snippet: requests <code>cpu: 0.5</code>, <code>memory: 256Mi</code>; limits <code>cpu: 1.0</code>, <code>memory: 512Mi</code>.", "Requests are for the scheduler: this much must be free. Limits are for the node: no more than this.", "Two readers will use them, at two different moments."],
           changes: [["+", "Pod <code>web</code>: request 0.5 CPU / 256Mi, limit 1 CPU / 512Mi"]],
           metrics: nums("–", "–", "–", 0), detail: DETAIL[0],
           state: { focus: ["spec", "sched"], nodes: withQos({ web: { hidden: true } }), groups: { pweb: { hidden: true } }, wires: { "s-sc": { label: "new Pod", narrow: { label: "" } } },
@@ -534,7 +534,7 @@ ${S("sys", "sum of memory requests on the node ≤ allocatable → no pressure b
             wires: { "k-kn": { label: "limits", narrow: { label: "" } }, "kn-web": { label: "caps", narrow: { label: "" } } },
             flows: [{ path: ["k-kn", "kn-web"], packet: "sys", once: true, period: 2 }], cycle: 5 } },
         { name: "Burst", title: "Above the request, below the limit",
-          body: ["Traffic arrives. The app uses 0.8 CPU and 300Mi.", "That is more than it requested and less than its limits: fine, as long as the node has spare.", "The book: \"it's allowed to use more if the node has additional available resources\"."],
+          body: ["Traffic arrives. The app uses 0.8 CPU and 300Mi.", "That is more than it requested and less than its limits: fine, as long as the node has spare.", "That is bursting: use what nobody else needs right now."],
           changes: [["~", "CPU 0.1 → 0.8 (request 0.5, limit 1.0)"]],
           metrics: nums("0.8", "300Mi", "0 %", 0), detail: DETAIL[3],
           state: { focus: ["kernel", "web"], nodes: withQos({ web: { bar: 0.59, barText: "300 of 512Mi", badge: "bursting", badgeTone: "actual" } }),

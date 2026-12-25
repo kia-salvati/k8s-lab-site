@@ -52,7 +52,7 @@
     <span class="chip c-svcnet">Service (ClusterIP)</span>
     <span class="chip c-fail">failure (only where something is wrong)</span>
   </div>
-  <p class="muted small">This lesson covers clusters that use containerd, as the book's section does ("Other ways to run Wasm apps on Kubernetes exist"; see <a href="#alternatives">alternatives</a>). Lesson <a href="06-03-wasm-hands-on.html">06-03</a> does all of it for real.</p>
+  <p class="muted small">This lesson covers clusters that use containerd, as the book's section does (there are other ways: see <a href="#alternatives">alternatives</a>). Lesson <a href="06-03-wasm-hands-on.html">06-03</a> does all of it for real.</p>
 
   <!-- ─────────────────────────────── 1 -->
   <h2 id="shim-flow">1. See it: from Pod spec to a running Wasm app</h2>
@@ -61,7 +61,7 @@
     <p class="muted small">Names are the book's: RuntimeClass <code>rc-spin</code>, handler <code>spin</code>, label <code>wasm=yes</code>. The cluster in the picture is mixed on purpose: Worker 2 has a Wasm shim, Worker 1 does not. Shim file names are today's (<code>-v2</code>); the book prints <code>containerd-shim-spin-v1</code>.</p>
   </div>
   <div class="grid">
-    <div class="card"><h4>Kubernetes stops at containerd</h4><p>The kubelet speaks the CRI (lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>) to containerd and never sees what is below. The book: "everything below containerd is hidden from Kubernetes." That is the seam where Wasm goes in.</p></div>
+    <div class="card"><h4>Kubernetes stops at containerd</h4><p>The kubelet speaks the CRI (lesson <a href="../01-big-picture/01-02-architecture.html">01-02</a>) to containerd and never sees what is below. Kubernetes does not know what is down there. That is the seam where Wasm goes in.</p></div>
     <div class="card"><h4>A handler is just a name</h4><p>containerd's config maps handler names to shims. <code>runc</code> is the default. Add <code>spin</code> and containerd can start Pods two ways.</p></div>
     <div class="card"><h4>A RuntimeClass publishes the name</h4><p>The cluster-wide object says: "handler <code>spin</code> exists, on nodes labeled like this." A Pod picks it with one line: <code>runtimeClassName</code>.</p></div>
   </div>
@@ -90,9 +90,9 @@
   <div class="table-scroll">
     <table class="fields">
       <tr><th>Inside a Wasm shim</th><th>What it is</th><th>The book's examples; today</th></tr>
-      <tr id="runwasi"><td>runwasi</td><td>A Rust library, a containerd sub-project, that implements containerd's shim side: "Facilitates running Wasm / WASI workloads managed by containerd". The book: "The code to interface with containerd is always runwasi."</td>
+      <tr id="runwasi"><td>runwasi</td><td>A Rust library, a containerd sub-project, that implements containerd's shim side: "Facilitates running Wasm / WASI workloads managed by containerd". In every Wasm shim, this is the part that talks to containerd.</td>
         <td>Same today. runwasi also ships shims of its own for plain Wasm runtimes (Wasmtime, WasmEdge, Wasmer).</td></tr>
-      <tr><td>an embedded Wasm runtime</td><td>"creates the Wasm host and executes the Wasm app, while runwasi keeps containerd in the loop."</td>
+      <tr><td>an embedded Wasm runtime</td><td>the part that runs the app: it makes a Wasm host and starts the code in it. runwasi meanwhile reports to containerd.</td>
         <td>The book: the Spin shim = runwasi + the Spin runtime; the Slight shim = runwasi + Slight. Today: the Spin shim is maintained (it embeds Spin 4); the Slight, Lunatic and WWS shims are not.</td></tr>
     </table>
   </div>
@@ -102,7 +102,7 @@
     <span class="eq"><code>runtime_type = "io.containerd.spin.v2"</code> → containerd runs <code>containerd-shim-spin-v2</code> from its PATH</span>
   </div>
   <p class="muted small">containerd demands the prefix, the runtime's name and a version. It builds the file name from the last two parts of <code>runtime_type</code> and looks for it on the PATH (<code>/usr/local/bin</code>, <code>/bin</code> …). A shim that is on the disk but not in the config, or in the config but not on the disk, cannot be used.</p>
-  <div class="book-vs"><b>The book; today</b> The book: "the Spin shim must be called <code>containerd-shim-spin-v1</code>", from the repository <code>deislabs/containerd-wasm-shims</code>. Today that repository is archived. The Spin shim lives at <code>spinframework/containerd-shim-spin</code>, the file is <code>containerd-shim-spin-<b>v2</b></code> and the type <code>io.containerd.spin.v2</code>.
+  <div class="book-vs"><b>The book; today</b> In the book, the Spin shim has the name <code>containerd-shim-spin-v1</code> and comes from the repository <code>deislabs/containerd-wasm-shims</code>. Today that repository is archived. The Spin shim lives at <code>spinframework/containerd-shim-spin</code>, the file is <code>containerd-shim-spin-<b>v2</b></code> and the type <code>io.containerd.spin.v2</code>.
     (The book's own output on page 137 already shows <code>.v2</code> in the active configuration.)</div>
 
   <!-- ─────────────────────────────── 4 -->
@@ -147,15 +147,15 @@
   <h3 id="workflow">The workflow, and what happens at deploy time</h3>
   <div class="grid">
     <div class="card"><h4>The book's seven steps</h4><ol>
-      <li>Write the app and compile it as a Wasm binary.</li>
-      <li>Package the binary as an OCI image and store it in an OCI registry.</li>
-      <li>Install a Wasm shim on at least one cluster node.</li>
-      <li>Create a RuntimeClass that specifies the Wasm shim.</li>
-      <li>Create a Pod for the Wasm app (the image from step 2).</li>
+      <li>Write the app and build it with Wasm as the target.</li>
+      <li>Put the binary into an OCI image and push that to a registry.</li>
+      <li>Give one node or more a Wasm shim.</li>
+      <li>Write a RuntimeClass whose handler is that shim.</li>
+      <li>Write a Pod that uses the image from step 2 and that RuntimeClass.</li>
       <li>Reference the RuntimeClass in the Pod.</li>
       <li>Deploy the Pod to Kubernetes.</li></ol></div>
     <div class="card"><h4>Then, in the cluster</h4><ol>
-      <li>The Pod is scheduled to a node matching the node selector in the RuntimeClass.</li>
+      <li>The scheduler picks a node that fits the RuntimeClass's node selector.</li>
       <li>The kubelet on that node passes the work to containerd, with the shim info (the handler) from the RuntimeClass.</li>
       <li>containerd starts the app using the shim the RuntimeClass asked for.</li></ol>
       <p class="muted small">Scene steps 7 and 8.</p></div>
@@ -164,7 +164,7 @@
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="today">5. Today: SpinKube, and the alternatives</h2>
-  <div class="book-vs"><b>The book; today</b> The book (early 2024): shims from Deis Labs, installed by a special node image, "See the Kwasm project if you need to add Wasm support to an existing cluster." Today: Spin and <b>SpinKube</b> are CNCF Sandbox projects (since January 2025).
+  <div class="book-vs"><b>The book; today</b> The book (early 2024): shims from Deis Labs, installed by a special node image; for a cluster that already exists, it points to the Kwasm project. Today: Spin and <b>SpinKube</b> are CNCF Sandbox projects (since January 2025).
     Kwasm's job is done by SpinKube's <b>runtime-class-manager</b>, which its README calls "the spiritual successor to the kwasm-operator". What the book teaches (shim, handler, RuntimeClass, <code>runtimeClassName</code>) is unchanged and is exactly what SpinKube automates.</div>
   <div class="table-scroll" id="spinkube">
     <table class="fields">
@@ -187,7 +187,7 @@
   <p class="muted small">SpinKube's own sample (<code>config/samples/simple.yaml</code>), shown to read. <code>image</code>: an OCI reference to a Spin app. <code>replicas</code>: as in a Deployment (leave it out when <code>enableAutoscaling: true</code> hands the count to an autoscaler). <code>executor</code>: the name of a SpinAppExecutor. Status: <code>readyReplicas</code> and the conditions <code>Available</code> and <code>Progressing</code>.
     The API version is <code>v1alpha1</code>: it may still change. Its RuntimeClass is named <code>wasmtime-spin-v2</code> with the same handler, <code>spin</code>.</p>
   <div class="grid" id="alternatives">
-    <div class="card"><h4>Alternative: crun</h4><p>The book: "One alternative is using crun instead of containerd." More exactly: <code>crun</code> is a low-level runtime like runc, and it can be built to hand <code>.wasm</code> entry points to an embedded Wasm runtime. The Wasm support then sits one level lower, in place of runc, on containerd or CRI-O nodes.</p></div>
+    <div class="card"><h4>Alternative: crun</h4><p>The book names crun as a replacement for containerd. More exactly: <code>crun</code> is a low-level runtime like runc, and it can be built to hand <code>.wasm</code> entry points to an embedded Wasm runtime. The Wasm support then sits one level lower, in place of runc, on containerd or CRI-O nodes.</p></div>
     <div class="card"><h4>Alternative: managed node pools</h4><p>Some cloud providers offer nodes with Wasm shims already installed, or document SpinKube on their service. You still create or receive a RuntimeClass and name it in your Pods.</p></div>
     <div class="card"><h4>Kwasm</h4><p>The project the book points to for existing clusters: an operator that installed Wasm shims on annotated nodes. Succeeded by runtime-class-manager; its README says Kwasm had limitations that made it hard to use in production.</p></div>
   </div>
@@ -195,7 +195,7 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>Is there still a container?</h4><p>A minimal one. The Pod still gets its sandbox: network namespace, Pod IP, cgroup. The Wasm app runs inside the shim's runtime within that. The book: "basically just namespaces and cgroups (no filesystem etc.)". So limits, Services and NetworkPolicies work as for any Pod.</p></div>
+    <div class="card"><h4>Is there still a container?</h4><p>A minimal one. The Pod still gets its sandbox: network namespace, Pod IP, cgroup. The Wasm app runs inside the shim's runtime within that. That container is little more than namespaces and cgroups. So limits, Services and NetworkPolicies work as for any Pod.</p></div>
     <div class="card"><h4>How does the scheduler know which nodes have the shim?</h4><p>It does not. It only compares labels. You (or runtime-class-manager) label the nodes that have the shim, and the RuntimeClass's <code>scheduling.nodeSelector</code> carries that label into every Pod of the class.</p></div>
     <div class="card"><h4>Why not put nodeSelector in every Pod?</h4><p>You could. Putting it in the RuntimeClass means one place to maintain, and nobody can forget it: choosing the runtime brings the right nodes with it.</p></div>
     <div class="card"><h4>Can one Pod mix Linux and Wasm containers?</h4><p><code>runtimeClassName</code> is one value for the whole Pod, so that depends on the handler. The book says it is "already possible"; whether a given shim also runs ordinary containers next to the Wasm app is the shim's feature, not Kubernetes'. Check its documentation.</p></div>
@@ -493,7 +493,7 @@ wasm-spin   1/1     ${S("ok", "Running")}   worker-2`,
           state: { focus: ["pod", "plain"], nodes: { ...OBJ, plain: { tone: "fail", badge: 'no runtime "spin"', badgeTone: "fail" } }, groups: { w1: { tone: "fail" } },
             wires: { "pod-plain": { hidden: false, tone: "fail", label: "scheduled" } }, flows: [{ wire: "pod-plain", packet: "work", count: 2, period: 2.2 }] } },
         { name: "Label", tag: "fix", title: "Fix: label the node, select it in the RuntimeClass",
-          body: ["Label the nodes that have the shim: <code>wasm=yes</code>. Add <code>scheduling.nodeSelector</code> with that label to the RuntimeClass.", "When a Pod of this class is created, the API server merges that selector into the Pod. The scheduler then only considers labeled nodes.", "Real clusters are mixed like this. The book: \"Kubernetes needs help scheduling workloads to nodes with the correct shims.\""],
+          body: ["Label the nodes that have the shim: <code>wasm=yes</code>. Add <code>scheduling.nodeSelector</code> with that label to the RuntimeClass.", "When a Pod of this class is created, the API server merges that selector into the Pod. The scheduler then only considers labeled nodes.", "Real clusters are mixed like this. The scheduler does not know which node has which shim: you have to tell it, with labels."],
           changes: [["+", "node label <code>wasm=yes</code> on worker-2"], ["+", "RuntimeClass: <code>scheduling.nodeSelector</code>"], ["~", "Node worker-1 → worker-2"]],
           metrics: nums("Pending", "spin", "worker-2"), detail: D.label,
           state: { focus: ["rc", "pod", "kubelet"], nodes: { ...OBJ, rc: { hidden: false, badge: "nodeSelector wasm=yes", badgeTone: "actual" } }, groups: { w2: { label: "Worker 2 · wasm=yes", lit: true, narrow: { label: "Worker 2 · wasm=yes" } } },
@@ -595,7 +595,7 @@ wasm-spin   1/1     ${S("ok", "Running")}   worker-2`,
         { label: "handler: spinn (a typo)", set: { handler: "spinn" }, step: 4, html: `<b>{status}</b>: {why}. The API server cannot check handler names: only the node knows them.` },
         { label: "runtimeClassName: rc-spni (no such class)", set: { name: "rc-spni", exists: 0 }, step: 4, html: `<b>{status}</b>: {why}. This one is caught early, before scheduling.` },
         { label: "no runtimeClassName at all", set: { name: "" }, step: 4, html: `<b>{status}</b>: {why}. Fine for a Linux image; for a Wasm image it is scene step 10.` },
-        { label: "every node has the shim, no scheduling", set: { selector: 0, shimOn: "all" }, step: 4, html: `<b>{status}</b> on any node. This is the book's k3d cluster: "every node can run Wasm apps, and no further work is needed". It labels a node anyway, to teach the mixed case.` },
+        { label: "every node has the shim, no scheduling", set: { selector: 0, shimOn: "all" }, step: 4, html: `<b>{status}</b> on any node. This is the book's k3d cluster: the shim is on every node, so nothing can go wrong. It labels a node anyway, to teach the mixed case.` },
       ],
       whatIfReset: "Back to rc-spin with a labeled node",
       whatIfHint: "Pick one. The red row is the lookup that fails; rows after it are not reached.",
