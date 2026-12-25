@@ -48,6 +48,34 @@
   <p class="lede">A Pod dies and takes its files with it. Real data must live <b>outside</b> the Pod, on a disk that Kubernetes creates on request, attaches to the right node, and mounts into the container.
     Three objects and one plugin do that work: a <b>claim</b>, a <b>volume</b>, a <b>class</b>, and a <b>CSI driver</b>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the three storage objects, who makes each one, and which of them live in a Namespace</li>
+      <li>Follow a claim from <code>Pending</code> to a mounted folder, and name the part that does each step</li>
+      <li>Decide which class a claim gets: a name, an empty string, or no line at all</li>
+      <li>Choose the access mode, the reclaim policy and the binding mode for a given app</li>
+      <li>Find out from <code>kubectl describe pvc</code> why a claim stays <code>Pending</code></li>
+      <li>Say what a claim does not give you: a backup, a shared disk, data that moves between clouds</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-01-pod-theory.html#pod-flow">02-01</a> a Pod is replaced, not repaired, and may land on another node</li>
+      <li><a href="../02-workloads/02-03-pod-manifests.html#pod-yml">02-03</a> a Pod's YAML: <code>spec</code>, containers</li>
+      <li><a href="../01-big-picture/01-02-architecture.html#control-plane">01-02</a> the API server, the controllers, the scheduler, the kubelet</li>
+      <li><a href="../00-containers/00-03-namespaces-cgroups.html">00-03</a> a container's own filesystem is gone with the container</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-volume">volume</a>: anything a Pod can mount as a folder</li>
+      <li><a href="../glossary.html#term-persistentvolumeclaim">PersistentVolumeClaim (PVC)</a>: a request for storage, then the ticket to it</li>
+      <li><a href="../glossary.html#term-persistentvolume">PersistentVolume (PV)</a>: the object that stands for one real disk</li>
+      <li><a href="../glossary.html#term-storageclass">StorageClass</a>: the recipe for new disks: which driver, which settings</li>
+      <li><a href="../glossary.html#term-csi">CSI</a>: the interface between Kubernetes and any storage system</li>
+      <li><a href="../glossary.html#term-dynamic-provisioning">dynamic provisioning</a>: the disk is made when a claim asks for it</li>
+      <li><a href="../glossary.html#term-access-mode">access mode</a>: how many nodes or Pods may mount the volume, and if they may write</li>
+      <li><a href="../glossary.html#term-reclaim-policy">reclaim policy</a>: what happens to the disk when the claim is deleted</li>
+      <li><a href="../glossary.html#term-volume-binding-mode">binding mode</a>: whether the disk is made at once, or when the first Pod needs it</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the Pod</span>
     <span class="chip c-spec">desired state: the claim (PVC)</span>
@@ -288,13 +316,6 @@
   <div class="grid">
     <div class="card"><h4>How do the claim and the volume find each other?</h4><p>Dynamic: the provisioner creates a PV with <code>claimRef</code> already pointing at the claim. Static: the PV controller looks for an <code>Available</code> PV with the same class, enough capacity and the wanted access modes, and binds the smallest that fits.
       A 50Gi claim may bind to a 100Gi PV; the claim then shows 100Gi.</p></div>
-    <div class="card"><h4>Why can't my Pod just name the disk?</h4><p>It could (old in-line volume types did exactly that), but then the Pod YAML holds a cloud disk ID and works in one place only.
-      With a claim, the same Pod YAML runs on GKE, on AWS and on kind; only the class differs.</p></div>
-    <div class="card"><h4>Where does the data live when the Pod moves?</h4><p>Still on the external volume. The new Pod uses the same claim; the attach/detach controller detaches the disk from the old node and attaches it to the new one.
-      Only possible if the new node can reach the disk: same zone for a cloud disk, the same node for node-local storage.</p></div>
-    <div class="card"><h4>What stops me from deleting a claim in use?</h4><p><b>Storage Object in Use Protection.</b> A PVC used by a Pod, and a PV bound to a PVC, are not removed at once: the delete waits (status <code>Terminating</code>, finalizer <code>kubernetes.io/pvc-protection</code>) until nothing uses them.</p></div>
-    <div class="card"><h4>How do several Pods share data?</h4><p>One claim on storage that supports RWX (a file share: NFS, Filestore, EFS, CephFS), named by every Pod. Or no shared volume at all: an object store or a database reached over the network.</p></div>
-    <div class="card"><h4>What does a Deployment with a PVC do?</h4><p>All its replicas share <b>one</b> claim. With RWO storage that works only while they sit on one node. One volume <b>per replica</b> is a StatefulSet's job (lesson <a href="04-05-statefulset-theory.html">04-05</a>).</p></div>
   </div>
   <div class="callout">
     <strong>What PVs and PVCs are NOT</strong>
@@ -302,6 +323,10 @@
     Not portable data: the claim YAML is portable, the bytes stay in one zone or on one node. Not a quota that is always enforced: whether a volume can grow past its size depends on the driver.
     And a StorageClass is not a controller: it is a stored recipe.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="hands-on">9. Hands-on: look at the storage layer of your cluster</h2>
@@ -800,6 +825,85 @@ ${S("sys", `$ kubectl delete pv ${PV}`)}      ${S("sys", "# then delete the disk
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "A Pod could name a cloud disk directly by its ID; old volume types did exactly that. What does the claim in between give you?", options: [
+      { text: "The same Pod YAML runs on any cluster; only the class differs", correct: true, explain: "A disk ID belongs to one cloud and one zone. A claim says \"50 GiB, read-write\", and the class of each cluster decides where that comes from: GKE, AWS or kind." },
+      { text: "The data itself can move to another cloud together with the YAML", explain: "The YAML is portable, the bytes are not. They stay on a disk in one zone, or on one node. Moving them is a job for a backup or a copy." },
+      { text: "The Pod starts faster, since the disk is always made beforehand", explain: "With dynamic provisioning the disk is made because the claim asks for it. With <code>WaitForFirstConsumer</code> that even happens only when the Pod is scheduled." },
+      { text: "The disk is safe from deletion, since the Pod can't reach its ID", explain: "The claim doesn't protect the disk. With the policy <code>Delete</code>, deleting the claim deletes the disk as well." },
+    ] },
+    { tag: "what", prompt: "Which part really creates the disk in the cloud, when a claim names the class <code>fast</code>?", options: [
+      { text: "The CSI driver, called by the provisioner in its controller Pod", correct: true, explain: "Step <a href='#provision-3'>3 of the scene</a>: the external-provisioner sees a claim for its driver and calls <code>CreateVolume</code>. The driver then talks to the cloud's API." },
+      { text: "The StorageClass, which starts the driver named in its settings", explain: "A StorageClass runs nothing. It is a stored recipe that others read: a driver's name and its parameters." },
+      { text: "The PV controller, which calls the cloud's API with the class", explain: "The PV controller matches and binds claims and volumes. It only notes the driver's name on the claim; it knows no cloud." },
+      { text: "The kubelet on the Pod's node, just before it mounts the disk", explain: "The kubelet comes in at the end (step 8), when the disk exists and is attached. It has the node plugin format and mount it." },
+    ] },
+    { tag: "where", prompt: "A claim is <code>Bound</code>, and the cloud console shows the new disk attached to the right node. But the Pod hangs, because the volume can't be mounted. Where do you look first?", options: [
+      { text: "At the driver's node plugin on that node: one Pod of its DaemonSet", correct: true, explain: "Creating and attaching worked, so the controller half did its job. Formatting and mounting is the node half, and it runs on every node." },
+      { text: "At the driver's controller plugin: the Pod with the provisioner in it", explain: "That half creates and attaches volumes. Both have already happened here: the disk exists and hangs on the node." },
+      { text: "At the PV controller in the controller manager on the control plane", explain: "It binds claim and volume, and that is done: the claim is <code>Bound</code>." },
+      { text: "At the scheduler, which has to pick a node that can reach the disk", explain: "The Pod already has a node; without one the disk couldn't have been attached to it." },
+    ] },
+    { tag: "where", prompt: "The claim <code>mypvc</code> stands in the Namespace <code>default</code> and is <code>Bound</code>. A Pod in the Namespace <code>shop</code> names it and stays <code>Pending</code>: <code>persistentvolumeclaim \"mypvc\" not found</code>. Why?", options: [
+      { text: "The Pod looks for the claim in <code>shop</code>, and claims belong to one Namespace", correct: true, explain: "PVCs are namespaced, and <code>claimName</code> always means the Pod's own Namespace. PVs and classes belong to the whole cluster. So create a claim in <code>shop</code>: it can use the same class." },
+      { text: "The volume behind it lies in <code>default</code>, and Pods from <code>shop</code> can't mount it", explain: "A PV lies in no Namespace at all, it belongs to the cluster. What the Pod doesn't find is the claim." },
+      { text: "The claim is <code>Bound</code> already, and a bound claim is hidden from other Pods", explain: "<code>Bound</code> means that it has its volume. Any Pod in <code>default</code> can use it." },
+      { text: "The class of the claim must also exist in <code>shop</code> before Pods can use it", explain: "A StorageClass is valid in the whole cluster. There is only one of each name, and every Namespace can use it." },
+    ] },
+    { tag: "how", prompt: "You leave out the line <code>storageClassName</code> in a claim. A colleague writes <code>storageClassName: \"\"</code>. The cluster has the default class <code>standard</code>. What do the two claims get?", options: [
+      { text: "Yours gets a volume from <code>standard</code>; the other waits for a hand-made PV", correct: true, explain: "A missing line means \"the default, please\". An empty string means \"no class, and I mean it\": dynamic provisioning is off for that claim. Try both in <a href='#which-class'>the class rule</a>." },
+      { text: "Both get a volume from <code>standard</code>, since neither of them names a class", explain: "That holds only for the missing line. The empty string is an answer of its own, and the default class isn't used." },
+      { text: "Both wait for a hand-made PV, since neither of them names a class", explain: "The missing line is filled in with the default class, so your claim is provisioned as usual." },
+      { text: "Yours is refused by the API server; the other gets one from <code>standard</code>", explain: "The field is optional, so nothing is refused. And the empty string is exactly what switches the default off." },
+    ] },
+    { tag: "scenario", prompt: "A Pod stays <code>Pending</code>. You look at its claim: <pre class='code'>$ kubectl get pvc uploads\nNAME      STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE\nuploads   Pending                                      premium        9m\n\nEvents:\n  Warning  ProvisioningFailed  persistentvolume-controller\n    storageclass.storage.k8s.io \"premium\" not found</pre> What is the way out?", options: [
+      { text: "Delete the claim, and create it again with the name of a class that exists", correct: true, explain: "A claim's spec can't be edited afterwards (only the size may grow). The other way: create a class called <code>premium</code>; the waiting claim then goes on by itself." },
+      { text: "Correct the class name in the claim with <code>kubectl edit pvc uploads</code>", explain: "The API server refuses that: the class name of a claim is fixed after creation, since the volume is made for exactly this request." },
+      { text: "Restart the CSI driver's Pods, so that they pick up the claim again", explain: "No driver has ever been asked. The driver's name stands in the class, and there is no such class." },
+      { text: "Delete the Pod, so that a new one triggers the provisioning again", explain: "The Pod only waits for the claim. A new Pod would wait for the same claim, and that one still names a missing class." },
+    ] },
+    { tag: "how", prompt: "A Pod with a claim on a cloud disk (RWO) dies with its node. Its replacement gets a node in the same zone. What happens to the data?", options: [
+      { text: "The disk is detached from the old node and attached to the new one", correct: true, explain: "The bytes were never on the node. The new Pod names the same claim, and the attach/detach controller moves the disk. This only works where the new node can reach it: for a cloud disk in the same zone." },
+      { text: "A new disk is made for the new Pod, and the data is copied over", explain: "Nothing is copied. A claim is bound to one PV, and that stands for one disk. The new Pod uses the same claim, so the same disk." },
+      { text: "The new Pod starts empty, since the old disk belonged to the old Pod", explain: "The disk belongs to the claim, not to a Pod. Only ephemeral volumes such as <code>emptyDir</code> die with their Pod." },
+      { text: "The new Pod reads the data over the network from the old node", explain: "The old node is dead, and no node ever serves its disks to another one here. The disk itself is attached to the new VM." },
+    ] },
+    { tag: "how", prompt: "Three Pods name the same claim, which was made as <code>ReadWriteOnce</code> on a cloud disk. The disk is attached to node 1. Two of the Pods are on node 1, one is on node 2. Who can use the volume?", options: [
+      { text: "The two on node 1; the third waits with a Multi-Attach error", correct: true, explain: "\"Once\" counts nodes, not Pods. The disk is attached to node 1, and there any number of Pods may mount it. Compare the modes under <a href='#access-modes'>access modes</a>." },
+      { text: "Only the first one on node 1; the other two have to wait", explain: "That is <code>ReadWriteOncePod</code>: one Pod in the whole cluster. <code>ReadWriteOnce</code> stops at the node." },
+      { text: "All three, but only the first one of them may write to it", explain: "No mode works like this. Several nodes that only read would be <code>ReadOnlyMany</code>, and then nobody writes." },
+      { text: "All three, as long as the app copes with several writers", explain: "That would be <code>ReadWriteMany</code>, and it needs storage that can do it. A cloud disk is a block device: one machine at a time." },
+    ] },
+    { tag: "scenario", prompt: "An upload app runs as a Deployment with 3 replicas on several nodes. All of them must read <b>and</b> write the same folder. A colleague plans one claim with <code>ReadWriteMany</code>, using the class for cloud SSD disks. What do you tell him?", options: [
+      { text: "Take a class for a file share instead: a block disk can't keep that promise", correct: true, explain: "One claim named by every Pod is right. But RWX has to be possible for the storage: NFS, Filestore, EFS or CephFS can do it, a cloud disk normally can't, and the claim would stay <code>Pending</code>. Or do without a shared folder: an object store or a database over the network." },
+      { text: "Take <code>ReadWriteOnce</code> instead: a Deployment gives each replica its own disk", explain: "All replicas of a Deployment share the one claim in the template. With RWO they work only while they all sit on one node. A disk for each replica is what a StatefulSet does (<a href='04-05-statefulset-theory.html'>04-05</a>), but then nothing is shared." },
+      { text: "Keep the plan: the mode in the claim makes the disk usable on all nodes", explain: "The mode is a wish, not a switch. The YAML can't teach a block device to be attached to several machines." },
+      { text: "Write three claims instead, and bind all of them to the same volume", explain: "A PV is bound to exactly one claim, and one volume has one PV. Sharing works through one claim that several Pods name." },
+    ] },
+    { tag: "how", prompt: "You type <code>kubectl delete pvc mypvc</code> while a Pod is still using the claim. The class has no <code>reclaimPolicy</code>. What happens?", options: [
+      { text: "The claim waits as <code>Terminating</code>; when the Pod is gone, the disk goes too", correct: true, explain: "The in-use protection holds the delete back with a finalizer, <code>kubernetes.io/pvc-protection</code> (a PV that is bound to a claim is protected in the same way). It only delays: with the default policy <code>Delete</code>, PV and disk are then removed." },
+      { text: "The delete is refused; you have to delete the Pod first and then try again", explain: "It isn't refused but accepted and put off. That is the trap: whoever deletes the Pod an hour later finishes the job without noticing." },
+      { text: "The claim and the disk are deleted at once, and the Pod gets write errors", explain: "Exactly this is what the protection prevents. Nothing is taken away under a running Pod." },
+      { text: "The claim is deleted at once, and the disk stays behind as a <code>Released</code> PV", explain: "This is what the policy <code>Retain</code> does, once no Pod uses the claim any more. For a dynamically made volume you must ask for it: the default is <code>Delete</code>." },
+    ] },
+    { tag: "why", prompt: "A cluster has nodes in three zones. The class has <code>volumeBindingMode: Immediate</code>. Now and then a new Pod with a new claim can't be scheduled, though two zones have plenty of room. Why?", options: [
+      { text: "The disk was made first, in a zone without room, and the Pod must follow it", correct: true, explain: "With <code>Immediate</code> the zone is chosen before anybody knows where the Pod fits. <code>WaitForFirstConsumer</code> turns the order round: first the node, then the disk in that node's zone." },
+      { text: "The disk is only made after the Pod is placed, and that often takes too long", explain: "That is the order of <code>WaitForFirstConsumer</code>. It avoids this problem, since the disk follows the Pod." },
+      { text: "The claim is bound at once, and a bound claim can't be used by a new Pod", explain: "Bound is what a claim has to be before it can be mounted. Any Pod in the Namespace may name it." },
+      { text: "The class makes one disk per zone, and the Pod has to wait for all three", explain: "One claim gets one volume, and a normal cloud disk lies in one zone." },
+    ] },
+    { tag: "notfor", prompt: "A team keeps its customer database on a claim whose class has <code>reclaimPolicy: Retain</code>. \"So we are covered,\" they say. Against which of these does the policy really help?", options: [
+      { text: "Somebody deletes the claim by mistake, and nobody notices until the next day", correct: true, explain: "The PV becomes <code>Released</code>, and the disk with its data stays. An admin can bring it back into use by hand." },
+      { text: "A faulty script overwrites the customer table with empty rows at night", explain: "The disk faithfully keeps the empty rows. Going back in time takes a snapshot or a backup." },
+      { text: "The zone with the disk burns down, and the disk can't be read any more", explain: "The policy only speaks about deleting the claim. The only copy still lies in one zone." },
+      { text: "The database fills the disk completely and can't write anything any longer", explain: "The policy knows nothing about space. Growing is another setting: <code>allowVolumeExpansion</code> in the class." },
+    ] },
+    { tag: "scenario", prompt: "You take over a cluster with one class, and it is the default. It sets only <code>provisioner</code> and <code>parameters</code>. A database will move in next week. Which fields of the class do you look at, and what do you change?",
+      hint: "Which fields are missing, and which default does each of them get? And what can be changed in a class that exists?",
+      reveal: "<b>The defaults decide here:</b> no <code>reclaimPolicy</code> means <code>Delete</code>, no <code>volumeBindingMode</code> means <code>Immediate</code>, no <code>allowVolumeExpansion</code> means <code>false</code>.<br><br><b>For a database I want the opposite three times:</b> <code>Retain</code>, so that a deleted claim doesn't take the data with it. <code>WaitForFirstConsumer</code>, so that the disk is made in the zone where the Pod runs. <code>allowVolumeExpansion: true</code>, since databases grow.<br><br><b>How:</b> the first two can't be changed in an existing class. So I create a second class with a name that says something, such as <code>db-fast-retain</code>, and the database's claim names it. The old class stays as it is, and so do the volumes made from it. For a volume that already exists, the policy can be changed on the PV itself with <code>kubectl patch pv</code>.<br><br><b>And beyond the class:</b> a backup. <code>Retain</code> keeps a disk, but it doesn't bring back overwritten data." },
+  ]);
 </script>
 </body>
 </html>

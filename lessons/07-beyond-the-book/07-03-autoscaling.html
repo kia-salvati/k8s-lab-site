@@ -48,6 +48,30 @@
   <p class="lede">You scaled a Deployment by hand in lesson <a href="../02-workloads/02-07-deployments-scale.html">02-07</a>. Autoscalers do it for you, from measurements. Three of them work on three different things:
     the <b>Horizontal Pod Autoscaler</b> changes how many Pods run, the <b>Vertical Pod Autoscaler</b> changes how big each Pod is, and a <b>node autoscaler</b> changes how many nodes the cluster has.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Choose the autoscaler for a need: more Pods, bigger Pods or more nodes</li>
+      <li>Calculate how many Pods an HPA will ask for, with tolerance, minimum and maximum</li>
+      <li>Find out why an HPA shows <code>&lt;unknown&gt;</code> and does nothing</li>
+      <li>Read <code>behavior</code> and say how fast the number of Pods rises and falls</li>
+      <li>Choose a mode for a VPA, and combine it safely with an HPA</li>
+      <li>Tell what makes a node autoscaler add a node, and what doesn't</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="07-02-resources-qos.html#requests-limits">07-02</a> requests and limits: every autoscaler calculates with them</li>
+      <li><a href="07-01-probes-lifecycle.html">07-01</a> readiness: a new Pod helps only when it is Ready</li>
+      <li><a href="../02-workloads/02-07-deployments-scale.html">02-07</a> scaling a Deployment by hand</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#three-words">01-03</a> the reconcile loop</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-hpa">HPA</a>: changes the number of Pods, following a measurement</li>
+      <li><a href="../glossary.html#term-metrics-server">metrics-server</a>: collects the current CPU and memory use from all kubelets</li>
+      <li><a href="../glossary.html#term-vpa">VPA</a>: recommends or sets the requests of Pods</li>
+      <li><a href="../glossary.html#term-cluster-autoscaler">Cluster Autoscaler</a>: adds nodes for Pods that find no room, and removes idle ones</li>
+      <li><a href="#behavior">stabilization window</a>: how long the HPA looks back before it follows a falling load</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-controller">controllers: HPA, VPA, Cluster Autoscaler, Karpenter</span>
     <span class="chip c-spec">desired state: targets, replicas</span>
@@ -281,17 +305,17 @@ k8s-lab-worker2         38m          0%       295Mi           1%</span></pre>
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How fast does an HPA react?</h4><p>Count the chain: metrics-server's 15 s, the HPA's 15 s, image pull, startup, the readiness probe. One to two minutes is normal. A new node adds minutes more. Autoscaling follows trends; it does not catch spikes.</p></div>
-    <div class="card"><h4>Why did it not scale down?</h4><p>The 300-second stabilization window; or the ratio is inside the 10 % tolerance; or <code>minReplicas</code>; or some Pods have no metrics and are counted at 100 %.</p></div>
     <div class="card"><h4>Where do I see what it thinks?</h4><p><code>kubectl get hpa</code> (TARGETS, REPLICAS) and <code>kubectl describe hpa web</code>: the conditions <code>AbleToScale</code>, <code>ScalingActive</code>, <code>ScalingLimited</code>, and events like <code>SuccessfulRescale</code>.</p></div>
-    <div class="card"><h4>Can an HPA scale to zero?</h4><p>Not on CPU: with no Pods there is nothing to measure. Only for object and external metrics, behind a feature gate. KEDA is the usual answer.</p></div>
     <div class="card"><h4>Does it work for StatefulSets?</h4><p>Yes, mechanically. Whether your database copes with members coming and going is another question (<a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a>).</p></div>
-    <div class="card"><h4>What does it not fix?</h4><p>A slow database behind the Pods. More Pods then mean more connections to the thing that is already struggling.</p></div>
   </div>
   <div class="callout">
     <strong>What autoscaling is NOT</strong>
     Not instant. Not capacity planning: <code>maxReplicas</code>, quotas and the node autoscaler's limits are still your decisions. Not a cure for missing requests: all three autoscalers reason from them. And the HPA is not load balancing: it changes how many Pods exist; the Service spreads the traffic.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: an HPA under load</h2>
@@ -669,6 +693,91 @@ ${S("sys", "later: the node autoscaler finds a node it can empty, drains it, del
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Three teams, three wishes. A: \"At noon we need more copies of the shop.\" B: \"We never know which requests our one database Pod should have.\" C: \"Our new Pods stay <code>Pending</code>, the nodes are full.\" Who gets what?", options: [
+      { text: "A gets an HPA, B gets a VPA, and C gets a node autoscaler", correct: true, explain: "More Pods, better sized Pods, more nodes: three different things that can grow. The VPA can begin with advice only (<code>Off</code>), which suits a database well." },
+      { text: "A gets an HPA, B gets a node autoscaler, and C gets a VPA", explain: "A larger number of nodes doesn't tell B what the Pod needs. And a VPA for C would change the size of Pods, but it creates no room for them." },
+      { text: "A gets a VPA, B gets an HPA, and C gets a node autoscaler", explain: "The V stands for vertical: a bigger Pod. More copies are horizontal, and that is the HPA. A second copy of the database wouldn't tell B which requests are right." },
+      { text: "A gets a node autoscaler, B gets a VPA, and C gets an HPA", explain: "A node by itself brings no new copies. And an HPA would only give C still more Pods that find no room." },
+    ] },
+    { tag: "how", prompt: "An HPA has the target 60% CPU, <code>minReplicas: 2</code> and <code>maxReplicas: 10</code>. 5 Pods are running, and on average they use 84% of their request. How many Pods will it ask for?", options: [
+      { text: "7, since 5 × 84 ÷ 60 is exactly 7", correct: true, explain: "The ratio is 1.4, clearly outside the ±10%. The same load on 7 Pods gives 5 × 84 ÷ 7 = 60%: right on target. Try other numbers in <a href='#formula'>the rule</a>." },
+      { text: "6, since the HPA adds one Pod and then measures again", explain: "It calculates the number that fits and goes there at once. By default it may double or add 4 Pods within 15 seconds." },
+      { text: "8, since 7 is needed and one is added for safety", explain: "Rounding up is the only extra, and 7 is already a whole number. If you want more room, choose a lower target." },
+      { text: "10, since above the target it goes straight to the maximum", explain: "The maximum is only a border. The HPA reaches it when the formula gives 10 or more." },
+    ] },
+    { tag: "how", prompt: "Same HPA: target 60%, and 5 Pods now use 65% on average. What does it do?", options: [
+      { text: "Nothing: the ratio of 1.08 lies within the tolerance of 10%", correct: true, explain: "Without the tolerance it would be ceil(5 × 1.08) = ceil(5.4) = 6. Small deviations are ignored, so that Pods don't come and go all the time." },
+      { text: "It asks for 6: 5 × 65 ÷ 60 gives 5.4, and that is rounded up", explain: "The calculation is right, but it isn't used: the HPA first checks whether the ratio is between 0.9 and 1.1." },
+      { text: "Nothing: 5.4 is rounded to the nearest number, and that is 5", explain: "It always rounds up. With 5 Pods at 67% the ratio is 1.12, and 5.6 would become 6." },
+      { text: "It waits: 65% has to hold for 300 seconds before it asks for 6", explain: "The 300 seconds are for scaling down. For scaling up the window is 0 by default." },
+    ] },
+    { tag: "scenario", prompt: "A new cluster on kind. The HPA was accepted without an error, but the load rises and nothing happens: <pre class='code'>NAME   REFERENCE        TARGETS              MINPODS   MAXPODS   REPLICAS\nweb    Deployment/web   cpu: &lt;unknown&gt;/50%   2         10        2\n\nScalingActive  False  FailedGetResourceMetric … unable to fetch metrics from\nresource metrics API: the server could not find the requested resource</pre> What is missing?", options: [
+      { text: "metrics-server: nobody in this cluster answers the question for CPU use", correct: true, explain: "The HPA controller is built in, but its numbers come from an add-on. On kind install it with <code>--kubelet-insecure-tls</code>, since the kubelets' certificates are self-signed there. See <a href='#scale-5'>step 5</a>." },
+      { text: "The CPU request: without it, the HPA can't form a percentage", explain: "That gives <code>&lt;unknown&gt;</code> too, but with another reason: <code>missing request for cpu in container …</code>. Always read the message, too." },
+      { text: "The HPA controller: it has to be installed in the cluster separately", explain: "It is part of <code>kube-controller-manager</code>. And who else would have written this condition?" },
+      { text: "The Service: the HPA counts the requests that come in through it", explain: "With <code>type: Resource</code> it looks at CPU or memory. Requests per second would be another kind of metric, with an adapter." },
+    ] },
+    { tag: "why", prompt: "Somebody doubles the CPU request of a Deployment from 200m to 400m, \"to be on the safe side\". The load stays the same, 1.8 CPUs for all Pods together. The HPA has the target 50% and enough room up to its maximum. What is the effect, and why?", options: [
+      { text: "Fewer Pods than before, since each may now use 200m and not only 100m", correct: true, explain: "1.8 CPUs ÷ 100m were 18 Pods, 1.8 ÷ 200m are 9. The HPA follows a percentage of the <i>request</i>. So whoever changes the request changes the HPA's behavior as well, without having touched it." },
+      { text: "More Pods than before, since each Pod now needs twice as much CPU", explain: "Each one <i>reserves</i> twice as much. The load doesn't grow because of that, and the load is what is measured." },
+      { text: "As many Pods as before, since the target and the load are still the same", explain: "The target is 50% of something, and just that something has been doubled." },
+      { text: "As many Pods as before, since the percentage refers to the CPU limit", explain: "It refers to the request. The limit doesn't appear in the calculation." },
+    ] },
+    { tag: "scenario", prompt: "Each time the team applies its files during the noon peak, the shop breaks down for a minute: from 8 Pods down to 2, then slowly up again. An HPA exists. What do you change?", options: [
+      { text: "Remove the line <code>replicas: 2</code> from the Deployment's file", correct: true, explain: "The HPA writes the number into the Deployment, and the file overwrites it at each apply. A field should have one owner. The HPA's lower border belongs in <code>minReplicas</code>. Do it in a quiet hour: with <code>kubectl apply</code>, the removed line falls back to its default of 1 once, and then the HPA raises it again." },
+      { text: "Set <code>replicas: 8</code> in the Deployment's file, as at noon", explain: "Then each apply at night starts 8 Pods, and at a higher peak it still removes some. The two keep fighting over the field." },
+      { text: "Raise the window for scaling down to 600 seconds", explain: "It slows down the HPA's own decisions. But here it isn't the HPA that removes the Pods; it brings them back." },
+      { text: "Raise <code>maxReplicas</code>, so that the HPA has more room at the peak", explain: "It had enough room, 8 were running. The number was overwritten from outside." },
+    ] },
+    { tag: "how", prompt: "3 Pods are running, and <code>behavior</code> has its default values. The load jumps, and the formula gives 20 Pods (the maximum is 30). How many can there be after the first 15 seconds?", options: [
+      { text: "7, since it may double or add 4, and the larger of the two counts", correct: true, explain: "3 × 2 = 6, and 3 + 4 = 7: <code>selectPolicy: Max</code> takes the 7. In the next 15 seconds 14 are possible, then 20 is reached. See <a href='#behavior'>the policies</a>." },
+      { text: "6, since it may at most double the number of Pods in 15 seconds", explain: "That is one of the two policies. With few Pods, the other one allows more: 4 additional Pods." },
+      { text: "4, since it adds one Pod and waits for the next measurement", explain: "It doesn't go in steps of one. It heads for the calculated number, as fast as the policies allow." },
+      { text: "20, since the stabilization window for scaling up is 0 seconds", explain: "A window of 0 means that it doesn't wait before it begins. How far it may go per 15 seconds is up to the policies." },
+    ] },
+    { tag: "scenario", prompt: "The load was gone two minutes ago, but <code>kubectl get hpa</code> still shows 9 Pods and <code>cpu: 8%/50%</code>. A colleague wants to delete the HPA because it \"hangs\". What do you tell him?", options: [
+      { text: "It waits on purpose: for 300 seconds, the highest recommendation counts", correct: true, explain: "So a short dip doesn't cost you Pods that you need again a minute later. If it stays at 9 for much longer, look for other reasons: the ratio is within the tolerance, <code>minReplicas</code> is reached, or Pods without metrics are counted at 100% of the target." },
+      { text: "It hangs, since scaling down begins 15 seconds after the load has gone", explain: "The HPA calculates every 15 seconds, right. But for the way down it looks back over a window of 5 minutes." },
+      { text: "It waits for the node autoscaler, which has to remove a node beforehand", explain: "The other way round: Pods go first, and only then may a node be empty enough to be removed." },
+      { text: "It never scales down: after a peak, you set the lower number by hand", explain: "It works in both directions with the same formula. Only the speeds differ." },
+    ] },
+    { tag: "why", prompt: "A VPA in the mode <code>Recreate</code> and an HPA with a CPU target both look after the same Deployment. Why does this end badly?", options: [
+      { text: "Both react to CPU use, and each one changes what the other one calculates with", correct: true, explain: "The VPA raises the request, so the percentage falls, so the HPA removes Pods, so the use per Pod rises, and round again. Safe: the VPA only for memory, or in <code>Off</code> mode, or the HPA on another metric." },
+      { text: "Both write to <code>spec.replicas</code>, and the one that comes later always wins", explain: "The VPA doesn't touch the number of Pods. It changes the requests." },
+      { text: "Both need metrics-server, and it can answer only one autoscaler at a time", explain: "It answers everybody who asks. Two readers are no problem." },
+      { text: "Both restart the Pods, so that at some time all of them could be gone", explain: "The HPA restarts nothing. It adds and removes Pods." },
+    ] },
+    { tag: "where", prompt: "You inherit 40 Deployments whose requests were guessed years ago. You want honest numbers, but no Pod may be restarted for it. What do you use?", options: [
+      { text: "A VPA with <code>updateMode: \"Off\"</code>, and read its recommendations", correct: true, explain: "It watches real use and writes a lower bound, a target and an upper bound into its status. You decide, and change the values with a normal rollout." },
+      { text: "A VPA with <code>updateMode: \"Recreate\"</code>, and read which values it sets", explain: "It evicts Pods whose values are far off. The numbers would come, and with them the restarts." },
+      { text: "An HPA with <code>averageUtilization: 100</code>, and read its TARGETS column", explain: "That gives a percentage of the guessed request at this moment, no history. And it changes the number of Pods as well." },
+      { text: "<code>kubectl top pods</code> once at noon, and take the numbers from there", explain: "metrics-server only knows the current value. One look isn't a basis for a request." },
+    ] },
+    { tag: "how", prompt: "The CPU graphs of all nodes show 95%, but no Pod is <code>Pending</code>. Does the Cluster Autoscaler add a node?", options: [
+      { text: "No: it only acts when Pods find no room, and it calculates with requests", correct: true, explain: "High use isn't a trigger. It would be one by a detour: the HPA wants more Pods, and the scheduler can't place them. See <a href='#scale-8'>steps 8 and 9</a>." },
+      { text: "Yes: above a border of 90% it adds one, so that the Pods get relief", explain: "It doesn't look at CPU graphs at all. And running Pods wouldn't move to the new node by themselves." },
+      { text: "No: it needs metrics-server on each node, and that measures only Pods", explain: "It needs no measurements. Its question is: would this waiting Pod fit if there were one more node?" },
+      { text: "Yes: it compares use with requests, and use is clearly higher here", explain: "Real use plays no part in it, just as with the scheduler." },
+    ] },
+    { tag: "what", prompt: "A service takes orders from a queue. Its Pods mostly wait for a slow partner, and their CPU stays at 5% even when 10,000 orders are waiting. On what should it scale?", options: [
+      { text: "On the length of the queue, as an external metric", correct: true, explain: "CPU says nothing about the work that is waiting here. The metric needs an adapter, or KEDA, which feeds an HPA from queues and can also scale to zero. An HPA on CPU can't do that: without Pods there is nothing to measure. (An HPA on object or external metrics can, but only behind a feature gate.)" },
+      { text: "On CPU with a target of 3%, so that it reacts at 5%", explain: "Then it also reacts to tiny things such as a log rotation. The number still isn't tied to the queue." },
+      { text: "On memory, since the waiting orders take up room", explain: "They are waiting in the queue, not in the Pods. And most programs don't give memory back, so the HPA would hardly ever scale in." },
+      { text: "On the number of nodes, so that more orders fit in", explain: "More nodes don't change how many Pods work on the queue." },
+    ] },
+    { tag: "notfor", prompt: "The shop is slow. All Pods are waiting for a database that is at its limit. The HPA scales on the open requests per Pod, and it stands at its maximum: 10 of 10. Somebody raises <code>maxReplicas</code> to 40. What is likely to happen?", options: [
+      { text: "It gets worse: 40 Pods open more connections to the overloaded database", correct: true, explain: "Autoscaling helps where the Pods themselves are the bottleneck. Find the bottleneck first. <code>maxReplicas</code> also protects what stands behind the Pods." },
+      { text: "It gets better: with more Pods, each one sends less to the database", explain: "Each one sends less, but together they send at least as much as before, over more connections." },
+      { text: "It gets better: the database is scaled along with the Pods by the HPA", explain: "An HPA scales the one object in its <code>scaleTargetRef</code>, and that is the shop." },
+      { text: "Nothing changes: Pods that wait use no CPU, so none are added", explain: "With a CPU target it could be like that. But this HPA counts open requests, and they pile up just because everything is waiting. So it does add Pods." },
+    ] },
+    { tag: "scenario", prompt: "Tomorrow at 10:00 a sale begins, announced on television. In normal operation 3 Pods are enough, tomorrow you expect twenty times the load within a few seconds. The Deployment has an HPA (target 50% CPU, min 3, max 10), and the cluster has a node autoscaler. A colleague says: \"Nothing to do, it scales by itself.\" What do you do, and why?",
+      hint: "Follow the chain from the first request to the Ready Pod, and add up the times. Then look at the borders.",
+      reveal: "<b>He is wrong about the speed.</b> metrics-server measures every 15 s, the HPA calculates every 15 s, then come image pull, start and readiness probe: one to two minutes are normal. If the nodes are full, a new machine takes minutes more. Autoscaling follows trends, it doesn't catch a jump.<br><br><b>And about the borders:</b> 3 Pods × 20 is about 60 Pods at the same use per Pod, but the maximum is 10. The HPA would stop there and report <code>ScalingLimited: True</code>.<br><br><b>So, before 10:00:</b> raise <code>minReplicas</code> to the expected need, for example 60, and <code>maxReplicas</code> above that. Do it early enough, so that the node autoscaler has added the machines and all Pods are Ready.<br><br><b>Also check:</b> the node autoscaler's own maximum and the quota of the Namespace, and whether the database can take the load of 60 Pods.<br><br><b>Afterwards:</b> set <code>minReplicas</code> back. The Pods go after the 5-minute window, and the empty nodes later." },
+  ]);
 </script>
 </body>
 </html>

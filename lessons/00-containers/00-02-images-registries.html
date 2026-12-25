@@ -41,6 +41,31 @@
   <p class="lede">An <b>image</b> is the package a container starts from: your app plus everything it needs, cut into <b>layers</b>, each named by the hash of its content.
     A <b>registry</b> is the server that stores images. Every Pod you will ever write has an <code>image:</code> line; this lesson is what that line means.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the parts of an image: index, manifest, config, layers</li>
+      <li>Follow a pull from the name to the last verified layer</li>
+      <li>Read an image name, and fill in the defaults of what is missing</li>
+      <li>Decide between a tag and a digest</li>
+      <li>Calculate what several containers of one image need on the disk</li>
+      <li>Find out why a deleted file still takes up space in an image</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="00-01-why-containers.html#container">00-01</a> a container is a process with its own files, on the host's kernel</li>
+      <li><a href="00-01-why-containers.html#parts">00-01</a> image, engine and OCI, in one sentence each</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-image">image</a>: a read-only package of an app with everything it needs, made of layers and a config</li>
+      <li><a href="../glossary.html#term-layer">layer</a>: an archive of the files that one build step added or changed</li>
+      <li><a href="../glossary.html#term-registry">registry</a>: the server that stores images and hands them out</li>
+      <li><a href="../glossary.html#term-tag">tag</a>: a name such as <code>1.29</code> that the publisher can move to another image</li>
+      <li><a href="../glossary.html#term-digest">digest</a>: the SHA-256 hash of the content, a name that can never move</li>
+      <li><a href="../glossary.html#term-image-manifest">image manifest</a>: the packing list, with the digest of the config and of every layer</li>
+      <li><a href="../glossary.html#term-oci">OCI</a>: the open standards for images, registries and starting containers</li>
+      <li><a href="../glossary.html#term-image-pull-policy">imagePullPolicy</a>: whether a Kubernetes node asks the registry again</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: images, layers, containers</span>
     <span class="chip c-spec">what you ask for: the image name, a tag, a digest</span>
@@ -229,13 +254,12 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How big is an image, really?</h4><p>Three numbers. Compressed size (what travels), unpacked size (what <code>podman images</code> shows), and the <b>unique</b> size after shared layers are counted once (<code>podman system df -v</code>).</p></div>
-    <div class="card"><h4>Why does the base image contain an "OS" if there is no kernel?</h4><p>Your app needs a C library, a shell perhaps, CA certificates, <code>/etc/passwd</code>. That userland is the base layer. The kernel is the host's (<a href="00-01-why-containers.html">lesson 00-01</a>).</p></div>
-    <div class="card"><h4>Where do images live on my machine?</h4><p>Rootless podman: under <code>~/.local/share/containers/storage</code>. A Kubernetes node: in containerd's store under <code>/var/lib/containerd</code>. Two separate stores: an image you built with podman is not on your nodes until you push or load it.</p></div>
     <div class="card"><h4>How small can a base be?</h4><p><code>scratch</code> is the empty image: zero layers. A statically linked binary on <code>scratch</code> is a complete image. Fewer files = fewer vulnerabilities to patch.</p></div>
-    <div class="card"><h4>Is a pulled image safe because the hash matched?</h4><p>The hash proves you got what the registry has. It says nothing about who built it or what is inside. Signatures and scanning are separate tools (Module 05).</p></div>
-    <div class="card"><h4>Why not always use <code>latest</code>?</h4><p>You cannot say what is running, you cannot roll back to "the previous latest", and Kubernetes asks the registry on every container start (it downloads only the layers it does not have yet, so only when the tag moved). Fine for a quick test; wrong for anything you must reproduce.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: take an image apart</h2>
@@ -561,6 +585,85 @@ Error: initializing source docker://busybox:1.99: reading manifest 1.99 in docke
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A tool prints the manifest of one image (for one platform). What does it contain?", options: [
+      { text: "The digest and the size of the config and of each layer", correct: true, explain: "It is the packing list. The manifest's own hash fixes the whole image, because it contains the hashes of all the other parts." },
+      { text: "The command to start, the environment variables and the user", explain: "These stand in the <i>config</i>, another document. The manifest only points at it." },
+      { text: "All files of the image, packed into one compressed archive", explain: "The files are in the layers, one archive for each. The manifest names them and holds none of their data." },
+      { text: "A list of platforms, each with the digest of the fitting image", explain: "That is the image <i>index</i>. It stands one level higher and exists for images that are built for several platforms." },
+    ] },
+    { tag: "how", prompt: "A colleague writes <code>image: nginx</code> into a Kubernetes file. Which image does the cluster ask for?", options: [
+      { text: "<code>docker.io/library/nginx:latest</code>", correct: true, explain: "Three defaults are filled in: Docker Hub as the registry, <code>library/</code> for official images, and the tag <code>latest</code>." },
+      { text: "<code>registry.k8s.io/library/nginx:latest</code>", explain: "This is the registry of the Kubernetes project. It has to be written out: also Kubernetes uses Docker Hub as its default." },
+      { text: "<code>docker.io/library/nginx:stable</code>", explain: "<code>stable</code> may exist as a tag, but nobody chooses it for you. Without a tag it is always <code>latest</code>." },
+      { text: "<code>localhost/library/nginx:latest</code>", explain: "<code>localhost/</code> is what podman puts before images that you build yourself. No registry is asked for them." },
+    ] },
+    { tag: "what", prompt: "You run <code>podman pull docker.io/library/nginx:latest</code> on a laptop with an ARM chip, a colleague does it on an x86-64 server. What do the two of you get?", options: [
+      { text: "Two different images under one name, each built for its own CPU", correct: true, explain: "The tag points at an image index. Each client picks the entry that fits its platform and fetches that manifest. No entry for your platform means that the pull fails." },
+      { text: "The same image, which has the programs for all CPUs in its layers", explain: "Nobody downloads foreign programs: each entry of the index is a separate build with its own layers." },
+      { text: "The same image, which is translated for the CPU when it is started", explain: "Nothing is translated. A program for the wrong CPU ends with <code>Exec format error</code> (<a href='00-01-why-containers.html#break-it'>00-01</a>)." },
+      { text: "Two images from two repositories, since each CPU has one of its own", explain: "One repository and one tag are enough. That is what the index was built for." },
+    ] },
+    { tag: "why", prompt: "A base image contains a C library, a shell and <code>/etc/passwd</code>, but no kernel. Why is that enough?", options: [
+      { text: "The app needs those files, and the kernel is the one of the host", correct: true, explain: "The base layer is a <i>userland</i>: C library, perhaps a shell, CA certificates. The kernel is already running on the host (<a href='00-01-why-containers.html#container'>00-01</a>)." },
+      { text: "The engine adds a kernel that fits, when the container is started", explain: "No container gets a kernel of its own, not even at the start. Adding one would make it a virtual machine." },
+      { text: "The kernel is in a separate layer, which is downloaded only once", explain: "Sharing layers does save downloads, but no layer contains a kernel in use." },
+      { text: "The app doesn't need a kernel if all of its libraries are present", explain: "Every program needs one, to read files or use the network. The libraries themselves call the host's kernel." },
+    ] },
+    { tag: "how", prompt: "An image has a size of 200 MB. You start four containers from it, and each writes 5 MB of new files. How much disk space do the image and the containers take?", options: [
+      { text: "220 MB", correct: true, explain: "The image is stored once: 200 + 4 · 5. Each container has only its own thin writable layer." },
+      { text: "820 MB", explain: "This is 4 · 205. A start doesn't copy the image: all four containers read the same layers." },
+      { text: "205 MB", explain: "The writable layer isn't shared. Each container has its own, so the 5 MB count four times." },
+      { text: "200 MB", explain: "The new files do need space. They don't go into the image, which never changes, but into the four writable layers." },
+    ] },
+    { tag: "how", prompt: "A build step adds a test file of 300 MB. A later step deletes it. What does that do to the image?", options: [
+      { text: "It still carries the 300 MB, plus a marker that hides the file", correct: true, explain: "A layer can't change the one below it. The marker is called a whiteout. Delete the file in the same step that creates it. (With a password in the file it is worse: anybody who has the image can still read the lower layer.)" },
+      { text: "It gets 300 MB smaller again, since the last step decides what is in it", explain: "The last step decides what a container <i>sees</i>. The bytes stay in the lower layer." },
+      { text: "It carries 600 MB more, since the deleted file is copied up at first", explain: "Changing a file copies it up. For a deletion, a tiny marker is enough." },
+      { text: "It can't be built, since the files of a lower layer are read-only", explain: "The layer is read-only, and yet the build works: the file is hidden, not removed." },
+    ] },
+    { tag: "how", prompt: "What does the check of the hashes during a pull prove?", options: [
+      { text: "That you received exactly the content that the registry has under this digest", correct: true, explain: "Each blob is hashed when it arrives and refused if it doesn't match. A transfer error or a change on the way is noticed." },
+      { text: "That the image was made by the publisher whose name is in the repository", explain: "A hash knows nothing about people. <i>Who</i> built an image is shown by signatures, a separate tool (Module 05)." },
+      { text: "That the image has no known security holes at the moment of the download", explain: "That is what scanning is for (Module 05). An image full of holes has a correct hash, too." },
+      { text: "That the image is the newest one that the publisher has released so far", explain: "The hash says which content it is, not how old it is. An old digest passes the check just as well." },
+    ] },
+    { tag: "where", prompt: "You build <code>localhost/shop:1.0</code> with podman on your machine. A Kubernetes cluster runs on the same laptop, and it can't find the image. Why?", options: [
+      { text: "Podman and the cluster's nodes keep their images in two separate stores", correct: true, explain: "Rootless podman keeps them under <code>~/.local/share/containers/storage</code>, a node in containerd's store under <code>/var/lib/containerd</code>. Push the image to a registry, or load it into the nodes." },
+      { text: "Podman builds images in a format that containerd on the nodes can't read", explain: "Both follow the OCI standard, so the format fits. The image just isn't there." },
+      { text: "The nodes only accept images from Docker Hub, unless you pay for a registry", explain: "They pull from any registry named in the image's name. But no registry has this image at all." },
+      { text: "The tag <code>1.0</code> isn't <code>latest</code>, and the nodes look for that by default", explain: "<code>latest</code> is only filled in when there is no tag. Here one was written." },
+    ] },
+    { tag: "why", prompt: "Podman's own list doesn't know the short name <code>team-app</code>, and podman asks you which registry you mean. Why doesn't it simply try one after the other?", options: [
+      { text: "Anybody could register that name on the first one, and decide what you run", correct: true, explain: "A name that is tried silently on several registries is an open door. So write the full name with the registry. In a script nobody can answer the question, and the pull fails." },
+      { text: "Every attempt would download the image once, and take up a lot of disk space", explain: "A registry that doesn't have the repository answers with an error, and nothing is downloaded." },
+      { text: "A short name has no digest, and without one an image can't be downloaded", explain: "Pulling by tag works without a digest: the registry tells which one the tag points at." },
+      { text: "Without a registry in the name, podman doesn't know which CPU type is needed", explain: "Podman knows the CPU of its own machine. The registry in the name says <i>where</i>, nothing else." },
+    ] },
+    { tag: "notfor", prompt: "For which purpose is a pinned digest (<code>nginx@sha256:…</code>) the <b>wrong</b> means?", options: [
+      { text: "Getting security fixes of the image without having to do something for it", correct: true, explain: "A digest never moves, so it stays at the old content. You, or a bot that opens pull requests, have to move the pin on purpose." },
+      { text: "Running the same bytes on every node, even if they pull on different days", explain: "Exactly its strength: a digest always means the same content." },
+      { text: "Going back to what ran before the last update, if the new version is broken", explain: "That works well: the way back is just the previous digest. With <code>latest</code> there is no name for \"the one before\"." },
+      { text: "Finding out in an outage review which image was running at the time", explain: "With a digest in the file, the answer is there. A tag only tells what somebody asked for." },
+    ] },
+    { tag: "scenario", prompt: "<code>image: registry.example.com/shop:1.4</code> runs on three nodes. A colleague fixes a bug and pushes the new image under the <b>same</b> tag <code>1.4</code>. Then the Pods are restarted, and the bug is gone on one node only. What is the reason?", options: [
+      { text: "Two nodes still had an image named <code>1.4</code>, so they didn't ask the registry", correct: true, explain: "For a tag other than <code>latest</code> the default is <code>imagePullPolicy: IfNotPresent</code>. Give every build a new tag, or pin the digest: then the same name means the same image everywhere (<a href='#pull-9'>steps 9</a> and <a href='#pull-10'>10</a>)." },
+      { text: "The registry gives the new image to only one node, until the old one expires", explain: "A registry has no such rule. It serves whatever the tag points at now, to everybody who asks." },
+      { text: "Two nodes have another CPU type, and the fix was built for one type only", explain: "Then the pull or the start would fail there. But the Pods run, with the old bug." },
+      { text: "The fix is in the writable layer of one container, and it isn't in the image", explain: "The colleague pushed a new image, so the fix is in it. It just wasn't fetched by everybody." },
+    ] },
+    { tag: "scenario", prompt: "You pull an image of 71 MB, and <code>podman images</code> shows it with 187 MB. Your colleague is worried about the disks of the nodes and asks which number counts, and how much ten more images on the same base would need. What is right?", options: [
+      { text: "71 MB travel, 187 MB are on the disk, and the common base counts only once", correct: true, explain: "There are three sizes: compressed (the download), unpacked (what <code>podman images</code> shows), and the size of its own without the shared layers (<code>podman system df -v</code>)." },
+      { text: "187 MB travel, 71 MB are on the disk, since the store compresses the layers", explain: "It is the other way round: layers travel compressed as <code>tar.gz</code> and are unpacked at the destination." },
+      { text: "71 MB are right, and 187 MB is the sum with all the other images on the disk", explain: "The column <code>SIZE</code> belongs to one image. The difference comes from unpacking it." },
+      { text: "187 MB are right, and each of the ten images needs the full size once more", explain: "The first part is true for the disk. But layers with the same digest are stored once, however many images use them." },
+    ] },
+    { tag: "scenario", prompt: "A team runs its production with <code>image: docker.io/acme/shop:latest</code>. This morning new Pods behave differently from old ones, although nobody has changed a file. Explain what probably happened, how you check it, and what you would change.",
+      hint: "What does <code>latest</code> point at, and who can move it? What does Kubernetes do by default with this tag?",
+      reveal: "<b>What happened:</b> somebody pushed a new image and <code>latest</code> moved to it. With this tag, <code>imagePullPolicy</code> is <code>Always</code> by default, so each new container asks the registry and gets the new image. (Only layers that are missing are downloaded.) The containers that were already running keep the old one.<br><br><b>Check:</b> compare the digests. In Kubernetes the Pod's status shows the <code>imageID</code>, on a machine with podman it is <code>podman images --digests</code>.<br><br><b>Change:</b> pin the digest, or tag and digest together (<code>:1.4.2@sha256:…</code>): the tag for people, the digest for the machine. Then each update is a visible change in the file, and the way back is the previous digest. With <code>latest</code> you can't say what is running, and \"the previous latest\" has no name. It is fine for a quick test only." },
+  ]);
 
   /* ── One picture (data in 00-02-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "00-02");

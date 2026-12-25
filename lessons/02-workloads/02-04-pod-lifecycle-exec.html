@@ -43,6 +43,28 @@
   <p class="lede">A Pod is created, runs, and ends. On the way its <b>containers</b> may be restarted many times, by the kubelet, on the same node.
     The <b>Pod</b> itself is never restarted and hardly ever changed: it is replaced. This lesson follows one Pod through its life, then steps inside it with <code>kubectl exec</code> and tries to change it.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Tell the phase of a Pod from what the column <code>STATUS</code> shows</li>
+      <li>Choose the restart policy for a server, for a task and for a one-time attempt</li>
+      <li>Calculate how long the kubelet waits before the next restart</li>
+      <li>Tell a restarted container from a replaced Pod by the output of <code>get pods</code></li>
+      <li>Decide whether a change of a living Pod is possible, or needs a new Pod</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="02-01-pod-theory.html#mortal">02-01</a> Pods are mortal and immutable</li>
+      <li><a href="02-03-pod-manifests.html#describe">02-03</a> <code>get</code>, <code>describe</code>, events and <code>logs</code></li>
+      <li><a href="../00-containers/00-03-namespaces-cgroups.html#memory-max">00-03</a> exit codes, and 137 for an OOM kill</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-pod-phase">phase</a>: one word for where a Pod is in its life, such as Pending or Running</li>
+      <li><a href="../glossary.html#term-restart-policy">restart policy</a>: whether the kubelet starts a container again when it has ended</li>
+      <li><a href="../glossary.html#term-crashloopbackoff">CrashLoopBackOff</a>: the wait before the next restart, longer every time</li>
+      <li><a href="../glossary.html#term-bare-pod">bare Pod</a>: a Pod that no controller looks after</li>
+      <li><a href="../glossary.html#term-in-place-resize">in-place resize</a>: changing CPU and memory of a running Pod</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods, containers</span>
     <span class="chip c-spec">desired state: the spec, restartPolicy</span>
@@ -178,12 +200,13 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I tell a restart from a replacement?</h4><p>A <b>restart</b>: same Pod name, RESTARTS goes up, AGE keeps growing, same IP. A <b>replacement</b>: a new name ending (with controllers), AGE starts at 0, RESTARTS 0, new IP.</p></div>
-    <div class="card"><h4>Why is a crash-looping Pod "Running"?</h4><p>The phase Running only says: bound to a node, containers created, at least one running <b>or restarting</b>. Whether the app works is what READY and STATUS tell you.</p></div>
-    <div class="card"><h4>Where do finished Pods go?</h4><p>Nowhere by themselves. A Succeeded or Failed Pod stays in the API (so you can read its logs) until its controller, you, or the garbage collector removes it. The collector only starts when thousands have piled up (default threshold: 12,500).</p></div>
     <div class="card"><h4>What is <code>exec</code> NOT for?</h4><p>Not for fixing or configuring a running app. Whatever you change inside a container is gone with the next restart or replacement, and no file records that you did it.
       Use it to look, never to repair.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: step inside a Pod, then try to change it</h2>
@@ -605,6 +628,79 @@ ${S("sys", "new name, new uid, new IP, RESTARTS 0, no state")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A Pod with one container shows <code>0/1 CrashLoopBackOff</code>. Which <b>phase</b> is it in?", options: [
+      { text: "<code>Running</code>, because it is on a node and its container is being restarted", correct: true, explain: "The phase only says: bound to a node, containers created, at least one running or restarting. Whether the app works is shown by <code>READY</code> and <code>STATUS</code>." },
+      { text: "<code>Failed</code>, because its container has crashed several times in a row", explain: "Failed means: all containers have ended, and none is started again. Here the kubelet goes on trying." },
+      { text: "<code>Pending</code>, because its container isn't ready to work at the moment", explain: "Pending is the time <i>before</i> the containers exist: waiting for a node or for an image." },
+      { text: "<code>CrashLoopBackOff</code>, because the column shows the phase of the Pod", explain: "The column is a summary by kubectl for people. There are only five phases, and this isn't one of them." },
+    ] },
+    { tag: "how", prompt: "Two outputs for the app <code>web</code>, before and after an incident at night: <pre class='code'>web-7c9d8f6b5-x2kqp   1/1   Running   0             6d\nweb-7c9d8f6b5-m8tzw   1/1   Running   0             4h</pre> What happened?", options: [
+      { text: "The Pod was replaced: another ending of the name, a young age, no restarts", correct: true, explain: "Its IP is a new one, too. After a mere <i>restart</i>, name, age and IP would have stayed, and <code>RESTARTS</code> would be 1." },
+      { text: "The container was restarted, and the kubelet has set the counter to 0", explain: "The counter belongs to the Pod and goes up. It only starts at 0 with a new Pod." },
+      { text: "The Pod was moved to another node, and got a new name for that", explain: "A Pod is never moved. A new one was created, perhaps on another node." },
+      { text: "The app got a new version, because the ending of the name has changed", explain: "Then the <i>middle</i> part would be another one too. It belongs to the template and is the same here." },
+    ] },
+    { tag: "how", prompt: "A container fails right after each start. The first wait was 10 seconds. How long is the fourth wait?", options: [
+      { text: "80 seconds", correct: true, explain: "10 · 2<sup>3</sup>. The series: 10, 20, 40, 80, 160, and then always 300." },
+      { text: "40 seconds", explain: "This is 10 · 4, or the third wait. It isn't four times as long: it is doubled three times." },
+      { text: "160 seconds", explain: "This is 10 · 2<sup>4</sup>, the fifth wait. The first one is still without doubling." },
+      { text: "300 seconds", explain: "This is the cap, five minutes. It is reached from the sixth wait on." },
+    ] },
+    { tag: "why", prompt: "A program calculates a report in five minutes and then ends with code 0. It runs in a Pod <b>without</b> a line <code>restartPolicy</code>. What will you see tomorrow?", options: [
+      { text: "The report was calculated again and again, because the default is <code>Always</code>", correct: true, explain: "Always means after <i>every</i> end, also after a successful one. For tasks take <code>OnFailure</code>, or <code>Never</code> if it shouldn't be repeated." },
+      { text: "The Pod is <code>Completed</code>, because code 0 means that all is done", explain: "That's how it is with <code>OnFailure</code> or <code>Never</code>. With the default, the kubelet starts it again." },
+      { text: "The Pod is gone, because finished Pods are cleaned up overnight", explain: "Even a finished Pod stays listed until somebody deletes it, so that you can read its log." },
+      { text: "The Pod is <code>Failed</code>, because a container isn't allowed to end", explain: "Ending is allowed. Failed needs an error <i>and</i> a policy that doesn't try again." },
+    ] },
+    { tag: "where", prompt: "A container crashes at 3 a.m. Who starts it again?", options: [
+      { text: "The kubelet on its node, in the same Pod with the same IP", correct: true, explain: "Without a controller and without the control plane. It looks at <code>restartPolicy</code> and tells the runtime to start the container." },
+      { text: "The ReplicaSet controller, with a new Pod on another node", explain: "It gets active when a <i>Pod</i> is missing. Here the Pod exists all the time." },
+      { text: "The scheduler, which looks for a node with more free memory", explain: "It gives new Pods a node. A restart takes place where the Pod is." },
+      { text: "The container itself, because its runtime repeats the last command", explain: "The runtime does what it's told. Deciding about restarts is the kubelet's business." },
+    ] },
+    { tag: "what", prompt: "An app writes a file into <code>/tmp</code>, and a second one into a volume of the Pod. Then its container crashes and is restarted. What is left?", options: [
+      { text: "The file in the volume, because it belongs to the Pod and not to the container", correct: true, explain: "The restarted container begins with the files of the image. The volume is mounted again, with everything in it." },
+      { text: "Both files, because the Pod is the same one as before the crash", explain: "The Pod is, but the container is a new one with an empty writable layer." },
+      { text: "The file in <code>/tmp</code>, because the volume is created anew at each start", explain: "It is created with the <i>Pod</i>. Only a new Pod gets a new, empty <code>emptyDir</code>." },
+      { text: "Neither of them, because a restart always brings back the state of the image", explain: "It does so for the container's own files. Volumes are there for exactly this case." },
+    ] },
+    { tag: "how", prompt: "Which of these changes does Kubernetes accept on a living Pod with a simple <code>kubectl edit</code>?", options: [
+      { text: "Another image tag for its container", correct: true, explain: "The image is one of the few exceptions. The kubelet then starts the container with the new image." },
+      { text: "Another port for its container", explain: "<code>Forbidden</code>. For this you need a new Pod." },
+      { text: "Another memory limit for its container", explain: "<code>Forbidden</code> here, too. Today there is a separate way for CPU and memory: <code>--subresource resize</code>, stable since 1.35." },
+      { text: "Another name for its container", explain: "<code>Forbidden</code>. It would be another container, so another Pod." },
+    ] },
+    { tag: "why", prompt: "Kubernetes doesn't restart a crashing container immediately each time, but waits longer and longer. What is this good for?", options: [
+      { text: "A short disturbance costs little time, and a real bug doesn't use up the node's CPU", correct: true, explain: "Without a pause it would be a tight loop on a node with healthy neighbors. The cap of five minutes makes sure that a repaired cause is noticed soon." },
+      { text: "The container has more time for its start, so that it succeeds at some point", explain: "The wait is <i>between</i> the attempts. Each attempt itself has as much time as before." },
+      { text: "The kubelet uses the time to look for the cause and to write it into the events", explain: "It reports <i>that</i> it is waiting. Finding the cause is your work: <code>kubectl logs --previous</code>." },
+      { text: "A controller has time to create the Pod on another node in the meantime", explain: "No controller does that: the Pod isn't missing. It would crash there just the same." },
+    ] },
+    { tag: "notfor", prompt: "A colleague opens a shell in a running Pod with <code>kubectl exec -it … -- sh</code>, corrects a line in the app's configuration, and all is well. Why is <code>exec</code> <b>not</b> made for that?", options: [
+      { text: "The correction is in this one container only, and is gone with its next restart", correct: true, explain: "And no file says that it was ever made. The other copies still have the error. Use <code>exec</code> to look, never to repair." },
+      { text: "The API server notices the change soon, and brings back the old state", explain: "It knows nothing about files inside a container. Nobody would stop him, and that is what makes it tempting." },
+      { text: "The app can't read the change, because <code>exec</code> opens a separate container", explain: "The shell runs in the <i>same</i> container and sees the same files." },
+      { text: "The Pod is marked as changed, so that a Service sends it no more traffic", explain: "There is no such mark. That is just the trouble: nobody can see it." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get pod api</code>: <code>0/1 CrashLoopBackOff 6 (2m ago) 11m</code>. <code>kubectl logs api</code> only prints <code>starting</code>. How do you find out what is wrong?", options: [
+      { text: "With <code>kubectl logs api --previous</code>, the log of the run that has crashed", correct: true, explain: "The last words before the end are in the previous run. In addition, <code>describe</code> shows the exit code under <code>Last State</code>." },
+      { text: "With <code>kubectl exec -it api -- sh</code>, to look around in the container", explain: "During the wait no container is running, so there is nothing to step into." },
+      { text: "With <code>kubectl delete pod api</code>, because a fresh start repairs most errors", explain: "The same file with the same error gives the same crash. And the old log would be gone." },
+      { text: "With <code>kubectl get nodes</code>, because the node is probably out of memory", explain: "It could be a memory problem of the <i>container</i>: then <code>describe</code> would show <code>OOMKilled</code>. The log comes first." },
+    ] },
+    { tag: "scenario", prompt: "A tool runs as a Pod that was created directly. Its node loses power and never comes back. What do you see after ten minutes, and what helps?", options: [
+      { text: "The Pod is given up and nobody replaces it: apply the file again, better as a Deployment", correct: true, explain: "The kubelet that could have restarted the container is gone as well. For a new Pod on another node there has to be a controller." },
+      { text: "The Pod is running on another node: nothing to do, because the scheduler has moved it", explain: "It chooses a node once, for a new Pod. It never moves one." },
+      { text: "The Pod is <code>Succeeded</code>: nothing to do, because it has ended without an error", explain: "Succeeded needs containers that end with code 0. Here nobody even knows what became of them." },
+      { text: "The Pod is in <code>CrashLoopBackOff</code>: wait until the kubelet has restarted it often enough", explain: "There is no kubelet left on this node that could try." },
+    ] },
+    { tag: "scenario", prompt: "Three programs: (1) an API that must always answer, (2) an import that should be repeated if the network drops, (3) a delicate conversion that a person has to look at after an error. Which <code>restartPolicy</code> does each get? What do you see in <code>STATUS</code> after a good end of (2) and after an error in (3)? And who deletes these Pods?",
+      hint: "What should happen after exit code 0, and what after another code?",
+      reveal: "<b>(1) <code>Always</code></b>, the default: the API should come back after every end, whatever the code. It is also the only policy that a Deployment accepts.<br><br><b>(2) <code>OnFailure</code>:</b> an error is repeated, a success isn't. After a good end: <code>Completed</code>, and the phase is <code>Succeeded</code>.<br><br><b>(3) <code>Never</code>:</b> after an error it stays as it is, and you can read its log in peace. You see <code>Error</code>, and the phase is <code>Failed</code>.<br><br><b>Nobody deletes them at first.</b> Finished Pods stay in the list so that their logs can be read, until you or a controller remove them. The garbage collector only starts when thousands have piled up (12,500 by default).<br><br>Looking ahead: for (2) and (3) there is an object of its own, the Job (Module 07)." },
+  ]);
 
   /* ── One picture (data in 02-04-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "02-04");

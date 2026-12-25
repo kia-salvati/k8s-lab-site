@@ -50,6 +50,30 @@
   <p class="lede">In a new cluster every Pod can open a connection to every other Pod, in every Namespace. A <b>NetworkPolicy</b> is a firewall rule written as a Kubernetes object: it picks Pods by label and lists who may talk to them and who they may talk to.
     The rules are simple. The traps are in the defaults, in one YAML dash, and in DNS.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say for any Pod whether it is isolated, and for which direction</li>
+      <li>Decide whether a connection between two Pods passes, from the policies on both sides</li>
+      <li>Read the peers of a rule: which dash means "or", and what is joined by "and"</li>
+      <li>Write a default-deny and the allow rules that an app needs, DNS included</li>
+      <li>Recognize a blocked connection by its error message</li>
+      <li>Prove that a cluster enforces policies at all</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../03-networking/03-01-service-theory.html">03-01</a> the flat Pod network, and how a Service finds its Pods</li>
+      <li><a href="../03-networking/03-06-service-discovery.html#resolv">03-06</a> DNS: each Pod asks CoreDNS</li>
+      <li><a href="../02-workloads/02-05-namespaces.html">02-05</a> Namespaces and their labels</li>
+      <li><a href="../02-workloads/02-06-deployment-theory.html#selector-rule">02-06</a> label selectors</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-networkpolicy">NetworkPolicy</a>: says which connections selected Pods may accept or open</li>
+      <li><a href="#model">isolated</a>: a policy selects the Pod, so only what a rule allows gets through</li>
+      <li><a href="../glossary.html#term-default-deny">default-deny</a>: a policy that selects all Pods and allows nothing</li>
+      <li><a href="../glossary.html#term-ingress-egress-rules">ingress, egress</a>: into the Pod, and out of it</li>
+      <li><a href="#peers">peer</a>: one entry in the list of allowed sources or destinations</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: the NetworkPolicy objects you write</span>
@@ -261,16 +285,17 @@
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How do I roll this out without an outage?</h4><p>Per Namespace: first write the allow rules for the traffic you know, then add the default-deny, then watch the apps' logs for timeouts. Start with ingress; add egress later.</p></div>
-    <div class="card"><h4>Why does it time out instead of "refused"?</h4><p>The packet is dropped silently. The client waits for an answer that never comes. A timeout between two Pods that used to talk = suspect a policy.</p></div>
     <div class="card"><h4>Where do I see what is blocked?</h4><p>Not in Kubernetes: the API has no log of dropped connections. Use the plugin's tools (Cilium's Hubble, Calico's flow logs), or test with a debug Pod (<a href="07-11-debugging-playbook.html">07-11</a>).</p></div>
     <div class="card"><h4>Does it apply to traffic through a Service?</h4><p>Yes. The policy is checked against the real Pod behind the ClusterIP. Traffic from outside (LoadBalancer, NodePort, Ingress) may arrive with the node's or the proxy's source IP, so a <code>podSelector</code> peer may not match it.</p></div>
-    <div class="card"><h4>Two policies select the same Pod. Which wins?</h4><p>Neither: the allowed set is the union of all their rules. You cannot take away with one policy what another allows.</p></div>
-    <div class="card"><h4>Is this enough for "zero trust"?</h4><p>No. It knows IPs, ports and labels. It does not encrypt, and it does not know who the caller is. That is mTLS and a service mesh (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#pod-mtls">05-06</a>).</p></div>
   </div>
   <div class="callout">
     <strong>What NetworkPolicy is NOT</strong>
     Not a layer-7 firewall (no URLs, no methods). Not encryption. Not a rule on Service names or node names. Not able to block traffic from the Pod's own node, or between containers of one Pod. Not active at all without a plugin that enforces it. And not a protection for the API server or the nodes themselves: it filters Pod traffic.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="hands-on">10. Hands-on: lock down a Namespace</h2>
@@ -752,6 +777,85 @@ ${S("ok", "wget: download timed out")}     ${S("sys", "# a timeout here is the g
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "In the Namespace <code>shop</code> there is exactly one policy. It selects <code>app=db</code>, has <code>policyTypes: [Ingress]</code> and allows <code>app=api</code> on port 5432. What holds for the Pod <code>web</code> in the same Namespace?", options: [
+      { text: "It isn't isolated: it may reach all others except <code>db</code>, and everybody may reach it", correct: true, explain: "A policy only changes something for the Pods that it selects. <code>web</code> can't get into <code>db</code>, but that is because of the isolation of <code>db</code>, not of <code>web</code>." },
+      { text: "It is isolated, since a policy exists in its Namespace, and no rule names it", explain: "The existence of a policy isn't enough, its <code>podSelector</code> has to fit. With <code>podSelector: {}</code> it would fit all Pods." },
+      { text: "It is isolated for ingress, but not for egress, as the policy only lists Ingress", explain: "That is right for <code>db</code>. For <code>web</code> nothing has changed." },
+      { text: "It isn't isolated, so it may reach all others, including <code>db</code> on port 5432", explain: "Both ends decide. The side of <code>web</code> allows it, but <code>db</code> only accepts <code>api</code>." },
+    ] },
+    { tag: "why", prompt: "Why does a NetworkPolicy name Pods by labels, when firewalls have worked with IP addresses for decades?", options: [
+      { text: "A Pod's IP changes with every replacement, while its labels stay the same", correct: true, explain: "The rule follows the Pods, whatever node they run on. A Service finds its Pods in the same way. For fixed addresses outside the cluster there is still <code>ipBlock</code>." },
+      { text: "Labels can't be forged, whereas any program can send a false IP", explain: "Whoever may create Pods can also choose their labels. So the right to create Pods is part of the protection." },
+      { text: "The Pods of a Namespace share one IP, so only labels can tell them apart", explain: "Each Pod has its own IP. The <i>containers of one Pod</i> share one." },
+      { text: "The packet filter on the nodes works with labels and doesn't know IPs", explain: "It is the other way round: the plugin translates the labels into the current IPs and updates them." },
+    ] },
+    { tag: "how", prompt: "Two policies select the Pod <code>api</code>. The first allows <code>app=web</code>, the second <code>app=batch</code>. A third person adds one with <code>podSelector: {}</code> and no rules, \"to block everything for now\". What can still reach <code>api</code>?", options: [
+      { text: "<code>web</code> and <code>batch</code>: policies only allow, and what they allow is added up", correct: true, explain: "No policy can take away what another one allows. To block <code>api</code>, the two allow rules have to go." },
+      { text: "Nothing any more: the empty selector covers all Pods and so stands above the others", explain: "There is no rank. The empty policy isolates the Pods that weren't isolated yet, and <code>api</code> was already." },
+      { text: "Only <code>batch</code>: of several policies for the same Pod, the more recent rule counts", explain: "There is no order either, by age or by name." },
+      { text: "Only <code>web</code>: a connection has to be allowed by each of the policies on the Pod", explain: "Then <code>web</code> wouldn't get through either, since the second one doesn't name it. One policy that allows it is enough." },
+    ] },
+    { tag: "how", prompt: "Somebody wants a default-deny for a Namespace and writes: <pre class='code'>spec:\n  podSelector: {}\n  policyTypes: [Ingress]\n  ingress:\n  - {}</pre>What does this policy do?", options: [
+      { text: "It lets everything in, since an empty rule fits every source and port", correct: true, explain: "A rule without <code>from</code> and <code>ports</code> has no conditions. For a default-deny, leave <code>ingress</code> out or write <code>ingress: []</code>: no rule at all." },
+      { text: "It lets nothing in, since an empty rule doesn't name any source", explain: "It is the other way round: what a rule doesn't name, it doesn't limit. Only a missing rule lets nothing in." },
+      { text: "It lets in the Pods of the Namespace, since <code>{}</code> stands for them", explain: "That is so for <code>podSelector: {}</code> inside a <code>from</code>. Here <code>{}</code> is the whole rule." },
+      { text: "It isn't accepted, since a rule needs at least a source or a port", explain: "It is valid, and that is what makes it dangerous. <code>kubectl describe networkpolicy</code> shows in words what it allows." },
+    ] },
+    { tag: "how", prompt: "Which connection does this rule allow, in a policy of the Namespace <code>shop</code>? <pre class='code'>ingress:\n- from:\n  - namespaceSelector:\n      matchLabels: { team: data }\n  - podSelector:\n      matchLabels: { app: report }</pre>", options: [
+      { text: "All Pods in Namespaces with <code>team=data</code>, and also <code>app=report</code> Pods in <code>shop</code>", correct: true, explain: "Two dashes are two peers, joined by OR. Without the dash in front of <code>podSelector</code> it would be one: both conditions at once. <code>kubectl describe</code> shows the difference as two <code>From:</code> blocks. See <a href='#netpol-8'>steps 8 and 9</a>." },
+      { text: "Only <code>app=report</code> Pods that run in a Namespace with the label <code>team=data</code>", explain: "That is what was probably meant. For it, the dash in front of <code>podSelector</code> has to go." },
+      { text: "All Pods in Namespaces with <code>team=data</code>, and <code>app=report</code> Pods in every Namespace", explain: "A <code>podSelector</code> by itself only looks in the policy's own Namespace, here <code>shop</code>." },
+      { text: "None, since a <code>from</code> may hold either Namespaces or Pods, but not both", explain: "Both together are allowed. Kubernetes accepts either spelling and warns about neither." },
+    ] },
+    { tag: "scenario", prompt: "A team switches on <code>default-deny-all</code> for its Namespace and writes a rule: <code>api</code> may reach <code>db</code> on 5432, and <code>db</code> accepts it. Now this appears in the log of <code>api</code>: <pre class='code'>could not resolve host: db</pre> CoreDNS is running and healthy. What is missing?", options: [
+      { text: "An egress rule for <code>api</code> to CoreDNS in <code>kube-system</code>, port 53 over UDP and TCP", correct: true, explain: "Before every connection comes the question for the name, and that too is a connection out of the Pod. A rule of thumb: whoever writes <code>Egress</code> writes the DNS rule along with it." },
+      { text: "An ingress rule for CoreDNS that accepts the Pods of this Namespace", explain: "No policy selects CoreDNS here, so it accepts everybody. The question never leaves <code>api</code>." },
+      { text: "An egress rule for <code>api</code> to the Service <code>db</code>, since the name belongs to it", explain: "Services can't be peers. And the name has to be resolved before the connection begins." },
+      { text: "An egress rule for <code>db</code>, so that it can send its answer back to <code>api</code>", explain: "Answers are always free. The rules only ask who opens a connection." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get networkpolicy</code> lists a default-deny, created a month ago. During a test a Pod of another Namespace still reaches the database at once. The policy is right. What do you suspect?", options: [
+      { text: "The cluster's network plugin doesn't enforce policies; they're only stored", correct: true, explain: "The API server accepts them either way, without a warning. Check which plugin is in use. A test with a real connection is the only proof." },
+      { text: "The API server hasn't passed the policy on yet, it can take a while", explain: "There is a delay, but it is a matter of seconds. After a month it has another reason." },
+      { text: "The policy only counts for new Pods, and the database has run for longer", explain: "Policies act on running Pods too, as soon as the plugin has set the rules." },
+      { text: "The connection goes through a Service, and those bypass the policies", explain: "The real Pod behind the Service is what counts, so the policy would act." },
+    ] },
+    { tag: "what", prompt: "Between two Pods the connection worked yesterday. Today a request hangs until it gives up with <code>download timed out</code>. Another service on the same node answers with <code>connection refused</code>. What do the two messages tell you?", options: [
+      { text: "Hanging points to a dropped packet, for example by a policy; \"refused\" is an answer", correct: true, explain: "With \"refused\" the packet has arrived, and nobody is listening on that port. A policy drops silently, so the client waits. That is why <code>wget</code> gets <code>-T 3</code> in tests." },
+      { text: "Hanging points to a slow app; \"refused\" comes from a policy that forbids it", explain: "That is the mistake that costs hours. A policy sends no refusal." },
+      { text: "Hanging points to a DNS failure; \"refused\" to a wrong name of the Service", explain: "With DNS the message speaks of the name: <code>bad address</code> or <code>could not resolve host</code>." },
+      { text: "Both point to a policy: one for ingress is silent, one for egress refuses", explain: "Both directions drop silently." },
+    ] },
+    { tag: "where", prompt: "The Pods of <code>db</code> listen on 5432. The Service <code>db</code> accepts on port 80 and passes on to 5432. Which port belongs in the ingress rule of <code>db</code>?", options: [
+      { text: "5432, since the policy is checked at the Pod, after the Service", correct: true, explain: "On the node, the address of the Service is replaced by the one of a Pod, port included. The rule is about the container's port." },
+      { text: "80, since the client calls this port and knows nothing of the other", explain: "The client doesn't, but the policy doesn't look at what the client has typed." },
+      { text: "Both, since the connection first goes to the Service and then to the Pod", explain: "The Service is no station on the way that accepts something. There is one connection, to the Pod." },
+      { text: "None, since a rule without <code>ports</code> takes the ports from the Service", explain: "Without <code>ports</code> <i>every</i> port is allowed. That works, but it opens more than needed." },
+    ] },
+    { tag: "how", prompt: "You want to stop all outgoing connections of the Namespace <code>lab</code>. You write <code>podSelector: {}</code> and nothing else in the <code>spec</code>: no <code>policyTypes</code>, no rules. What happens?", options: [
+      { text: "Incoming is blocked, outgoing isn't: without <code>policyTypes</code>, only Ingress is set", correct: true, explain: "Egress is added by itself only if there are <code>egress</code> rules. For a deny there are none. So always write <code>policyTypes</code>." },
+      { text: "Outgoing and incoming are blocked, since the policy doesn't allow anything", explain: "That needs <code>policyTypes: [Ingress, Egress]</code>." },
+      { text: "Nothing is blocked, since a policy without rules has no effect at all", explain: "It has a great effect: it selects all Pods, and they are isolated for ingress from then on." },
+      { text: "It isn't accepted, since at least one direction has to be stated", explain: "The field may be missing, and that is just what makes the mistake hard to see." },
+    ] },
+    { tag: "why", prompt: "All Pods in a Namespace are isolated for ingress, and no rule allows anything. The kubelet's readiness probes still succeed. Why?", options: [
+      { text: "Connections from the Pod's own node are always allowed", correct: true, explain: "Otherwise each default-deny would make all Pods unready. It also means: a policy doesn't protect a Pod from its own node." },
+      { text: "Probes are answers of the Pod, and answers are always free", explain: "With a probe the kubelet opens the connection. Only the reply of the Pod is an answer." },
+      { text: "Probes run inside the container, so they need no network", explain: "Only for <code>exec</code>. With <code>httpGet</code> and <code>tcpSocket</code> the kubelet connects to the Pod's IP." },
+      { text: "The kubelet carries a ServiceAccount that every policy knows", explain: "Policies know no users and no accounts, only labels, Namespaces and IPs." },
+    ] },
+    { tag: "notfor", prompt: "Which wish can you fulfill with a NetworkPolicy of the core API?", options: [
+      { text: "\"Only Pods with <code>app=proxy</code> may reach <code>billing</code> on port 8443\"", correct: true, explain: "Labels, a direction and a port: that is exactly its language (layers 3 and 4)." },
+      { text: "\"<code>report</code> may only read from <code>billing</code>: <code>GET</code> yes, <code>DELETE</code> no\"", explain: "Methods and paths are layer 7. It takes a service mesh, a gateway or a rule kind of the plugin's own." },
+      { text: "\"The traffic between <code>report</code> and <code>billing</code> has to be encrypted\"", explain: "It allows or drops, it encrypts nothing. That is mTLS, and it also proves who is calling: for \"zero trust\" you need both." },
+      { text: "\"Every dropped connection has to be in a log for the auditors\"", explain: "The API has no such log. Some plugins do, for example Cilium with Hubble or Calico's flow logs." },
+    ] },
+    { tag: "scenario", prompt: "A shared cluster, wide open so far. You are to introduce policies in the Namespace <code>shop</code> (<code>web</code> → <code>api</code> → <code>db</code>, and <code>api</code> calls a payment provider on the internet), without a failure during the day. In which order do you proceed, what do you write, and how do you check it?",
+      hint: "What do you have to know before you deny something? Which direction is easier? And what does each connection need before it can start?",
+      reveal: "<b>1. Check that the plugin enforces.</b> In a test Namespace: a default-deny and one connection. A timeout is the proof.<br><br><b>2. Collect who talks to whom.</b> From the architecture, the teams, and the plugin's flow logs if it has them. Don't forget: DNS, monitoring, the way in from outside.<br><br><b>3. The allow rules for ingress come before the deny:</b> <code>api</code> accepts <code>web</code>, <code>db</code> accepts <code>api</code>, each on the port of the Pod; <code>web</code> accepts what comes from outside. That traffic may arrive with the IP of a node or proxy, so a <code>podSelector</code> may not fit there: test it. Note that each allow rule already isolates the Pod that it selects.<br><br><b>4. Then the default-deny for ingress,</b> and watch the logs for timeouts. Now a compromised Pod of another team can no longer reach the database.<br><br><b>5. Egress later, as a second step:</b> DNS (UDP and TCP 53 to CoreDNS) for everybody, <code>web</code> to <code>api</code>, <code>api</code> to <code>db</code>, and <code>api</code> to the address range of the payment provider with an <code>ipBlock</code>. Only then the deny for egress.<br><br><b>6. Check both sides:</b> what should work works, and what shouldn't runs into a timeout, from a Pod in another Namespace." },
+  ]);
 </script>
 </body>
 </html>

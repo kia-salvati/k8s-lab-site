@@ -47,6 +47,32 @@
   <h1>Scheduling: nodeSelector, affinity, taints, topology spread</h1>
   <p class="lede">Every Pod has to land on a node, and the <b>scheduler</b> picks it. Left alone it does a good job. This lesson is about telling it more: this Pod needs an SSD, these two must not share a node, that node is reserved, spread these evenly over the zones, and this one matters more than the others.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Read a <code>FailedScheduling</code> event and name the rule that blocks</li>
+      <li>Choose the right rule: nodeSelector, affinity, taint, spread or priority</li>
+      <li>Tell a hard rule from a soft one, and say what each does when nothing fits</li>
+      <li>Reserve nodes for one team, so that nobody else gets in and the team's Pods get there</li>
+      <li>Calculate the skew and say in which zones the next Pod may go</li>
+      <li>Say what happens when the cluster is full and an important Pod arrives</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../01-big-picture/01-02-architecture.html#scheduler">01-02</a> the scheduler, and the taint of the control-plane node</li>
+      <li><a href="07-02-resources-qos.html">07-02</a> requests: whether a node has room is decided on the books</li>
+      <li><a href="../02-workloads/02-06-deployment-theory.html#selector-rule">02-06</a> labels and selectors</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> rolling updates</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-nodeselector">nodeSelector</a>: only nodes with all of these labels</li>
+      <li><a href="../glossary.html#term-node-affinity">node affinity</a>: the same with operators, and as a rule or a wish</li>
+      <li><a href="../glossary.html#term-pod-affinity">Pod affinity, anti-affinity</a>: near other Pods, or away from them</li>
+      <li><a href="../glossary.html#term-taint">taint, toleration</a>: a node refuses Pods; a Pod may come all the same</li>
+      <li><a href="../glossary.html#term-topology-spread">topology spread</a>: divides Pods evenly over nodes or zones</li>
+      <li><a href="#spread">skew</a>: how many more Pods a zone has than the emptiest one</li>
+      <li><a href="../glossary.html#term-preemption">preemption</a>: less important Pods have to go to make room</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: the rules you write into the Pod spec</span>
@@ -91,7 +117,7 @@
   <div class="grid">
     <div class="card"><h4>The book's list</h4><p>To filter: taints, affinity rules in both directions, free ports, enough CPU and memory. To score: is the image on the node already, how much CPU and memory is free, how much does the node run today. Every item is in the table above.</p></div>
     <div class="card"><h4>Decided once</h4><p>Every rule name ends in <code>IgnoredDuringExecution</code>: rules are checked when the Pod is placed, never again. Change a node's label afterwards and the Pods already there stay. Only a <code>NoExecute</code> taint acts on running Pods.</p></div>
-    <div class="card"><h4>Going around it</h4><p>A Pod created with <code>spec.nodeName</code> already set skips the scheduler: the kubelet of that node just runs it, even past <code>NoSchedule</code> taints and full books. For tests and custom schedulers only.</p></div>
+    <div class="card"><h4>Going around it</h4><p>A Pod created with <code>spec.nodeName</code> already set skips the scheduler: nobody checks <code>NoSchedule</code> taints any more. The kubelet still does its own arithmetic: if the node's requests are full, it refuses the Pod (<code>OutOfcpu</code>, <code>OutOfmemory</code>), and nobody looks for another node. For tests and custom schedulers only.</p></div>
   </div>
 
   <!-- ─────────────────────────────── 4 -->
@@ -307,9 +333,7 @@
     </table>
   </div>
   <div class="grid">
-    <div class="card"><h4>How do I read a FailedScheduling event?</h4><p><code>0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match Pod's node affinity/selector.</code> It counts the nodes per <b>first</b> failed filter. Since 1.34 the taint is not named: list the nodes' taints yourself.</p></div>
     <div class="card"><h4>Why did it choose that node?</h4><p>The scores are not shown anywhere by default. In practice: check which nodes pass the filters; among those the differences are small and ties are broken at random.</p></div>
-    <div class="card"><h4>Where do the rules go for a Deployment?</h4><p>Into the Pod template: <code>spec.template.spec</code>. Changing them is a rollout: the new Pods are placed by the new rules.</p></div>
     <div class="card"><h4>Can I run my own scheduler?</h4><p>Yes: <code>spec.schedulerName</code> names it, and several can run side by side. A Pod naming a scheduler that does not exist stays Pending with <b>no</b> events.</p></div>
     <div class="card"><h4>Do the rules apply to DaemonSets?</h4><p>The template's <code>nodeSelector</code>, affinity and tolerations decide which nodes count (<a href="07-05-daemonsets.html">07-05</a>). Spread and Pod affinity make no sense there.</p></div>
     <div class="card"><h4>What about volumes?</h4><p>A Pod with a zonal volume can only run in that volume's zone: one more filter (<a href="../04-state-and-config/04-01-storage-theory.html">04-01</a>, <code>WaitForFirstConsumer</code>).</p></div>
@@ -318,6 +342,10 @@
     <strong>What scheduling rules are NOT</strong>
     Not enforced after placement (except <code>NoExecute</code>). Not security: a toleration or a node label is no access control; whoever can create Pods can write any rule, unless admission control (<a href="../05-api-and-security/05-03-admission-control.html">05-03</a>) restricts it. Not rebalancing. And not a guarantee of capacity: a rule can only choose among nodes that exist.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 10. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 11 -->
   <h2 id="hands-on">11. Hands-on: two zones on a kind cluster</h2>
@@ -698,6 +726,85 @@ Normal  Scheduled  Successfully assigned default/pay-1 to ${S("ok", "worker-1")}
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "A Pod has preferred node affinity (<code>weight: 100</code>) for <code>disktype=ssd</code>. The only node with this label has no room for the Pod's requests; two others have plenty. What does the scheduler do?", options: [
+      { text: "It takes one of the two others, since the full node drops out before the scoring", correct: true, explain: "Filter first, then score. The weight only gives points to nodes that have passed the filter. See <a href='#place-1'>steps 1 to 3</a>." },
+      { text: "It leaves the Pod <code>Pending</code>, since a weight of 100 is as good as a hard rule", explain: "100 is the highest number of points, but it remains a wish. Only <code>required…</code> makes a Pod wait." },
+      { text: "It takes the SSD node, since 100 points are more than free memory can bring", explain: "A node without room never gets to the scoring, however many points it would have." },
+      { text: "It removes other Pods from the SSD node, until the new one has enough room", explain: "That is preemption. It happens only if <i>no</i> node fits, and only against Pods with a lower priority." },
+    ] },
+    { tag: "scenario", prompt: "<pre class='code'>0/5 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match\nPod's node affinity/selector, 1 Insufficient memory.</pre> What is the most sensible first check?", options: [
+      { text: "Is the one node that the Pod's rule fits too full, or is the rule too narrow?", correct: true, explain: "The event counts each node once, by the filter where it failed. Here only one worker has the label, and just that one has no memory left. Give another node the label, or lower the request." },
+      { text: "Which Pods use the most memory on the five nodes, and can one of them be ended?", explain: "Only one node fails for lack of memory. And requests count there, not use." },
+      { text: "Which taint does the first node have, and can a toleration be added for it?", explain: "That is most likely the control-plane node. (Since 1.34 the message doesn't name the taint: list the nodes' taints yourself.) A Pod with an app doesn't belong there, and the affinity would still not fit." },
+      { text: "Is the scheduler working at all, since none of the five nodes is available?", explain: "It has examined all five and written this message. If it weren't working, there would be no event." },
+    ] },
+    { tag: "why", prompt: "All Pods of a Deployment should run only on nodes with the label <code>pool=fast</code>. This works. Then an administrator removes the label from a node, and the Pods there keep running. Why?", options: [
+      { text: "The rules are only checked when a Pod is placed, not while it runs", correct: true, explain: "That is the meaning of <code>IgnoredDuringExecution</code>. At the next rollout, or if a Pod is replaced, the new one goes to a node with the label. Only a taint with <code>NoExecute</code> acts on running Pods. With a Deployment the rules stand in <code>spec.template.spec</code>, so changing them is a rollout, and the new Pods follow the new rules." },
+      { text: "The scheduler checks again only every five minutes, so they'll go soon", explain: "Five minutes are the time a Pod stays on a node that no longer answers. A changed label is never followed up." },
+      { text: "The rule was a soft one, since a hard one would have ended them at once", explain: "A hard rule isn't checked again either. The difference only counts at placement." },
+      { text: "The kubelet keeps the old labels until the node has been restarted", explain: "The label is gone from the Node object at once. Nobody looks at it for running Pods." },
+    ] },
+    { tag: "how", prompt: "Two expressions stand in <b>one</b> <code>matchExpressions</code> list: <code>gpu Exists</code> and <code>zone In [a, b]</code>. Which nodes does this term fit?", options: [
+      { text: "Nodes that have a label <code>gpu</code> and are in zone a or b", correct: true, explain: "Inside a term all expressions must hold, and with <code>In</code> one of the values is enough. For \"or\" between the two, write two terms under <code>nodeSelectorTerms</code>." },
+      { text: "Nodes that have a label <code>gpu</code> or are in zone a or b", explain: "That would be two terms, each with one expression. One matching term is enough." },
+      { text: "Nodes that have the label <code>gpu=true</code> and are in zone a or b", explain: "<code>Exists</code> doesn't look at the value: <code>gpu=a100</code> fits as well, even an empty one." },
+      { text: "Nodes that have a label <code>gpu</code> and are in both of the zones", explain: "<code>In</code> means \"one of these\". A node has only one value per label anyway." },
+    ] },
+    { tag: "scenario", prompt: "Three expensive GPU nodes are to be used only by the ML team. You put the taint <code>dedicated=ml:NoSchedule</code> on them, and the team gets the toleration. The next day two ML Pods are running on normal nodes. What was forgotten?", options: [
+      { text: "A label on the nodes, and node affinity for it in the team's Pods", correct: true, explain: "The taint keeps the others out. The toleration is a permission, not a wish: it opens the door but sends nobody through it. Reserving needs both sides." },
+      { text: "The effect <code>NoExecute</code>, so that the ML Pods have to leave the normal nodes", explain: "It acts on Pods on the <i>tainted</i> node. The normal nodes have no taint." },
+      { text: "A taint on the normal nodes too, so that the ML Pods aren't let in there", explain: "Then all the other apps would need a toleration. The rule belongs in the ML Pods." },
+      { text: "<code>operator: Exists</code> in the toleration, so that it fits all three of the nodes", explain: "Then it would accept any value of the key. It fits the three nodes already; it just doesn't pull." },
+    ] },
+    { tag: "what", prompt: "You put the taint <code>repair=yes:NoExecute</code> on a node. On it run Pod A without a toleration, and Pod B with this toleration and <code>tolerationSeconds: 120</code>. What happens?", options: [
+      { text: "A is evicted at once; B after two minutes, unless the taint is gone by then", correct: true, explain: "<code>NoExecute</code> is the only effect that acts on running Pods. Without <code>tolerationSeconds</code> B could stay for good." },
+      { text: "A stays, but nothing new comes; B is evicted after a delay of two minutes", explain: "Staying would be <code>NoSchedule</code>. And with that, B wouldn't have to go either." },
+      { text: "A is evicted after five minutes; B after two, since its own value is lower", explain: "The five minutes come from tolerations that each Pod gets for <code>not-ready</code> and <code>unreachable</code>. This taint is your own." },
+      { text: "A is evicted at once; B stays, and the 120 seconds only count for new Pods", explain: "For new Pods the toleration counts too. The seconds say how long a Pod may remain after the taint appears." },
+    ] },
+    { tag: "how", prompt: "Three zones with 4, 2 and 3 Pods of the app <code>web</code> (zones a, b, c). There is a spread rule: <code>maxSkew: 1</code>, <code>DoNotSchedule</code>. Where may the next Pod go?", options: [
+      { text: "Only to b: 3 − 2 = 1; in c it would be 4 − 2 = 2, in a even 5 − 2 = 3", correct: true, explain: "Count the zone with the new Pod, and subtract the emptiest zone, here 2. Try your own numbers in <a href='#spread'>the rule</a>." },
+      { text: "To b and c: c has 3 and b has 2, so the difference is 1 at the moment", explain: "The new Pod counts too: with it, c would have 4." },
+      { text: "Only to b: the rule always sends the next Pod to the emptiest zone", explain: "The result is right, the rule isn't: with <code>maxSkew: 2</code>, c would be allowed as well. It is a border, not a command." },
+      { text: "To none: a has 4 and b has 2, so the rule is broken already", explain: "An imbalance that exists isn't repaired, but it doesn't block everything either. Only the zone the new Pod goes to is judged." },
+    ] },
+    { tag: "scenario", prompt: "A Deployment has 3 replicas and required Pod anti-affinity against itself, <code>topologyKey: kubernetes.io/hostname</code>. There are exactly 3 workers. With <code>maxSurge: 1</code> and <code>maxUnavailable: 0</code>, a rollout hangs. Why?", options: [
+      { text: "The new Pod finds no worker without a <code>web</code> Pod, and no old one goes before it is Ready", correct: true, explain: "Each waits for the other. As a wish (<code>preferred…</code>) or with a spread rule it works. Or one Pod may be missing: <code>maxUnavailable: 1</code>." },
+      { text: "The new Pod has another template hash, so the rule doesn't know which Pods to avoid", explain: "The rule selects by the app's label, and the old and the new Pods have it. That is just why it blocks." },
+      { text: "The new Pod waits for its image, which has to be fetched on all three workers first", explain: "It is fetched only on the node that the Pod goes to. And first the Pod needs a node." },
+      { text: "The new Pod has to take over the worker of one certain old Pod, and that one is still there", explain: "Pods of a Deployment have no fixed place. Any worker without a <code>web</code> Pod would do." },
+    ] },
+    { tag: "where", prompt: "Your web app has 9 replicas in a cluster with three zones. If one zone fails, at most a third may be gone. Which rule says this best?", options: [
+      { text: "Topology spread over <code>topology.kubernetes.io/zone</code> with <code>maxSkew: 1</code>", correct: true, explain: "3 per zone. It fits any number of replicas, and the scheduler has less work with it than with Pod affinity." },
+      { text: "Required Pod anti-affinity over <code>topology.kubernetes.io/zone</code>", explain: "It means \"at most one per zone\". The fourth Pod would stay <code>Pending</code>." },
+      { text: "Topology spread over <code>kubernetes.io/hostname</code> with <code>maxSkew: 1</code>", explain: "This spreads over <i>nodes</i>. If zone a has more nodes than the others, more Pods are there as well." },
+      { text: "A nodeSelector with the three zones, so that all of them are used", explain: "A nodeSelector can't say \"one of these\": each label has one exact value. And it wouldn't divide anything." },
+    ] },
+    { tag: "what", prompt: "The cluster is full. A Pod with the priority 1,000,000 is created, all others have 0. What does the scheduler do?", options: [
+      { text: "It looks for a node where removing less important Pods would make enough room", correct: true, explain: "They end with their normal grace period, then the important one is bound. Their controllers create new ones, and those wait: priority creates no room, it only divides it differently." },
+      { text: "It puts the Pod at the front of the queue, and there it waits until a Pod ends", explain: "That is the effect of <code>preemptionPolicy: Never</code>. By default it may push others out." },
+      { text: "It puts the Pod on the emptiest node anyway, and the kubelet evicts the others", explain: "The scheduler never books more than there is. And the kubelet evicts only when the node really runs short." },
+      { text: "It reports the lack to the cloud, and the Pod waits until a new node has come", explain: "This is what a node autoscaler does, and it is an add-on. Preemption works without one." },
+    ] },
+    { tag: "why", prompt: "Why does the lesson advise against writing <code>nodeName: worker-3</code> straight into a Pod?", options: [
+      { text: "The scheduler is bypassed: if this node is full or gone, no other one is looked for", correct: true, explain: "On a full node the kubelet refuses the Pod: it ends as <code>Failed</code>, with <code>OutOfcpu</code> or <code>OutOfmemory</code>. A <code>NoSchedule</code> taint isn't even looked at. And if <code>worker-3</code> no longer exists tomorrow, there is no replacement. \"Somewhere with an SSD\" outlives the exchange of nodes, a name doesn't." },
+      { text: "The scheduler treats it as a wish, so the Pod can also land on another node", explain: "There is no scheduling at all any more: the field is what the scheduler would have written." },
+      { text: "The API server refuses the field, since only the scheduler is allowed to set it", explain: "It accepts it. The kubelet of this node then takes the Pod, if there is room for it." },
+      { text: "The scheduler has to score all nodes for it, and that costs time in large clusters", explain: "It has nothing to do with such a Pod. Pod affinity is what costs time." },
+    ] },
+    { tag: "notfor", prompt: "Only the payment team may use the nodes <code>pool=pay</code>, for security reasons. \"We have a taint there, and only the team knows the toleration.\" Is this protection enough?", options: [
+      { text: "No: whoever may create Pods can write any toleration; the API doesn't ask", correct: true, explain: "Scheduling rules bring order, not access control. What a team may write in its Pods is decided by an admission policy, together with rights per Namespace." },
+      { text: "No: a taint with <code>NoSchedule</code> can be passed; <code>NoExecute</code> would be safe", explain: "A toleration can be written for <code>NoExecute</code> just as well." },
+      { text: "Yes: without the toleration no Pod gets there, and the scheduler sees to it", explain: "For Pods without it, that is right. But the text of a toleration is no secret: <code>kubectl describe node</code> shows the taint." },
+      { text: "Yes: a toleration can only be used in the Namespace where it was created", explain: "A toleration isn't an object with a Namespace, just some lines in the Pod." },
+    ] },
+    { tag: "scenario", prompt: "For your shop with 6 replicas somebody has written: spread over zones with <code>maxSkew: 1</code> and <code>DoNotSchedule</code>. There are two zones with 3 Pods each. At night zone b fails completely. What happens to the 3 lost Pods, and would you change the rule?",
+      hint: "How many Pods does zone b count after the failure, and what does that mean for zone a? And then: what do you want in an emergency?",
+      reveal: "<b>What happens:</b> after about five minutes the Pods of the dead nodes are given up, and the Deployment creates 3 new ones. For zone a the calculation is now 3 + 1 = 4, and zone b counts 0: a skew of 4. So they stay <code>Pending</code>, although zone a may have room. (An empty zone still counts as long as its nodes are in the cluster, since taints are ignored in the counting by default.)<br><br><b>The effect:</b> the shop runs with half of its Pods, just when all users arrive at zone a.<br><br><b>The change:</b> <code>whenUnsatisfiable: ScheduleAnyway</code>. In quiet times the scheduler still spreads as evenly as it can, but in an emergency running is more important than evenness. <code>DoNotSchedule</code> suits if it would be worse to have too many in one place than too few running.<br><br><b>And afterwards:</b> when zone b is back, nothing moves by itself. The Pods stay in zone a until they are replaced, for example by <code>kubectl rollout restart</code>." },
+  ]);
 </script>
 </body>
 </html>

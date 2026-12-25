@@ -48,6 +48,32 @@
   <p class="lede">A process that is running is not the same as an app that works. <b>Probes</b> are how the kubelet asks your container three questions: have you started, can you take traffic, are you still alive.
     The answers decide whether the Pod gets requests and whether the container is restarted. The other end of a container's life needs the same care: a <b>graceful shutdown</b> lets it finish its requests before it is killed.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Choose the right probe for a symptom: slow start, short overload, a hang</li>
+      <li>Calculate how long the kubelet waits before it acts</li>
+      <li>Decide what <code>/healthz</code> and <code>/ready</code> may check, and what never</li>
+      <li>Follow a failed readiness probe from the kubelet to the Service</li>
+      <li>Put the steps of a shutdown in order, and find the requests that get lost on the way</li>
+      <li>Give the grace period enough room for the hook and the app</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">02-04</a> restart policies and <a href="../02-workloads/02-04-pod-lifecycle-exec.html#backoff">CrashLoopBackOff</a></li>
+      <li><a href="../03-networking/03-01-service-theory.html#endpointslices">03-01</a> EndpointSlices: which Pods a Service sends to</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html#settings">02-08</a> a rollout waits for Pods that are available</li>
+      <li><a href="../00-containers/00-04-run-and-build.html">00-04</a> process 1, and the exec form of <code>CMD</code></li>
+      <li><a href="../02-workloads/02-02-multi-container-pods.html#native">02-02</a> native sidecars</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-probe">probe</a>: a check that the kubelet runs against a container, again and again</li>
+      <li><a href="../glossary.html#term-startup-probe">startup probe</a>: has the app started? Holds the other two back until then</li>
+      <li><a href="../glossary.html#term-readiness-probe">readiness probe</a>: may traffic come in?</li>
+      <li><a href="../glossary.html#term-liveness-probe">liveness probe</a>: must the container be restarted?</li>
+      <li><a href="../glossary.html#term-lifecycle-hook">lifecycle hook</a>: something to do right after the start or before the stop</li>
+      <li><a href="../glossary.html#term-graceful-shutdown">graceful shutdown</a>: finish the open requests, then exit</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: containers, Pods</span>
     <span class="chip c-spec">desired state: the probe and lifecycle fields you write</span>
@@ -255,7 +281,6 @@
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How do I pick the numbers?</h4><p>Measure the slowest start you have seen and give the startup probe twice that. Keep liveness slow and forgiving (period 10, threshold 3, timeout 2 or more). Make readiness quicker (period 5): being out of rotation for a moment is cheap.</p></div>
-    <div class="card"><h4>Why not always add a liveness probe?</h4><p>A wrong liveness probe causes outages that would not exist without it. A restart helps only when the app cannot recover alone. Start with readiness; add liveness for hangs you have actually seen.</p></div>
     <div class="card"><h4>Where do I see probe results?</h4><p><code>kubectl describe pod</code>: the three probe lines under the container, and events of type <code>Unhealthy</code> and <code>Killing</code>. Successes are not logged. <code>kubectl get pod -o wide</code> shows READY and RESTARTS.</p></div>
     <div class="card"><h4>Who sends the probe, and from where?</h4><p>The kubelet of the Pod's node, to the Pod IP. A NetworkPolicy (<a href="07-07-networkpolicy.html">07-07</a>) does not block it. A service mesh that demands mTLS can: meshes rewrite probes for that reason.</p></div>
     <div class="card"><h4>Does readiness matter for a Pod without a Service?</h4><p>For rollouts, yes (availability). For a queue worker with no inbound traffic it mostly decides how fast a rollout proceeds.</p></div>
@@ -265,6 +290,10 @@
     <strong>What probes are NOT</strong>
     Not monitoring: nobody is paged, and successes leave no trace. Not a check of the whole system: one container answers for itself. Not a load balancer's health check, although cloud load balancers have their own. Not a way to restart a Pod on another node: liveness restarts the container where it is.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 9. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="hands-on">10. Hands-on: probes on a real Deployment</h2>
@@ -682,6 +711,91 @@ ${S("sys", "t = 30 s")}    SIGKILL, only if something still runs (exit 137)`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A Pod's readiness probe fails three times in a row. What does Kubernetes do?", options: [
+      { text: "It takes the Pod out of the Service, and goes on checking", correct: true, explain: "The container keeps running. As soon as the probe passes again, the Pod gets traffic again: step aside, come back, without anybody's help. See <a href='#probe-3'>step 3</a>." },
+      { text: "It restarts the container in the same Pod, with the same IP", explain: "That is the answer to a failed <i>liveness</i> probe. Readiness only decides about traffic." },
+      { text: "It deletes the Pod, and the ReplicaSet creates a new one", explain: "No probe deletes a Pod. Even with liveness, the Pod stays, and only the container in it is replaced." },
+      { text: "It marks the Pod in the list, and otherwise changes nothing", explain: "The mark, <code>0/1</code>, is only what you see. The EndpointSlice is changed too, and with it the way of the requests." },
+    ] },
+    { tag: "how", prompt: "A liveness probe has <code>periodSeconds: 20</code> and <code>failureThreshold: 4</code>, no delay. A running app hangs. How long until the kubelet steps in, at most?", options: [
+      { text: "About 80 seconds: 4 failures, 20 seconds apart", correct: true, explain: "Then comes the grace period of the stop. If the probe doesn't refuse but times out, <code>timeoutSeconds</code> comes on top. Try your own values in <a href='#timing'>the timing</a>." },
+      { text: "About 20 seconds: a failed probe is enough for a hanging app", explain: "Then <code>failureThreshold</code> would have to be 1. That is dangerous: a single slow answer would mean a restart." },
+      { text: "About 24 seconds: the two numbers are added up", explain: "They are multiplied: there are 20 seconds between any two of the four checks." },
+      { text: "About 30 seconds: that is the default time for a restart", explain: "30 seconds come from the default values, 3 × 10. Here both are changed." },
+    ] },
+    { tag: "scenario", prompt: "A new version loads a large cache at its start and needs 90 seconds for it. It has only a liveness probe with the default values. What do you see, and what do you do?", options: [
+      { text: "<code>CrashLoopBackOff</code>: it is killed after 30 seconds; add a startup probe with enough room", correct: true, explain: "For example 30 × 10 s = 300 s. It holds back the other two, and after its first success it never runs again. So a later hang is still found quickly." },
+      { text: "<code>0/1</code> for 90 seconds, then <code>1/1</code>: liveness waits until the app is Ready", explain: "Liveness doesn't wait for readiness. Without a startup probe it begins right after the container's start." },
+      { text: "<code>CrashLoopBackOff</code>: the app has a fault; look in its log for the crash", explain: "The app is fine, it only isn't given the time. The events tell it: <code>failed liveness probe, will be restarted</code>." },
+      { text: "<code>Running</code> with many restarts: raise <code>terminationGracePeriodSeconds</code> to 90", explain: "This is the time for <i>stopping</i>. It doesn't give the app a second more for its start." },
+    ] },
+    { tag: "where", prompt: "The app has two paths for checks. Where may you check whether the database can be reached?", options: [
+      { text: "In the path for readiness, if the app can do nothing without the database", correct: true, explain: "If it fails, the Pod only steps aside and comes back by itself. But think of this: if all Pods look at the same database, they all step aside together." },
+      { text: "In the path for liveness, so that the app connects anew by a restart", explain: "A restart doesn't bring the database back. All Pods would restart at once, and this storm lasts longer than the fault itself." },
+      { text: "In both paths, so that the two always give the same answer", explain: "They answer two questions. \"Can I take traffic now?\" may be no, while \"am I beyond repair?\" is no as well." },
+      { text: "In the path for the start, and only there, so that it is checked once", explain: "Then a database that is away for a moment would keep every new Pod from starting, and it would be killed after a while." },
+    ] },
+    { tag: "why", prompt: "A web server has no probes. The team wants to add a liveness probe \"to be on the safe side\", with the values <code>timeoutSeconds: 1</code> and <code>failureThreshold: 1</code>. What will probably happen?", options: [
+      { text: "Restarts without need: one slow answer is enough, for example under load", correct: true, explain: "And then the other Pods get even more load. A wrong liveness probe causes failures that wouldn't exist without it. Begin with readiness, and add a patient liveness probe if the app really does hang at times." },
+      { text: "Nothing bad: a restart is quick, and the Service sends to the others", explain: "As long as the others are healthy. But they have the same probe and now get the load of this one as well." },
+      { text: "Nothing at all: without a readiness probe, the liveness probe isn't run", explain: "The two don't depend on each other. Each runs for itself." },
+      { text: "Failed rollouts: the rollout waits until the liveness probe has passed", explain: "Rollouts wait for readiness. Without such a probe, a new Pod counts as ready at once." },
+    ] },
+    { tag: "why", prompt: "A Deployment without a readiness probe gets a new version. Each Pod needs 25 seconds to warm up. During the rollout users see errors. Why?", options: [
+      { text: "Each new Pod counts as ready at once, so old ones go before it can answer", correct: true, explain: "\"No probe\" means \"passed\". With a readiness probe the rollout waits for a real yes, and if that never comes, the old version goes on serving." },
+      { text: "The new Pods are left out of the Service, so the old ones are overloaded", explain: "It is the other way round: they are taken in much too early." },
+      { text: "The rollout stops all old Pods first, and then it starts the new ones", explain: "That is the strategy <code>Recreate</code>. By default old and new ones are exchanged step by step." },
+      { text: "The kubelet kills the new Pods after 25 seconds, since no probe has passed", explain: "Without probes the kubelet kills nobody." },
+    ] },
+    { tag: "how", prompt: "Your database client doesn't speak HTTP. Which statement about <code>tcpSocket</code> as a probe is right?", options: [
+      { text: "It only proves that the port accepts connections, not that the app works", correct: true, explain: "A hanging app can still accept connections. If the image has a tool of its own, such as <code>pg_isready</code>, <code>exec</code> says more. It costs a process at each check." },
+      { text: "It sends a short query, and it counts as passed if an answer comes back", explain: "It opens the connection and closes it again. It knows nothing of the app's language." },
+      { text: "It checks the port over the Service, so also whether the way there is open", explain: "The kubelet asks the Pod directly, from its own node. The Service isn't on this way." },
+      { text: "It needs a shell in the image, since the check is run inside the container", explain: "That holds for an <code>exec</code> probe that calls a shell. The kubelet makes the connection by itself." },
+    ] },
+    { tag: "what", prompt: "A Pod is being deleted. Its <code>preStop</code> hook sleeps for 5 seconds. When does the app get SIGTERM?", options: [
+      { text: "After the hook has ended; until then it goes on serving as normal", correct: true, explain: "Meanwhile the news spreads that no more requests are to go to this Pod. That is what these seconds are for." },
+      { text: "At once, and the hook runs next to it, so that it can clean up", explain: "Then the sleep would have no use. The hook is called <code>preStop</code> since it comes before the stop." },
+      { text: "After 30 seconds, when the grace period is over, whatever the hook does", explain: "At that point SIGKILL comes, for everything that is still running. SIGTERM comes much earlier." },
+      { text: "After all proxies have confirmed that they no longer send anything there", explain: "Nobody waits for such a confirmation. This is the very gap that the sleep is to cover." },
+    ] },
+    { tag: "scenario", prompt: "With every rollout a few requests fail with <code>connection refused</code>, never more than a handful. All probes are fine. The app exits as soon as it gets SIGTERM. What do you change?", options: [
+      { text: "Add a <code>preStop</code> sleep of a few seconds, so that the app is still there meanwhile", correct: true, explain: "The stop of the app and the removal from the Service begin at the same moment, and nobody waits for the other. In a few places requests still arrive when the app is gone. In addition, the app should finish what it has begun." },
+      { text: "Raise the grace period from 30 to 60 seconds, so that the app has more time", explain: "It doesn't use the time: it exits at once. A longer limit changes nothing for it." },
+      { text: "Add a startup probe, so that the new Pods don't get their traffic too early", explain: "The new ones aren't the trouble here: their probes are fine. The errors come from the old ones that go." },
+      { text: "Use <code>--grace-period=0 --force</code>, so that the old Pods are gone more quickly", explain: "Then they are gone even sooner, and more requests are lost." },
+    ] },
+    { tag: "what", prompt: "In the EndpointSlice of a Service you find this endpoint: <pre class='code'>ready: false\nserving: true\nterminating: true</pre>What is going on with its Pod (<a href='#readiness-services'>section 6</a>)?", options: [
+      { text: "It is being deleted and still answers; new requests go to the others", correct: true, explain: "For a Pod that is being deleted, <code>ready</code> is always false. <code>serving</code> says that its readiness probe still passes: it can finish what it has begun. (Only if a Service has no other endpoint left may a proxy still use it.)" },
+      { text: "Its readiness probe fails; it gets requests again as soon as it passes", explain: "Then <code>serving</code> would be false too, and <code>terminating</code> as well: nobody has deleted the Pod." },
+      { text: "It has just been started, and its readiness probe hasn't passed so far", explain: "Then <code>serving</code> would be false. And <code>terminating</code> only comes with a deletion timestamp." },
+      { text: "Its container is being restarted, since the liveness probe has failed", explain: "A restart takes place in the same Pod, and the Pod isn't deleted for it. So <code>terminating</code> would be false." },
+    ] },
+    { tag: "how", prompt: "The longest request takes 40 seconds. The <code>preStop</code> hook sleeps 5. Which <code>terminationGracePeriodSeconds</code> do you need at least?", options: [
+      { text: "More than 45, since the hook and the app share one budget", correct: true, explain: "So take 60, for example. With the default of 30, SIGKILL would come in the middle of a long request: after 5 seconds for the hook, 25 would be left." },
+      { text: "40, since the clock starts when the app has got its SIGTERM", explain: "It starts earlier, with the delete itself. The hook's 5 seconds count." },
+      { text: "35, since the hook runs in parallel to the last requests", explain: "The app does go on answering during the hook. But a request that comes in during the last second of the hook needs 40 more." },
+      { text: "30, since the default is enough for everything that serves a Service", explain: "The default doesn't know how long your requests take." },
+    ] },
+    { tag: "why", prompt: "A container is killed after exactly 30 seconds on every stop, with exit code 137. Its image ends with <code>CMD ./start.sh</code>, and the script starts the server. Why doesn't the server exit by itself?", options: [
+      { text: "Process 1 is a shell, and it doesn't pass SIGTERM on to the server", correct: true, explain: "The server never hears that it should stop. Use the exec form, <code>CMD [\"./start.sh\"]</code>, and in the script <code>exec server …</code>, so that the server itself becomes process 1." },
+      { text: "A script isn't allowed to end itself, so Kubernetes has to do it", explain: "A script may exit whenever it likes. It just doesn't know that it should." },
+      { text: "The server gets SIGTERM, but it needs longer than 30 seconds to stop", explain: "Possible with other apps. But here the way of starting it already explains it, and always exactly 30 fits a signal that nobody hears." },
+      { text: "The image has no <code>preStop</code> hook, and without one no signal is sent", explain: "The signal is sent in any case. The hook only shifts it." },
+    ] },
+    { tag: "notfor", prompt: "What can you <b>not</b> expect from a liveness probe?", options: [
+      { text: "That it moves the Pod to another node when this one is overloaded", correct: true, explain: "It restarts the container where it is: the same Pod, the same node, the same IP. New Pods on other nodes come from the ReplicaSet and the scheduler." },
+      { text: "That it notices when the process is running but no longer answers", explain: "That is just what it is for: a running process isn't yet a working app." },
+      { text: "That it goes on checking after the container has been restarted", explain: "It begins anew with each start, for the container's whole life." },
+      { text: "That it takes the Pod's <code>restartPolicy</code> into account", explain: "It does: the kubelet stops the container, and the policy decides what follows." },
+    ] },
+    { tag: "scenario", prompt: "At noon the database is away for one minute. Then it is back, but the shop stays down for another ten minutes. All Pods show <code>RESTARTS 4</code> and <code>CrashLoopBackOff</code>. In the YAML, liveness and readiness both use <code>/health</code>, and this path asks the database. Explain what happened. How do you build it anew?",
+      hint: "What did each of the two probes do at noon? Why was the fault over, but the shop wasn't? And what may each path check?",
+      reveal: "<b>What happened:</b> the database was away, so <code>/health</code> failed in all Pods at the same time. Readiness took them out of the Service; that alone would have been over as soon as the database was back. But liveness counted as well, and it restarted all the containers. When they started, they all wanted to connect and load at once, failed again in part, and the waiting time between two restarts grew each time: that is <code>CrashLoopBackOff</code>. So a short fault became a long one.<br><br><b>How to build it:</b> two paths. <code>/healthz</code> for liveness says only \"my process answers\", without the network. <code>/ready</code> for readiness says \"I can serve now\" and may look at the database, if the app is no use without it.<br><br><b>And the values:</b> liveness patient (every 10 s, 3 times, timeout 2 s or more), readiness quicker, a startup probe if the start takes long.<br><br><b>One more thought:</b> if all Pods step aside together, the Service has nobody left, and users only see \"connection refused\". Often it is better if the app stays reachable and shows a clear message as long as the database is away." },
+  ]);
 </script>
 </body>
 </html>

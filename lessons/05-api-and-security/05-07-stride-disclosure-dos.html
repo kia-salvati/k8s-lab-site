@@ -44,6 +44,33 @@
   <p class="lede">Two more STRIDE letters. <b>I</b>: someone <b>reads</b> what they should not, and the prize is etcd, because everything is in it. <b>D</b>: someone makes the cluster <b>unavailable</b>, by eating a node's resources or by drowning the API server.
     Four attacks are shown working, then stopped. The lesson ends where the last letter begins: <b>E</b>, elevation of privilege, at the API's authorization gate.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Explain why access to a control plane node goes past every gate of the API</li>
+      <li>Say what encryption at rest protects, and where its key has to be</li>
+      <li>Find the ways out for data in a default cluster: rights, network, backups</li>
+      <li>Calculate how many Pods a quota still lets in, and find the error when a Deployment stays short</li>
+      <li>Choose the right limit: per container, per Pod's processes, per Namespace, per API client</li>
+      <li>Say what still works when the API server or etcd is overloaded</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-06-stride-spoofing-tampering.html#stride">05-06</a> STRIDE and the first three letters</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html#at-rest">04-04</a> encryption at rest, step by step</li>
+      <li><a href="05-02-rbac.html#authz">05-02</a> RBAC and the Node authorizer</li>
+      <li><a href="05-03-admission-control.html#plugins">05-03</a> admission: quotas and defaults</li>
+      <li><a href="../01-big-picture/01-02-architecture.html#control-plane">01-02</a> etcd and its majority (quorum)</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-information-disclosure">information disclosure</a>: data reaches somebody who shouldn't have it</li>
+      <li><a href="../glossary.html#term-denial-of-service">denial of service</a>: something is made unusable for the others</li>
+      <li><a href="#etcd">DEK and KEK</a>: the key for the data, and the key that locks that key</li>
+      <li><a href="#etcd">KMS, HSM</a>: a service or a device that keeps keys outside the cluster</li>
+      <li><a href="../glossary.html#term-limitrange">LimitRange</a>: defaults and bounds for each container of a Namespace</li>
+      <li><a href="../glossary.html#term-pid-limit">PID limit</a>: how many processes a Pod may have</li>
+      <li><a href="../glossary.html#term-apf">API Priority and Fairness</a>: each client gets its share of the API server</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: a limit, a quota, a policy you write</span>
@@ -303,13 +330,14 @@ workload-low      Limited   100                        128</span>
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>My cloud encrypts the etcd disk. Is that encryption at rest?</h4><p>It protects against a stolen disk. It does not protect against anyone who can ask etcd or read a backup taken through etcd: they get plain data. Secret encryption in the API server protects those paths too.</p></div>
-    <div class="card"><h4>Why a quota AND limits?</h4><p>Limits cap one container. A quota caps the Namespace's sum and its object count. Without limits one Pod starves a node; without a quota a thousand small Pods starve the cluster.</p></div>
-    <div class="card"><h4>How does a Deployment hit a quota?</h4><p>Quietly. The Deployment and its ReplicaSet are created; the ReplicaSet's Pod creations are refused one by one. <code>kubectl get deploy</code> shows fewer ready than desired, and the reason is in the ReplicaSet's events.</p></div>
     <div class="card"><h4>Where does API fairness not help?</h4><p>When the flood comes from many identities at once, or never reaches authentication (a network-level flood). That is what private endpoints and firewalls are for.</p></div>
     <div class="card"><h4>Is a NetworkPolicy a DoS control or a disclosure control?</h4><p>Both. It stops a stranger's packets from reaching the Pod at all (DoS), and it stops a compromised Pod from connecting to data it should never see (disclosure).</p></div>
     <div class="card"><h4>What are quotas NOT for?</h4><p>Fair scheduling between Pods on a node, protecting against a single huge Pod (use a LimitRange <code>max</code>), or limiting cluster-scoped objects such as Namespaces themselves.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <h3 id="break-it">Break it → fix it</h3>
   <div class="tryit">
@@ -701,6 +729,85 @@ ${S("sys", "only the API servers can reach port 2379; alerts on slow requests in
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "Somebody logs in to a control plane node with a stolen SSH key and reads Secrets from etcd. Why does nothing about it appear in the API server's audit log?", options: [
+      { text: "He reads the store directly, and the API server is never asked", correct: true, explain: "Login, RBAC, admission and the audit log all live in the API server. On this way there is none of them. So: few people on these nodes, each with a login of his own, and a record on the node itself." },
+      { text: "He is an admin there, and an admin's requests aren't written down", explain: "The audit log knows no such exception by default. If he went through the API server, his requests could be seen." },
+      { text: "He only reads, and the audit log only has requests that change something", explain: "Reads can be logged as well; the policy decides. But here there is no request at all." },
+      { text: "He uses the API server's certificate, so the log shows the API server", explain: "The API server writes its log about requests that <i>arrive</i> at it. Its own connection to etcd isn't one of them, whoever uses it." },
+    ] },
+    { tag: "how", prompt: "A cluster encrypts Secrets with a local key: it stands in a file on the control plane node. An attacker gets a copy of the whole disk of this node. What does he have?", options: [
+      { text: "All Secrets: the key lies next to the data that it is meant to protect", correct: true, explain: "The lock is on, but the key is in the door. A key service outside (KMS) helps: then the disk holds only locked data and a locked key." },
+      { text: "Nothing useful: without a running API server nobody can decrypt it", explain: "Any program can do that with key and data. The API server has no secret of its own beyond the file." },
+      { text: "Only the old Secrets: the new ones are encrypted with a fresh key", explain: "All of them are encrypted with the key in the file, as long as you don't change it. And that file is on the disk." },
+      { text: "Only the names of the Secrets: the values are locked in the key service", explain: "That would be the case with KMS. With a local provider there is no such service." },
+    ] },
+    { tag: "what", prompt: "With a KMS provider there are two keys. What does the outer one, the KEK, do, and where is it?", options: [
+      { text: "It locks the data's key, and it never leaves the service outside", correct: true, explain: "The Secrets are encrypted with the DEK, and that one lies next to them, but only in locked form. Each unlocking is a call to the service: it can be logged, and it can be stopped." },
+      { text: "It locks the Secrets, and it lies in a Secret in <code>kube-system</code>", explain: "Then it would lie in the store that it is meant to protect. That is just what this scheme is to avoid." },
+      { text: "It locks the traffic to etcd, and it lies on each control plane node", explain: "The connection is protected by TLS with certificates. KEK and DEK are about what is written." },
+      { text: "It locks the data's key, and it lies next to it in etcd", explain: "The first half is right. But a lock and its key in one place protect against nothing." },
+    ] },
+    { tag: "scenario", prompt: "\"Our cloud encrypts the disks of etcd, so our Secrets are encrypted at rest.\" Last week a backup made with etcd's own tool lay in an open storage bucket. Was the statement of any help?", options: [
+      { text: "No: the tool gets readable data from etcd, and the backup contains it", correct: true, explain: "Disk encryption helps against a stolen disk. Whoever asks etcd, or reads what etcd has given out, gets plain data. If the API server encrypts Secrets itself, they are locked in the backup too." },
+      { text: "Yes: a backup of an encrypted disk is encrypted with the same key", explain: "That would hold for a copy of the disk itself. This backup was made through etcd, which had already unlocked the disk." },
+      { text: "No: the cloud's encryption is too weak for this kind of data", explain: "It isn't about the strength. The way of the data goes past this lock." },
+      { text: "Yes: Secrets are always stored in base64, so nobody could read them", explain: "base64 needs no key. Everybody can turn it back." },
+    ] },
+    { tag: "where", prompt: "An attacker gets a shell in the web Pod. Without any special settings: what can he reach over the network from there?", options: [
+      { text: "All other Pods of the cluster, in every Namespace, also the database", correct: true, explain: "The Pod network is open by default. A NetworkPolicy that forbids everything first, and then allows web → database on one port, closes this. It needs a network plugin that enforces it." },
+      { text: "Only the Pods of the same Namespace, since that is what they are for", explain: "Namespaces separate names, rights and quotas. For the network they are no border." },
+      { text: "Only the Pods for which there is a Service, since the others have no name", explain: "The names help him to find them, but every Pod has an IP that can be reached." },
+      { text: "Only the Pods on the same node, since the others are behind a firewall", explain: "Pods reach each other across nodes, without any firewall in between. That is a basic rule of the Pod network." },
+    ] },
+    { tag: "how", prompt: "A Namespace has a quota of <code>pods: \"20\"</code>; 17 Pods are running. You scale a Deployment from 5 to 10. What happens?", options: [
+      { text: "3 more Pods are created; the other 2 are refused, and the Deployment stays at 8/10", correct: true, explain: "20 − 17 = 3. Each Pod is counted by itself, and the ReplicaSet goes on trying. Try your own numbers in <a href='#dos-cluster'>the counter</a>." },
+      { text: "No Pod is created, since the change as a whole doesn't fit into the quota", explain: "The change to the Deployment is only a number; the quota counts Pods. What still fits is let in." },
+      { text: "All 5 are created, since the quota counts only new Deployments, not scaling", explain: "It counts Pods, wherever they come from." },
+      { text: "All 5 are created, and 2 Pods of other apps are deleted to make room", explain: "A quota never deletes anything. Even if you lower it, whatever is running goes on." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl apply</code> said <code>created</code>, but the Deployment stays at 2 of 3. There is no third Pod in the list, not even a failing one. Where do you look, and what for?", options: [
+      { text: "In the events of the ReplicaSet, for a <code>FailedCreate</code> that names the reason", correct: true, explain: "The Pod was refused before it existed, for example with <code>exceeded quota</code>. The request came from the ReplicaSet controller, so the error stands there and not in your terminal." },
+      { text: "In the logs of the two Pods that are running, for an error about the third", explain: "They know nothing of each other. What the app writes has nothing to do with creating Pods." },
+      { text: "In the events of the nodes, for a sign that there is no room for the third", explain: "Then the Pod would exist and be <code>Pending</code>. Here it doesn't exist." },
+      { text: "In the quota of the cluster, for the total of Pods in all the Namespaces", explain: "A quota always belongs to one Namespace. And first you would have to know that a quota is the reason." },
+    ] },
+    { tag: "why", prompt: "In a Namespace with a quota on <code>limits.memory</code>, a Pod without any limits is refused: <code>must specify limits.memory</code>. What is the friendliest fix for the whole team?", options: [
+      { text: "A LimitRange with default values, which fills in what a container leaves out", correct: true, explain: "Then the quota can add up, and nobody has to think of it every time. Who needs more writes it down. It holds for new Pods." },
+      { text: "A larger quota, so that Pods without limits fit into the total as well", explain: "The size isn't the problem. Without a number the API server can't add anything up." },
+      { text: "A <code>podPidsLimit</code> on the nodes, which gives every Pod its fixed limits", explain: "This one only counts processes, not memory." },
+      { text: "A second quota on <code>requests.memory</code>, which takes the place of the limits", explain: "Then one more value would be demanded. The Pod would be refused all the same." },
+    ] },
+    { tag: "how", prompt: "A Pod starts processes in a loop until nothing more can be started on the node. Which setting keeps the damage inside this Pod?", options: [
+      { text: "<code>podPidsLimit</code> in the kubelet's configuration, for every Pod of the node", correct: true, explain: "At the border, starting processes fails in this Pod only; the neighbors and the kubelet keep their share. It isn't a field of the Pod: one number for each node." },
+      { text: "<code>resources.limits.cpu</code> in the Pod, so that it can't start any more", explain: "The CPU limit slows the Pod down. But each process also takes a process ID, and these run out for the whole node." },
+      { text: "<code>pods: \"1\"</code> in a ResourceQuota, so that only one Pod does the damage", explain: "The quota counts Pods, not processes. One Pod is enough for this attack." },
+      { text: "<code>restartPolicy: Never</code> in the Pod, so that the loop isn't started again", explain: "It never ends in the first place. And until then the node is already unusable." },
+    ] },
+    { tag: "why", prompt: "A broken controller sends thousands of expensive requests to the API server. Even so, the nodes stay <code>Ready</code>, and <code>kubectl</code> works, only a bit slower. What has helped?", options: [
+      { text: "Every client has a queue of its own; the flood fills only the controller's", correct: true, explain: "That is API Priority and Fairness, on by default. The controller gets <code>429 Too Many Requests</code>; the nodes' signs of life travel in another, more important level." },
+      { text: "Every client may send a fixed number a day; the controller has used it up", explain: "There is no such account. It is about shares of what is being worked on right now." },
+      { text: "The kubelets don't need the API server; they report directly to etcd", explain: "Everything goes through the API server, the signs of life as well. That is why such a flood used to bring down whole clusters." },
+      { text: "The admission control has refused the requests, since there were too many", explain: "Admission doesn't see reads and doesn't count requests. The sorting happens before." },
+    ] },
+    { tag: "where", prompt: "Which protection for the API server belongs <b>in front of</b> it, since the API server can't do it itself?", options: [
+      { text: "A firewall that lets only certain addresses reach the port at all", correct: true, explain: "Against a flood from the internet, each connection costs something before it is refused. So the port shouldn't be reachable from everywhere: a private address or a list of allowed ones." },
+      { text: "An RBAC rule that gives the group of anonymous users no rights", explain: "That is already the default. The API server has to accept and check the request in order to say no." },
+      { text: "An audit policy that writes down every request with its address", explain: "It helps you to understand it afterwards. It keeps nobody out." },
+      { text: "A FlowSchema that puts unknown clients into the lowest level", explain: "It is useful, but works <i>inside</i> the API server. A flood on the network is already there by then." },
+    ] },
+    { tag: "why", prompt: "Which rule lets a kubelet read the Secrets of its own Pods, but not those of the other nodes?", options: [
+      { text: "The authorization mode <code>Node</code>, which stands next to <code>RBAC</code>", correct: true, explain: "It knows which Pods run on which node. If one node is taken over, the attacker gets the Secrets of this node, and not those of the whole cluster." },
+      { text: "A Role for each node, which RBAC creates by itself for each Pod", explain: "RBAC creates nothing by itself. The Secrets of a node change with every Pod, so a special mode does this." },
+      { text: "A NetworkPolicy, which lets each kubelet talk only to its own Pods", explain: "It is about connections of Pods, not about reading objects over the API." },
+      { text: "The encryption at rest, which uses another key for each of the nodes", explain: "Encryption works between API server and etcd. Nodes have no part in it." },
+    ] },
+    { tag: "scenario", prompt: "You take over a cluster that three teams share. No Namespace has a quota or a LimitRange, there are no NetworkPolicies, and encryption at rest is off. You have one day. In which order do you work through this, and why? What do you check so that you don't break anything?",
+      hint: "Which of the measures can stop a running app? Which only holds for new Pods? And which one covers a leak that nobody would notice?",
+      reveal: "There is no single right order, but there should be a reason for each step. One good way:<br><br><b>1. LimitRange, then quota, in each Namespace.</b> Both only hold for new Pods, so nothing that runs will stop. First the defaults, so that the quota doesn't refuse Pods without limits. Set the quota above what is in use now, or the next rollout gets stuck, quietly.<br><br><b>2. Encryption at rest.</b> Nobody would notice a leaked backup. The apps don't feel the change: the API server decrypts when it reads. Best with a key service outside. Then write all Secrets once more, or the old ones stay readable.<br><br><b>3. NetworkPolicies, last and one Namespace at a time.</b> They act at once on running Pods, and a forgotten connection stops an app. So first find out who talks to whom (don't forget DNS), allow that, and then forbid the rest.<br><br><b>What you check:</b> after each step, that the Deployments are complete, and the events of the ReplicaSets for <code>FailedCreate</code>." },
+  ]);
 </script>
 </body>
 </html>

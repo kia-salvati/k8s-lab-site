@@ -45,6 +45,28 @@
   <p class="lede">A LoadBalancer Service gives one app one cloud load balancer. Twenty-five apps: twenty-five load balancers, twenty-five bills.
     <b>Ingress</b> puts <b>one</b> load balancer in front of all of them and sorts the requests by <b>hostname</b> and <b>path</b>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Explain what Ingress saves compared to one LoadBalancer Service per app</li>
+      <li>Tell the resource (your rules) from the controller (the program)</li>
+      <li>Predict which rule a request falls under, from hostname, path and path type</li>
+      <li>Say why a Service can't route by hostname</li>
+      <li>Recognize traffic that isn't for Ingress</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="03-01-service-theory.html#types">03-01</a> the types of Services, and what each costs</li>
+      <li><a href="03-02-services-hands-on.html#external-ip">03-02</a> how a LoadBalancer Service gets its address</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#spec-status">01-03</a> desired state, and the controller that makes it real</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-ingress">Ingress</a>: a list of rules, "this host and path to that Service"</li>
+      <li><a href="../glossary.html#term-ingress-controller">Ingress controller</a>: the program that reads the rules and passes on the requests</li>
+      <li><a href="../glossary.html#term-ingress-class">Ingress class</a>: the name by which an Ingress chooses its controller</li>
+      <li><a href="../glossary.html#term-host-path-routing">host-based and path-based routing</a>: sorting by hostname, or by path</li>
+      <li><a href="../glossary.html#term-layer-7">layer 7</a>: the level at which HTTP is readable, with hostname and path</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-extnet">traffic from outside: clients, load balancers</span>
     <span class="chip c-spec">desired state: the Ingress resource (your rules)</span>
@@ -164,10 +186,6 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does the load balancer get created?</h4><p>By the LoadBalancer Service in front of the controller (or by the controller calling the cloud itself). You create it once, when you install the controller. Adding an app later means adding a rule, not a load balancer.</p></div>
-    <div class="card"><h4>Why not one big NodePort and a proxy I run myself?</h4><p>That is what people did, with hand-written NGINX configs. Ingress made the rules a Kubernetes object: declarative, per Namespace, updated by a control loop when Pods come and go.</p></div>
-    <div class="card"><h4>Where do the rules live?</h4><p>In Ingress objects, in the <b>same Namespace as the Services they point to</b>: an Ingress can only name Services of its own Namespace. Several Ingress objects (one per team) are merged by the controller.</p></div>
-    <div class="card"><h4>What about non-HTTP traffic?</h4><p>Not for Ingress: it does HTTP and HTTPS only. A database port or a UDP game server needs a LoadBalancer or NodePort Service (or Gateway API's TCP and UDP routes).</p></div>
     <div class="card"><h4>Is the controller a single point of failure?</h4><p>It is the single door, so run it as a Deployment with several replicas across nodes; the load balancer spreads over them. Its Pods are ordinary Pods: they scale and roll like any other.</p></div>
     <div class="card"><h4>Ingress or a service mesh?</h4><p>A mesh manages traffic <b>between</b> services inside the cluster (and usually brings its own gateway for traffic coming in). Ingress only handles traffic coming <b>in</b>. With a mesh installed you may use its gateway and no Ingress, as the book says.</p></div>
   </div>
@@ -176,6 +194,10 @@
     Not a Service type (it sits in front of Services). Not a load balancer by itself, and not a controller: the resource alone does nothing. Not for TCP or UDP. Not a full API gateway: header rewrites, authentication, rate limits and canary releases are not in the API,
     only in controller-specific <b>annotations</b> that do not carry over to another controller. That gap is the main reason Gateway API exists.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: feel the problem, look for a controller</h2>
@@ -572,6 +594,85 @@ ${S("sys", "$ curl -H 'Host: shield.mcu.com' 203.0.113.140")}   ${S("ok", "200 O
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "A company makes 25 web apps reachable from the internet. What changes in its cloud bill if it uses Ingress instead of LoadBalancer Services?", options: [
+      { text: "It pays for one load balancer instead of 25, and the 26th app adds none", correct: true, explain: "One LoadBalancer Service stands in front of the controller, and you create it once. A new app needs a rule and a DNS name." },
+      { text: "It pays for 25 load balancers as before, but less for each, since they are smaller", explain: "Ingress doesn't shrink them. It makes 24 of them unnecessary." },
+      { text: "It pays for none at all, since Ingress takes over the load balancer's work", explain: "The controller has to be reachable from outside, too, usually through one load balancer." },
+      { text: "It pays for one load balancer per hostname, however many apps are behind it", explain: "All the hostnames may lead to the same address. The controller tells them apart by the <code>Host</code> header." },
+    ] },
+    { tag: "what", prompt: "You apply an Ingress to a new cluster without anything installed. <code>created</code>. What will it do?", options: [
+      { text: "Nothing: the rules are stored, but nobody is there to carry them out", correct: true, explain: "Unlike a Deployment, whose controller is always there, an Ingress controller has to be installed. No error, no event, just an empty <code>ADDRESS</code>." },
+      { text: "It routes the requests as soon as the DNS points to the cluster", explain: "Without a controller there is no program that would accept the requests." },
+      { text: "It starts a standard controller, which every cluster carries with it", explain: "Kubernetes brings none along. (Some clouds install one for you.)" },
+      { text: "It waits as <code>Pending</code>, and reports the missing controller as an event", explain: "That would be helpful, but it doesn't happen. The object is valid, and nobody feels responsible." },
+    ] },
+    { tag: "where", prompt: "A Service passes on traffic, an Ingress controller too. What can the controller see that a Service can't?", options: [
+      { text: "The hostname and the path in the HTTP request", correct: true, explain: "It works at layer 7 and opens the request. A Service works at layer 4 and only sees addresses and ports." },
+      { text: "The IP address and the port of the sender", explain: "A Service sees them as well. They say nothing about the app that is meant." },
+      { text: "The number of requests that each Pod is answering", explain: "Neither of the two needs this for the choice by rules." },
+      { text: "The labels of the Pods behind each of the Services", explain: "Services select by them. The controller gets the finished list." },
+    ] },
+    { tag: "how", prompt: "<code>shop.example.com</code> and <code>blog.example.com</code> have the same IP address in the DNS. How does the controller know which app is meant?", options: [
+      { text: "Each HTTP request carries the desired name in its <code>Host</code> header", correct: true, explain: "The IP no longer says anything about the app, so the name has to. With HTTPS, the browser also sends the name in the TLS handshake (SNI), so that the right certificate can be chosen." },
+      { text: "Each hostname has its own port, and the controller sees this port", explain: "Both arrive on 80 or 443. Users don't type ports." },
+      { text: "The DNS server informs the controller of the name that was asked for", explain: "The two don't know each other. The DNS only tells the browser the address." },
+      { text: "The controller asks both apps, and takes the one that answers", explain: "It decides by the rules, before any app sees the request." },
+    ] },
+    { tag: "how", prompt: "Rules for one host: <code>/</code> → <code>web</code>, <code>/api</code> → <code>api</code>, <code>/api/admin</code> → <code>admin</code>, all <code>Prefix</code>. Where does <code>/api/users</code> go?", options: [
+      { text: "To <code>api</code>", correct: true, explain: "<code>/</code> and <code>/api</code> match, and the longest path wins. The order in the file doesn't matter." },
+      { text: "To <code>web</code>", explain: "<code>/</code> matches everything, but it is the shortest and loses to every other match." },
+      { text: "To <code>admin</code>", explain: "<code>/api/admin</code> doesn't match: the second element is <code>users</code>, not <code>admin</code>." },
+      { text: "To a 404", explain: "That would only happen if no rule matched. Here two do." },
+    ] },
+    { tag: "how", prompt: "A rule has the path <code>/shop</code> with <code>pathType: Prefix</code>. Which request does it <b>not</b> match?", options: [
+      { text: "<code>/shopping</code>", correct: true, explain: "It compares whole elements between the slashes, not letters. <code>shopping</code> isn't <code>shop</code>. So no app takes a neighbor's requests by accident." },
+      { text: "<code>/shop/</code>", explain: "A slash at the end makes no difference with Prefix. With <code>Exact</code> it would." },
+      { text: "<code>/shop/cart/42</code>", explain: "The first element fits. What follows doesn't matter with Prefix." },
+      { text: "<code>/shop</code>", explain: "The path itself is part of it." },
+    ] },
+    { tag: "where", prompt: "The team \"blog\" has its own Namespace with its Service. Where does the Ingress rule for it have to be?", options: [
+      { text: "In an Ingress in the same Namespace as the Service", correct: true, explain: "An Ingress can only name Services of its own Namespace. The controller puts the Ingresses of all teams together." },
+      { text: "In the Namespace of the controller, together with all the other rules", explain: "That's what people expect, because the controller sits there. But it reads Ingresses in every Namespace." },
+      { text: "In the Namespace <code>default</code>, because it holds for the whole cluster", explain: "<code>default</code> is just a Namespace like the others." },
+      { text: "In no Namespace, because Ingresses belong to the cluster like nodes do", explain: "That is true of the Ingress <i>class</i>. An Ingress is in a Namespace." },
+    ] },
+    { tag: "why", prompt: "Before Ingress, people ran their own NGINX with a configuration they had written by hand. What is better about Ingress?", options: [
+      { text: "The rules are objects in the cluster, and a loop keeps the proxy up to date", correct: true, explain: "When Pods come and go or a rule changes, the controller adapts the proxy by itself. Each team can look after its own rules." },
+      { text: "The rules are checked by the API server for wrong names of Services", explain: "It doesn't do that, unfortunately. A rule may point to a Service that doesn't exist." },
+      { text: "The proxy is no longer needed, since the API server passes on the requests", explain: "The API server isn't in the path of the traffic. The controller <i>is</i> usually a proxy, often even NGINX." },
+      { text: "The requests are faster, since they no longer go through a proxy", explain: "They still do. The gain is in the maintenance." },
+    ] },
+    { tag: "how", prompt: "A cluster has two Ingress controllers, one for the intranet and one for the internet. You write an Ingress for an internal page. How does the right controller get it?", options: [
+      { text: "You name a class in the Ingress, and each controller takes only those of its own class", correct: true, explain: "The field is <code>spec.ingressClassName</code>. An <code>IngressClass</code> object stands for each controller. That's also how an old and a new controller can run side by side during a move." },
+      { text: "You create the Ingress in the Namespace of the controller that is to serve the page", explain: "The Ingress stands next to its Service, in the Namespace of the app. Both controllers look into all Namespaces." },
+      { text: "You do nothing, as both controllers take it, and the faster one gives it its address", explain: "Then your internal page might end up on the internet. The class is there to rule this out." },
+      { text: "You choose a hostname from the intranet, and only its controller takes such names", explain: "A controller doesn't judge hostnames. It would serve any name that stands in an Ingress of its class." },
+    ] },
+    { tag: "notfor", prompt: "For which of these do you <b>not</b> take an Ingress?", options: [
+      { text: "A game server that talks to its players over UDP", correct: true, explain: "Ingress is for HTTP and HTTPS. For UDP or plain TCP you take a LoadBalancer or NodePort Service (or Gateway API, <a href='03-05-gateway-api.html'>03-05</a>)." },
+      { text: "Three web apps that are to run under three hostnames on one address", explain: "Its classic task: host-based routing." },
+      { text: "A website whose encryption is to end at a single place for all the apps", explain: "Also a typical use: the controller holds the certificates." },
+      { text: "An API under <code>/v1</code> and its successor under <code>/v2</code>, in two Services", explain: "Path-based routing can do that well." },
+    ] },
+    { tag: "why", prompt: "The Kubernetes documentation says that the Ingress API is \"frozen\". What does that mean for a team that uses it today?", options: [
+      { text: "It goes on working, but new features come only to its successor, Gateway API", correct: true, explain: "Stable and not up for removal. For something new it's worth looking at Gateway API. The popular controller <i>ingress-nginx</i> is another matter: it was retired in March 2026 and gets no more security fixes." },
+      { text: "It will be removed in one of the next versions, so they have to move at once", explain: "There are no plans to remove it. Frozen isn't the same as deprecated." },
+      { text: "Its rules can't be changed any more once they are in the cluster", explain: "You can change your Ingress objects as before. The <i>API</i> gets no new fields." },
+      { text: "It only accepts one controller now, the one from the Kubernetes project", explain: "On the contrary: this one was retired, and many others implement the API." },
+    ] },
+    { tag: "scenario", prompt: "After a change, <code>api.example.com</code> delivers a 404 from the controller, while <code>www.example.com</code> works. The Pods and the Service of the API are fine: a request from inside the cluster is answered. What do you look at first?", options: [
+      { text: "The rules of the Ingress: is there one for exactly this host and path?", correct: true, explain: "The request reached the controller, but no rule matched, so the default backend answered. Often it's a typo in the host, or <code>Exact</code> where <code>Prefix</code> was meant." },
+      { text: "The DNS: does the name lead to the right address?", explain: "If it led elsewhere, the controller couldn't have answered." },
+      { text: "The controller: are its Pods running, and does it have an address?", explain: "It is running: <code>www</code> works through the same one." },
+      { text: "The selector of the Service: does it find the Pods of the API?", explain: "From inside the Service works, so its list is right." },
+    ] },
+    { tag: "scenario", prompt: "A start-up has eight web apps, each with its own LoadBalancer Service, and pays for eight load balancers. Describe the setup with Ingress: what has to be created <b>once</b>, what <b>for each app</b>, and what changes in the existing Services? Which new weak point do you get, and how do you soften it?",
+      hint: "Through what does a request go from the browser to the Pod? Which of these parts does everybody share?",
+      reveal: "<b>Once:</b> an Ingress controller (as a Deployment with several replicas) with its class, and in front of it one LoadBalancer Service, so one cloud load balancer.<br><br><b>For each app:</b> a rule in an Ingress (host or path → Service and port), and a DNS entry that points to the common address.<br><br><b>Existing Services:</b> their type goes from <code>LoadBalancer</code> to <code>ClusterIP</code>. Nobody outside needs to reach them directly any more, and seven load balancers disappear from the bill.<br><br><b>The new weak point:</b> all the apps depend on a single door. So run several copies of the controller on different nodes; the load balancer spreads the requests over them. And a wrong rule for one app shouldn't touch the others: one Ingress per app or team helps with that.<br><br>Do it one after the other: create the rule, test it, change the DNS, and only then remove the old load balancer." },
+  ]);
 </script>
 </body>
 </html>

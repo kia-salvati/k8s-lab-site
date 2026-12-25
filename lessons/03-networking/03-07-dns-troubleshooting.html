@@ -47,6 +47,27 @@
   <p class="lede">Two Namespaces, <code>dev</code> and <code>prod</code>, each with a Service called <code>ent</code>. The short name finds the one next door; the long name finds any of them.
     Then the part you will use most: a fixed order of checks for "my app cannot reach that Service".</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Take apart a full Service name, and shorten it as far as possible</li>
+      <li>Predict which Service a short name leads to, from which Namespace</li>
+      <li>Check in a fixed order why an app doesn't reach a Service</li>
+      <li>Tell "unknown host", "refused" and "timeout" apart, and say what each points to</li>
+      <li>Decide whether the DNS is broken for everybody, or only a name is wrong</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="03-06-service-discovery.html#ndots">03-06</a> the search list, and how a short name is completed</li>
+      <li><a href="03-01-service-theory.html#endpointslices">03-01</a> the EndpointSlice, and <code>targetPort</code></li>
+      <li><a href="../02-workloads/02-05-namespaces.html#what-is">02-05</a> Namespaces</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-corefile">Corefile</a>: the configuration of CoreDNS</li>
+      <li><a href="../glossary.html#term-cluster-domain">cluster domain</a>: the ending of all Service names, usually <code>cluster.local</code></li>
+      <li><a href="../glossary.html#term-nxdomain">NXDOMAIN</a>: the answer "this name doesn't exist"</li>
+      <li><b><code>nslookup</code> and <code>dig</code></b>: two tools that question a DNS server</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-svcnet">Services: their names and ClusterIPs</span>
     <span class="chip c-workload">your workload: Pods</span>
@@ -369,18 +390,16 @@ pod "coredns-76f75df574-n7qzk" deleted</span>
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I see which Service a short name really hit?</h4><p><code>nslookup ent</code> prints the full name that matched (<code>ent.dev.svc.cluster.local</code>). When in doubt, look the name up before you curl it.</p></div>
-    <div class="card"><h4>Why not always write full names?</h4><p>Then the same config could not move between Namespaces: <code>ent.dev.svc.cluster.local</code> hard-codes "dev". Use short names for neighbors and <code>name.namespace</code> for deliberate cross-Namespace calls.</p></div>
-    <div class="card"><h4>Where should the test Pod run?</h4><p>In the Namespace (and ideally on the node) of the app that has the problem. DNS search lists, NetworkPolicies and node-level faults all depend on where you stand.
-      <code>kubectl debug</code> can attach tools to the failing Pod itself (lesson <a href="../07-beyond-the-book/07-11-debugging-playbook.html">07-11</a>).</p></div>
-    <div class="card"><h4>"Connection refused" or a timeout: what is the difference?</h4><p>Refused = something answered "no": no endpoints (the node rejects), or nothing listens on that port (the Pod rejects). Timeout = no answer at all: packets dropped by a policy or a firewall, a dead node, a wrong IP.</p></div>
-    <div class="card"><h4>Can a Namespace hide its Services from DNS?</h4><p>No. The cluster DNS answers for every Service to every Pod. Isolation is done on the traffic, with NetworkPolicies, not on the names.</p></div>
     <div class="card"><h4>What if only some lookups fail?</h4><p>Suspect one of the two DNS Pods (query each Pod IP directly: <code>dig @&lt;coredns Pod IP&gt; kubernetes.default.svc.cluster.local</code>), one node's network, or lost UDP packets under load.</p></div>
   </div>
   <div class="callout">
     <strong>What this is NOT</strong>
     A Namespace in a DNS name is not a security boundary. <code>kubectl get all</code> is not everything. Restarting CoreDNS is not a diagnosis. And a name that resolves is not a Service that works: DNS answers for Services with zero Pods behind them.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="break-it">8. Break it → fix it</h2>
@@ -786,6 +805,85 @@ ${S("sys", "# NetworkPolicies: lesson 07-07")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "What does the full name of the Service <code>db</code> in the Namespace <code>shop</code> look like?", options: [
+      { text: "<code>db.shop.svc.cluster.local</code>", correct: true, explain: "Service, Namespace, the fixed part <code>svc</code>, cluster domain." },
+      { text: "<code>shop.db.svc.cluster.local</code>", explain: "The Service comes first. This would be a Service <code>shop</code> in the Namespace <code>db</code>." },
+      { text: "<code>db.svc.shop.cluster.local</code>", explain: "<code>svc</code> comes after the Namespace." },
+      { text: "<code>svc.db.shop.cluster.local</code>", explain: "<code>svc</code> isn't a prefix but stands before the cluster domain." },
+    ] },
+    { tag: "how", prompt: "There is an <code>ent</code> in <code>dev</code> and one in <code>prod</code>. From a Pod in <code>dev</code> you call <code>curl ent:8080</code>, but you mean the one in <code>prod</code>. What happens?", options: [
+      { text: "The one in <code>dev</code> answers, without any error", correct: true, explain: "The short name is completed with the caller's own Namespace. This is the dangerous variant, since nothing seems to be wrong. <code>nslookup ent</code> shows the full name that was hit." },
+      { text: "An error, because the name <code>ent</code> isn't unique", explain: "It is unique within its Namespace, and nothing else is searched." },
+      { text: "The one in <code>prod</code> answers, because the newer Service wins", explain: "Age doesn't matter." },
+      { text: "One of the two answers, now this one and now that one", explain: "A Service spreads requests over its Pods, but only over those of its own Namespace." },
+    ] },
+    { tag: "how", prompt: "From a Pod in <code>dev</code> you want to reach the Service <code>ent</code> in <code>prod</code>. What is the shortest name that works?", options: [
+      { text: "<code>ent.prod</code>", correct: true, explain: "It has one dot, so the search list is tried, and <code>svc.cluster.local</code> completes it." },
+      { text: "<code>ent</code>", explain: "It is completed with <code>dev</code>." },
+      { text: "<code>ent.prod.svc.cluster.local</code>", explain: "This one works too, it just isn't the shortest." },
+      { text: "<code>prod.ent</code>", explain: "Service and Namespace are swapped." },
+    ] },
+    { tag: "why", prompt: "In the app's configuration there is <code>http://cart:8080</code> and not the full name. When is this short form the better choice?", options: [
+      { text: "When <code>cart</code> is in the same Namespace, since the file then fits every environment", correct: true, explain: "In <code>dev</code> it finds the <code>cart</code> of <code>dev</code>, in <code>prod</code> that of <code>prod</code>. The full name would nail the file to one Namespace." },
+      { text: "When <code>cart</code> is in another Namespace, since the search list goes through all of them", explain: "It only contains the own Namespace, not the others." },
+      { text: "When <code>cart</code> has several Pods, since the short name is spread better", explain: "The spreading takes place behind the ClusterIP. Both forms lead to the same one." },
+      { text: "When <code>cart</code> is called often, since the short name needs fewer lookups", explain: "Within the same Namespace, the first attempt hits. But this is not why one chooses it: <code>cart.dev…</code> would be tied to <code>dev</code>." },
+    ] },
+    { tag: "where", prompt: "You suspect a DNS problem. Why do you first ask for <code>kubernetes.default</code>, and not for the name of your app?", options: [
+      { text: "This Service exists in every cluster, so it must resolve if the DNS works", correct: true, explain: "If it does, then your name is wrong. If it doesn't, the DNS is broken for all. One question separates the two cases." },
+      { text: "This Service is the DNS server itself, so the question goes directly to it", explain: "The DNS server's Service is called <code>kube-dns</code>. <code>kubernetes</code> leads to the API server." },
+      { text: "This Service has the most Pods, so the answer comes the fastest", explain: "It has only one endpoint per API server. Speed isn't what matters here." },
+      { text: "This Service is in the Namespace <code>default</code>, in which all names are looked up", explain: "Each Pod looks in its own Namespace. That's why <code>.default</code> is in the name." },
+    ] },
+    { tag: "how", prompt: "<code>nslookup shop</code> gives an address. <code>curl shop:8080</code> says <code>Connection refused</code> right away. Which part is certainly fine?", options: [
+      { text: "The DNS: the name was found, and its work is done with that", correct: true, explain: "Next come the endpoints and the port. DNS also answers for Services without a single Pod." },
+      { text: "The Service: it gave an address, so there are Pods behind it", explain: "The ClusterIP exists even if the list behind it is empty." },
+      { text: "The app: it refused the connection, so it is running", explain: "The refusal may come from the node, if there are no endpoints, or from a Pod in which nobody listens on this port." },
+      { text: "The network: something refused, so no policy can be in the way", explain: "Policies usually <i>drop</i> packets, and you would see a timeout. But it isn't certain: some network plugins refuse." },
+    ] },
+    { tag: "how", prompt: "A call hangs for ten seconds and ends with a timeout. Name, endpoints and port are right. What do you suspect first?", options: [
+      { text: "A NetworkPolicy that drops the packets", correct: true, explain: "Refused means: somebody said no. A timeout means: nobody answered. <code>kubectl get networkpolicy -A</code> shows whether there is one." },
+      { text: "A typo in the selector of the Service", explain: "Then the list would be empty, and the answer an immediate <code>refused</code>." },
+      { text: "A wrong Namespace in the name of the Service", explain: "Then the name wouldn't be found at all, and the error would come quickly." },
+      { text: "An app that has ended, in Pods that are ready all the same", explain: "If nobody listens on the port, the Pod refuses at once." },
+    ] },
+    { tag: "where", prompt: "You are looking for the reason why the app <code>web</code> in <code>prod</code> doesn't reach a Service. In which Namespace do you start your test Pod?", options: [
+      { text: "In <code>prod</code>, since names and policies depend on where you ask from", correct: true, explain: "Its search list begins with <code>prod</code>, and NetworkPolicies hold for it as for the app. A test from elsewhere may succeed and prove nothing. Best of all, use the same node, too. <code>kubectl debug</code> can even attach tools to the failing Pod itself (<a href='../07-beyond-the-book/07-11-debugging-playbook.html'>07-11</a>)." },
+      { text: "In <code>default</code>, since tests from there hold for every Namespace", explain: "It has its own search list and maybe other policies." },
+      { text: "In <code>kube-system</code>, since the DNS servers are there", explain: "You don't have to be near them. Then you would test the wrong starting point." },
+      { text: "In a new one, since no old settings can disturb the test there", explain: "It is just the settings of the app's surroundings that you want to see." },
+    ] },
+    { tag: "notfor", prompt: "A team wants to hide its Services from the others: \"We've put them into a Namespace of our own, so nobody can find them.\" What is <b>wrong</b> with that?", options: [
+      { text: "The cluster DNS answers every Pod for each Service in each Namespace", correct: true, explain: "Names are separated, not hidden. If others mustn't call the Services, the <i>traffic</i> has to be blocked, with NetworkPolicies." },
+      { text: "The cluster DNS needs a restart, before it can hide the Namespace", explain: "It can't hide anything, even after a restart." },
+      { text: "The Services can no longer be reached by the team itself either", explain: "They can, by their short names even." },
+      { text: "The Services lose their name in a Namespace of their own", explain: "They have one, with this Namespace in it." },
+    ] },
+    { tag: "how", prompt: "Four checks for \"app doesn't reach the Service\": (a) are there endpoints? (b) does the DNS answer? (c) is the port right? (d) does this name resolve? What is the sensible order?", options: [
+      { text: "b, d, a, c", correct: true, explain: "It follows the path of the request: the DNS at all, this name, then the Pods behind it, then their port. Stop at the first failure, repair it, and start again from the top." },
+      { text: "a, c, b, d", explain: "The endpoints can be fine while nobody gets as far as that, because the name fails." },
+      { text: "d, b, c, a", explain: "If the DNS doesn't answer at all, no name resolves, and you would be looking for a typo that doesn't exist. And without endpoints there is no port to be checked." },
+      { text: "c, a, d, b", explain: "That is the way backwards: from the Pod to the name. Later steps can't be judged before the earlier ones." },
+    ] },
+    { tag: "scenario", prompt: "In a Pod in <code>dev</code>: <pre class='code'>$ nslookup kubernetes.default\nName:      kubernetes.default.svc.cluster.local\nAddress:   10.96.0.1\n$ curl billing:8080\ncurl: (6) Could not resolve host: billing</pre> <code>kubectl get svc -A</code> shows <code>billing</code> in the Namespace <code>finance</code>. What is the solution?", options: [
+      { text: "Call <code>billing.finance</code>, because the short name only looks in <code>dev</code>", correct: true, explain: "The DNS works, as the first command shows. It is the name that lacks the Namespace." },
+      { text: "Restart CoreDNS, because it hasn't noticed the new Service yet", explain: "It answers and watches all Services. A restart is no diagnosis." },
+      { text: "Correct the selector of <code>billing</code>, because it finds no Pods", explain: "That isn't known yet. The error comes earlier, with the name." },
+      { text: "Create a second Service <code>billing</code> in <code>dev</code>, with the same selector", explain: "A selector only sees Pods in its own Namespace, so this one would be empty." },
+    ] },
+    { tag: "scenario", prompt: "A new Service <code>ent2</code> is refused. You find an empty EndpointSlice, correct a typo in the selector, and the slice shows two addresses. <code>curl ent2:8080</code> is <b>still</b> refused. In the slice you see <code>PORTS 8081</code>. What do you think?", options: [
+      { text: "There was a second error: <code>targetPort</code>. The first one had hidden it", correct: true, explain: "The app listens on 8080. That's why you go through the list from the top again after each repair (<a href='#lookup-12'>step 12</a>)." },
+      { text: "The first correction was wrong: go back to the old selector", explain: "The slice has filled, so it was right." },
+      { text: "The DNS still has the old answer: wait for 30 seconds", explain: "The name leads to the ClusterIP, and that hasn't changed." },
+      { text: "The Pods have to be restarted, so that they get to know the new selector", explain: "Pods know nothing about selectors. The list has already found them." },
+    ] },
+    { tag: "scenario", prompt: "Monday morning, a message: \"DNS is broken again!\" An app in <code>prod</code> can't reach its database <code>db</code>. Last time a colleague restarted CoreDNS \"to be on the safe side\", and it didn't help. Describe your way: which commands, in which order, and what would you conclude from each result?",
+      hint: "Where do you start the test Pod? Which name always exists? What does the slice tell you?",
+      reveal: "<b>From the right place:</b> a test Pod in <code>prod</code>, for example <code>kubectl run -it --rm test -n prod --image=busybox:1.37 -- sh</code>.<br><br><b>1.</b> <code>nslookup kubernetes.default</code>. If it fails, the DNS is really broken, and then for everybody: look at the CoreDNS Pods, their logs, and the endpoints of <code>kube-dns</code>. A restart can help against a stuck process, but not against a wrong configuration, so read the logs first.<br><br><b>2.</b> <code>nslookup db</code>. If it fails here: is the Service in another Namespace, is it misspelled, does it exist at all?<br><br><b>3.</b> <code>kubectl get endpointslices -n prod -l kubernetes.io/service-name=db</code>. Empty: the selector doesn't fit the labels, or the Pod isn't ready.<br><br><b>4.</b> Compare <code>PORTS</code> with the port on which the database listens.<br><br><b>5.</b> Does it hang instead of being refused? Then look for a NetworkPolicy.<br><br><b>6.</b> If all is well up to here: the log of the database. Now it's no longer the network.<br><br>If step 1 succeeds, it wasn't the DNS, and a restart of CoreDNS couldn't help." },
+  ]);
 </script>
 </body>
 </html>

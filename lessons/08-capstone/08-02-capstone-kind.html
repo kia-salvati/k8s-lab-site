@@ -40,6 +40,30 @@
   <p class="lede">The design of <a href="08-01-capstone-design.html">08-01</a> becomes files, and the files become a running app on your kind cluster: a Kustomize base with a dev and a prod overlay, generated ConfigMap and Secret, probes, requests and limits, and seven NetworkPolicies.
     Every step ends with a check you run. Then three drills break it the way real systems break: the database goes away, a password is wrong, DNS is blocked.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Lay out an app of four tiers as a base and overlays, and read the result before you apply it</li>
+      <li>Explain why no start order is written anywhere, and still everything comes up</li>
+      <li>Name the closed gate from a Pod's STATUS, and the command that shows the reason</li>
+      <li>Decide what a readiness probe may ask, and what a liveness probe may not</li>
+      <li>Change a database password without an outage</li>
+      <li>Prove a network rule, and recognize a missing one</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="08-01-capstone-design.html#object-map">08-01</a> the design: tiers, needs, numbers</li>
+      <li><a href="../07-beyond-the-book/07-09-kustomize.html#generators">07-09</a> Kustomize: overlays and generators with a hash</li>
+      <li><a href="../07-beyond-the-book/07-01-probes-lifecycle.html#three-probes">07-01</a> startup, readiness and liveness probe</li>
+      <li><a href="../04-state-and-config/04-06-statefulsets-hands-on.html#sts-yml">04-06</a> a StatefulSet with its claim</li>
+      <li><a href="../07-beyond-the-book/07-07-networkpolicy.html#egress">07-07</a> default-deny and the DNS rule</li>
+      <li><a href="../02-workloads/02-02-multi-container-pods.html#init-flow">02-02</a> init containers</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="#ready">gate</a>: one of four conditions on the way to Ready; the first closed one gives the status</li>
+      <li><a href="#build-5">smoke test</a>: a short check of the whole way, right after building</li>
+      <li><a href="#break-it">drill</a>: a fault made on purpose, to see how it looks and how it is repaired</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the Pods of the four tiers</span>
     <span class="chip c-spec">desired state: your files, and the objects rendered from them</span>
@@ -250,17 +274,17 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does a config change reach the Pods?</h4><p>Edit <code>api.env</code>, apply. The generator makes <code>api-config-&lt;new hash&gt;</code>, the Deployment's template now names it, and that is a rollout. Without the hash, Pods would keep the old environment until someone restarts them.</p></div>
     <div class="card"><h4>Why does the old ConfigMap stay?</h4><p><code>kubectl apply -k</code> does not delete what is no longer rendered. Old generated objects pile up. Clean them with <code>kubectl apply -k … --prune -l app.kubernetes.io/part-of=links</code>, or let a GitOps tool prune (<a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>).</p></div>
-    <div class="card"><h4>Where is the start order written?</h4><p>Nowhere, and that is the point. The init container waits for the database, the readiness probe keeps traffic away until the API can answer. The same rules apply after every restart, with nobody there to run steps in order.</p></div>
-    <div class="card"><h4>Why not one big YAML file?</h4><p>One file per tier is what you review and blame in Git. The base renders to one stream anyway: <code>kubectl kustomize</code> shows it.</p></div>
-    <div class="card"><h4>What does dev differ in?</h4><p>Namespace, the Secret's values, one ConfigMap key, the replicas. Four things. If the diff between two rendered overlays is longer than you can read, the overlays have grown too far apart.</p></div>
     <div class="card"><h4>Is a database in Kubernetes a good idea?</h4><p>For learning and small tools: yes. For data you cannot lose: use an operator that handles replication, failover and backups, or the cloud's managed database, and point <code>DB_HOST</code> at it.</p></div>
   </div>
   <div class="callout">
     <strong>What this build is NOT</strong>
     Not reachable from outside yet (dev uses <code>kubectl port-forward</code>; the Gateway and TLS come in <a href="08-03-capstone-ingress-tls-scale.html">08-03</a>). Not autoscaled yet. Not backed up. And not a pattern for secrets management: a file on your disk is the simplest thing that keeps the password out of Git, nothing more.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 7; the drills are steps 6 to 12 of the scene. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: build it, one check per step</h2>
@@ -724,6 +748,85 @@ ${S("sys", "every Pod → CoreDNS, UDP + TCP 53")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "<code>kubectl apply -k</code> creates all Pods at the same moment, although the API can't live without the database. Why does it work out?", options: [
+      { text: "Each Pod waits by itself: the init container for the database, the traffic for readiness", correct: true, explain: "So it also works after a power failure at night, when nobody is there to start things in order. A script with an order only helps the one time it runs." },
+      { text: "Kustomize sorts the files, so the database is Ready before the API is sent", explain: "It does sort by kind, but it doesn't wait. All 17 objects are sent within a moment." },
+      { text: "The scheduler looks at the <code>DB_HOST</code> setting and places the database first", explain: "It knows requests, labels and taints. It doesn't understand settings." },
+      { text: "The API starts first and holds its requests until a database appears", explain: "Without the init container, the server would try to create its tables, fail and exit." },
+    ] },
+    { tag: "how", prompt: "In <code>api.env</code> you change one value and apply. Without any further command, the API Pods are replaced. What is the chain?", options: [
+      { text: "New content, new hash in the ConfigMap's name, changed Pod template, rollout", correct: true, explain: "The old ConfigMap stays, as <code>apply -k</code> deletes nothing. This makes going back possible, but old ones pile up over time." },
+      { text: "Changed ConfigMap, a message to the kubelet, restart of the container, new value", explain: "The kubelet restarts nothing because of a ConfigMap. Without the hash, the Pods would keep the old value." },
+      { text: "New content, a new image with the value in it, changed image name, rollout", explain: "Settings aren't in the image. That is the reason for having ConfigMaps." },
+      { text: "Changed ConfigMap, the readiness probe fails, the Pod is replaced by a new one", explain: "A failed readiness probe replaces nothing. It only keeps traffic away." },
+    ] },
+    { tag: "scenario", prompt: "Three API Pods from three different days, each with a problem: <pre class='code'>A   0/1   Init:0/1                     0 restarts\nB   0/1   CreateContainerConfigError   0 restarts\nC   0/1   CrashLoopBackOff             5 restarts</pre> Which cause fits which?", options: [
+      { text: "A: the database doesn't answer; B: a key in the Secret is missing; C: a wrong password", correct: true, explain: "The gates come one after the other: init container, configuration, process, probe. In A and B the app hasn't run yet, so only C has a log of it (<code>--previous</code>). Try it in <a href='#ready'>the panel</a>." },
+      { text: "A: a key in the Secret is missing; B: a wrong password; C: the database doesn't answer", explain: "The init container doesn't need the Secret. And whether a password is right only shows at the login, so after the start." },
+      { text: "A: a wrong password; B: the database doesn't answer; C: a key in the Secret is missing", explain: "If a key is missing, the container isn't even created, so it can't crash." },
+      { text: "A: the database doesn't answer; B: a wrong password; C: a key in the Secret is missing", explain: "A is right. The kubelet only checks whether the key is there, not whether its value is right: B and C are swapped." },
+    ] },
+    { tag: "why", prompt: "The readiness probe asks <code>/rest/health</code>, which also needs the database. The liveness probe only opens a TCP connection. Why this difference?", options: [
+      { text: "A restart doesn't bring a database back; staying out of the traffic does help", correct: true, explain: "If liveness asked it too, a database failure would restart all API Pods over and over. So liveness only asks about things that a restart can repair." },
+      { text: "An HTTP request is too slow for liveness, as it runs so much more often", explain: "Here it runs every 10 seconds, less often than readiness. HTTP would be fine, with a path that only concerns the process itself." },
+      { text: "A liveness probe with HTTP would need the API key, a TCP connection doesn't", explain: "The health path needs no key; readiness uses it as well." },
+      { text: "A liveness probe may only use TCP, and a readiness probe only HTTP", explain: "Both know HTTP, TCP, gRPC and commands." },
+    ] },
+    { tag: "what", prompt: "In drill A the database goes to 0 replicas and later back to 1. What do you see at the API, and what of the short links?", options: [
+      { text: "<code>0/1</code> for as long as it takes, 0 restarts, and all the links are still there", correct: true, explain: "<code>db-0</code> comes back under its name and takes its claim <code>data-db-0</code>. The API's next probe succeeds, and it is in the Service again. See <a href='#build-6'>steps 6 and 7</a>." },
+      { text: "<code>0/1</code> for as long as it takes, 0 restarts, and the links are gone", explain: "Scaling to 0 removes the Pod. The claim stays, and with it the disk." },
+      { text: "<code>1/1</code> all the time, as it runs, and requests fail with an error", explain: "That would be so without a readiness probe, or with one that doesn't ask about the database." },
+      { text: "<code>0/1</code>, then a restart about every ten seconds, and the links are still there", explain: "Restarts come from the liveness probe. It passes here, as the process answers." },
+    ] },
+    { tag: "scenario", prompt: "You write a new database password into <code>secrets.env</code> and apply. The new API Pod is in a crash loop: <code>password authentication failed</code>. The Secret contains the new value, and <code>db-0</code> has been restarted. Why does the database not know it?", options: [
+      { text: "PostgreSQL reads the variable only when its data directory is still empty", correct: true, explain: "The password has been in the database since the first start. Right is: <code>ALTER USER</code> in the database first, then the Secret. The two places have to agree, and Kubernetes knows only one of them." },
+      { text: "PostgreSQL was restarted before the new Secret had reached the node", explain: "The Secret has a new name, and without it the container wouldn't have started." },
+      { text: "The Secret is base64-encoded, and PostgreSQL would need the plain text", explain: "The kubelet decodes it before it sets the variable. It worked like this at the first start." },
+      { text: "The API reads the Secret with the old hash, so it still has the old value", explain: "Here the API has the new value and the database the old one. Kustomize rewrites the references." },
+    ] },
+    { tag: "how", prompt: "During this failed password change, what do the users of the short links notice? The strategy is <code>maxSurge: 1, maxUnavailable: 0</code>.", options: [
+      { text: "Nothing: the old Pod may only go when the new one is Ready, and that never happens", correct: true, explain: "Its connections have the right password. The rollout is stuck, and <code>rollout status</code> waits. A stuck rollout is much better than an outage." },
+      { text: "An outage: with one replica, the old Pod has to go before the new one", explain: "That would be the strategy <code>Recreate</code>, or <code>maxUnavailable: 1</code>." },
+      { text: "An outage: the old Pod loses the Secret, since it now has another name", explain: "Environment variables are set at the start and stay. The old Secret also still exists." },
+      { text: "Every second request fails, since both Pods are in the Service", explain: "The new one was never Ready, so it gets no traffic." },
+    ] },
+    { tag: "scenario", prompt: "A new API Pod stays in <code>Init:0/1</code>. The log of <code>wait-for-db</code> says <code>nc: bad address 'db'</code>. The database is healthy, and an old API Pod is still working. What do you suspect?", options: [
+      { text: "The lookup of the name is dropped: the policy that allows DNS is missing", correct: true, explain: "\"Bad address\" means that there is no answer to the name. If the database were closed or down, a <code>timed out</code> or <code>refused</code> would come for a known address. The old Pod has its connections already." },
+      { text: "The rule <code>db-in</code> is missing: the database doesn't let the new Pod in", explain: "Then the name would be resolved, and the connection would run into a timeout." },
+      { text: "The Service <code>db</code> is headless, so it can't be found by name", explain: "Quite the opposite: the name leads directly to the IP of the Pod." },
+      { text: "The new Pod has another hash in its labels, so the rule doesn't fit it", explain: "The rules select <code>app=api</code>, and the new Pod has this label too." },
+    ] },
+    { tag: "how", prompt: "You want to prove that the database lets in nobody but the API. Which test shows that it is the database's side that is closed (<a href='#network'>section 6</a>)?", options: [
+      { text: "From a Pod in a Namespace without policies: the connection times out", correct: true, explain: "This Pod may open any connection, so only the rules at the database can have stopped it. Then the counter-check from an API Pod: it has to get through, or perhaps nobody does." },
+      { text: "From a <code>web</code> Pod in the same Namespace: the connection times out", explain: "That would be so with an open database too: by the default-deny, <code>web</code> itself may not send anything out." },
+      { text: "From an <code>api</code> Pod in the same Namespace: the connection is open", explain: "A necessary counter-check, but without any policy the result would be the same." },
+      { text: "From your terminal: <code>kubectl get networkpolicy</code> lists <code>db-in</code>", explain: "This shows that the rule is stored. Whether a plugin enforces it, only a real connection can tell." },
+    ] },
+    { tag: "where", prompt: "You want to know how prod differs from dev before you apply anything. Where do you look?", options: [
+      { text: "In the <code>diff</code> of the two rendered outputs of <code>kubectl kustomize</code>", correct: true, explain: "Expected: Namespace, two settings, replicas, the spread rule, the prod Namespace's own objects. Whatever you can't explain is a mistake. If the list gets too long to read, the two have drifted apart." },
+      { text: "In the <code>diff</code> of the two files <code>kustomization.yaml</code>", explain: "They show the intention. What comes out of base, patches and generators, you only see in the result." },
+      { text: "In the <code>diff</code> of the two Namespaces, with <code>kubectl get all</code>", explain: "For that both would have to be running. And <code>get all</code> shows neither ConfigMaps nor policies." },
+      { text: "In the base, as everything that differs is marked there", explain: "The base knows nothing about its overlays." },
+    ] },
+    { tag: "what", prompt: "<code>kubectl delete -k .</code> removes the whole app in dev. An hour later you apply again. Are the short links back?", options: [
+      { text: "Yes: the claim of a StatefulSet stays until you delete it yourself", correct: true, explain: "<code>data-db-0</code> isn't in the files either; the StatefulSet made it. Only <code>kubectl delete pvc data-db-0</code> deletes the data." },
+      { text: "Yes: the database writes a backup into the Secret before it is deleted", explain: "There is no backup in this setup. The disk is simply still there." },
+      { text: "No: with the StatefulSet its claims go too, and with them the disk", explain: "By default they stay, as a protection against just this mistake." },
+      { text: "No: the new Pod gets a new name, and so a new and empty claim", explain: "It is called <code>db-0</code> again, and finds its old claim." },
+    ] },
+    { tag: "notfor", prompt: "What does this build <b>not</b> achieve, although the password isn't in Git?", options: [
+      { text: "A safe handling of secrets: the value lies in a file on your disk and as base64 in etcd", correct: true, explain: "It is the least one can do. Teams take an external store or encrypted values in Git, and encrypt etcd." },
+      { text: "A protection of the database against Pods from other Namespaces", explain: "That is achieved, by the default-deny and the rule that only <code>api</code> gets in." },
+      { text: "The same YAML for dev and prod, with different passwords", explain: "That is achieved too: each overlay has its own <code>secrets.env</code>." },
+      { text: "A rollout when a value in the Secret changes, so that Pods don't keep the old one", explain: "The hash in the name takes care of that." },
+    ] },
+    { tag: "scenario", prompt: "You are to roll out a new version of the API in prod (2 replicas). It needs a new setting and a new column in the database. Which gates and rules of this build protect you, what do they <b>not</b> protect you from, and how do you go about it?",
+      hint: "Which mistakes stop at which gate? And what do both versions do while they run side by side?",
+      reveal: "<b>What protects you:</b> the setting changes the ConfigMap's name, so version and setting arrive together. If a key is missing: <code>CreateContainerConfigError</code>. If the app crashes: a crash loop. If it can't reach the database: readiness stays closed. In all three cases the rollout stops, and because of <code>maxUnavailable: 0</code> both old Pods go on serving.<br><br><b>What doesn't:</b> an app that starts well and calculates wrongly passes every gate. And the database exists only once: if the new version removes or renames something, the <i>old</i> Pods break, even though the rollout looks fine.<br><br><b>So:</b> first a change to the database that both versions can live with (add a column, remove nothing). Then the new version. Clean up only when nobody needs the old one any more. This also keeps the way back open.<br><br><b>The procedure:</b> in dev first: apply, smoke test. Take a dump of the database. Look at the <code>diff</code> for prod. Apply, <code>kubectl rollout status</code>, the same smoke test in prod: create a link and open it.<br><br><b>If it hangs:</b> read the STATUS, find the gate, put the old files back and apply. The hashes are then the old ones again, and the broken Pod disappears." },
+  ]);
 </script>
 </body>
 </html>

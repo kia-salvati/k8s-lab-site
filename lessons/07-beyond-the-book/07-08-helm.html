@@ -47,6 +47,32 @@
   <h1>Helm: packaging apps</h1>
   <p class="lede">A real app is ten or twenty YAML files that must be applied together, differ a little per environment, and need to be upgraded and rolled back as one thing. <b>Helm</b> is the package manager for that: a <b>chart</b> is the package, your <b>values</b> are the settings, a <b>release</b> is one installed copy, and every change to it is a numbered <b>revision</b>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say what a chart, a release and a revision are, and where each one lives</li>
+      <li>Read a template and predict the YAML that comes out of it</li>
+      <li>Decide which value wins: <code>--set</code>, your files or the chart's defaults</li>
+      <li>Upgrade so that a failure is noticed and rolled back</li>
+      <li>Examine somebody else's chart before you install it</li>
+      <li>Decide between plain YAML, Kustomize and Helm</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-07-deployments-scale.html">02-07</a> Deployments and <code>kubectl apply</code></li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> rolling updates, and why old Pods keep serving</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html">04-04</a> Secrets: who may read them</li>
+      <li><a href="../00-containers/00-02-images-registries.html">00-02</a> registries, tags and digests</li>
+      <li><a href="07-04-jobs-cronjobs.html">07-04</a> Jobs (for hooks)</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-helm">Helm</a>: the package manager for Kubernetes</li>
+      <li><a href="../glossary.html#term-chart">chart</a>: the package: templates, default values, <code>Chart.yaml</code></li>
+      <li><a href="../glossary.html#term-helm-values">values</a>: the settings that fill the gaps in the templates</li>
+      <li><a href="../glossary.html#term-helm-release">release</a>: one installed copy of a chart, with a name</li>
+      <li><a href="#helm-flow">revision</a>: one numbered state of a release: each install, upgrade or rollback</li>
+      <li><a href="#more">hook</a>: a template that runs at a set moment, mostly a Job</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the objects a release creates</span>
     <span class="chip c-spec">desired state: chart, values, the release record</span>
@@ -271,17 +297,17 @@
   <!-- ─────────────────────────────── 10 -->
   <h2 id="questions">10. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I see what a chart will do before I trust it?</h4><p><code>helm show values</code> for its settings, <code>helm template</code> for the YAML. Read the RBAC objects and anything in <code>kube-system</code>. A chart is code that runs with your permissions.</p></div>
     <div class="card"><h4>Why did my manual change disappear, or not?</h4><p>Helm compares its own renders, not the whole live object. A field you changed with <code>kubectl edit</code> may survive an upgrade (Helm 3's merge leaves fields alone that the chart did not change) or stop it with a conflict (server-side apply). Either way the release no longer matches its values: scene steps 9 and 10.</p></div>
-    <div class="card"><h4>Where do secrets go?</h4><p>Not in <code>values.yaml</code> in Git, and remember that values are readable in the release Secret. Reference an existing Secret by name (<code>existingSecret: db-creds</code>) and manage that Secret another way (<a href="07-12-gitops.html">07-12</a>).</p></div>
-    <div class="card"><h4>Helm or Kustomize?</h4><p>Helm: you <b>distribute</b> an app to people with different needs, or you want releases with history and rollback. Kustomize (<a href="07-09-kustomize.html">07-09</a>): you own the YAML and need a few differences per environment. Many teams use both: charts from vendors, Kustomize for their own apps.</p></div>
-    <div class="card"><h4>Is a rollback always safe?</h4><p>It restores the Kubernetes objects. It does not undo a database migration that a hook ran, and it does not bring back deleted PersistentVolumes.</p></div>
     <div class="card"><h4>What is stuck in <code>pending-upgrade</code>?</h4><p>A Helm process died mid-operation and the record still says "running". <code>helm history</code>, then <code>helm rollback web &lt;last deployed revision&gt;</code>.</p></div>
   </div>
   <div class="callout">
     <strong>When NOT to use Helm</strong>
     One Deployment and one Service that only you deploy: plain YAML or Kustomize is easier to read and to review. Templates that turn every field into a value: nobody can tell what the chart does any more. As a secrets store. And as a controller: Helm acts only when you run it; it does not watch the cluster or repair drift. Something that must reconcile all the time needs an operator or GitOps (<a href="07-12-gitops.html">07-12</a>).
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 9. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 11 -->
   <h2 id="hands-on">11. Hands-on: one chart, four revisions</h2>
@@ -644,6 +670,91 @@ ${S("sys", "# --keep-history leaves the records, status \"uninstalled\"")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "You install the chart <code>web</code> twice, as <code>web-dev</code> and as <code>web-prod</code>, and then upgrade <code>web-prod</code> once. How many charts, releases and revisions are there?", options: [
+      { text: "One chart, two releases, and three revisions: one of <code>web-dev</code>, two of <code>web-prod</code>", correct: true, explain: "The chart is the package, a release is an installed copy, and each release counts its own revisions." },
+      { text: "Two charts, two releases, and two revisions: one for each of the releases", explain: "The chart is the same for both, only the values differ. And the upgrade makes a further revision." },
+      { text: "One chart, one release, and three revisions: two installs and one upgrade", explain: "Each name is a release of its own. So you can upgrade or remove one without the other." },
+      { text: "One chart, three releases, and two revisions: one of the chart, one upgrade", explain: "An upgrade makes no new release, it moves the existing one on by a revision." },
+    ] },
+    { tag: "where", prompt: "A colleague's laptop with Helm on it is broken. He had installed the release <code>web</code>. Can you roll it back from your computer?", options: [
+      { text: "Yes: the history lies in Secrets in the release's Namespace, not on his laptop", correct: true, explain: "One per revision, with chart, values and finished manifest. You need Helm and the rights in this Namespace. <code>helm history web -n shop</code> shows what there is." },
+      { text: "Yes: the Helm server in the cluster knows all releases and their revisions", explain: "That was Tiller in Helm 2. Today nothing of Helm runs in the cluster." },
+      { text: "No: the history lies in his home directory, so only a new install is left", explain: "Helm keeps no list of releases locally. Otherwise no pipeline could work together with people." },
+      { text: "No: only the one who has installed a release may change it afterwards", explain: "Helm knows no owners. The rights of your user in the cluster decide." },
+    ] },
+    { tag: "how", prompt: "You correct one line in a template of your chart. The app and its image stay the same. Which number in <code>Chart.yaml</code> do you raise?", options: [
+      { text: "<code>version</code>, since this is the number of the chart, and it has changed", correct: true, explain: "<code>--version</code> and the tag in the registry come from it. Two different charts with the same number: then nobody knows what is installed." },
+      { text: "<code>appVersion</code>, since the objects of the app will look different now", explain: "It names the version of the app inside, and that is the same. Many charts take it as the image tag, so a new number would even ask for an image that doesn't exist." },
+      { text: "<code>apiVersion</code>, since the templates are written differently from now on", explain: "This is the format of the chart: <code>v2</code> for Helm 3 and 4. It has nothing to do with your changes." },
+      { text: "None, since Helm counts a new revision with each upgrade by itself", explain: "A revision counts what happens to one release in one cluster. The package that you share needs its own number." },
+    ] },
+    { tag: "how", prompt: "Which number of replicas does this give, if the chart's <code>values.yaml</code> says 1, <code>base.yaml</code> says 2 and <code>prod.yaml</code> says 4? <pre class='code'>helm upgrade web ./web -f prod.yaml -f base.yaml</pre>", options: [
+      { text: "2, since the file given last wins, and here that is <code>base.yaml</code>", correct: true, explain: "The order of the files is part of the configuration: the general one first, the special one last. Try it in <a href='#values'>the rule</a>." },
+      { text: "4, since <code>prod.yaml</code> is the more special file and stands at the front", explain: "Helm doesn't know which file is more special. Only the order counts, from right to left." },
+      { text: "4, since the highest number wins when several files contradict each other", explain: "No values are compared. One of them wins as a whole." },
+      { text: "1, since the chart's author has the last word on his default value", explain: "The chart's <code>values.yaml</code> is the weakest source. It counts only if nobody else says anything." },
+    ] },
+    { tag: "scenario", prompt: "<code>web</code> was installed with <code>-f values-prod.yaml</code> (5 replicas). For a new image somebody runs <code>helm upgrade web ./web --set image.tag=1.5</code>. Now there is only 1 replica. Why?", options: [
+      { text: "As soon as an upgrade passes a value, it starts from the chart's defaults again", correct: true, explain: "The values file has to be there with every upgrade: <code>-f values-prod.yaml --set image.tag=1.5</code>. <code>--reuse-values</code> would take the old ones, but then nobody sees in Git where they come from." },
+      { text: "<code>--set</code> replaces all other values, and so the file from before doesn't count", explain: "<code>--set</code> changes just one key and goes well with <code>-f</code>. The file isn't there at all, since it wasn't given." },
+      { text: "The upgrade failed halfway, and Helm fell back to a safe number of replicas", explain: "Helm chooses no numbers. 1 is what stands in the chart's <code>values.yaml</code>." },
+      { text: "The rolling update is still running, and the other four Pods come one by one", explain: "It wouldn't go down to one Pod for that. <code>helm get values web</code> shows that <code>replicaCount</code> is gone." },
+    ] },
+    { tag: "scenario", prompt: "The pipeline runs <code>helm upgrade web …</code> and reports success. In the cluster the new Pods are in <code>ImagePullBackOff</code>. How do you make the pipeline notice it next time?", options: [
+      { text: "With <code>--rollback-on-failure</code>: Helm waits, goes back and ends with an error", correct: true, explain: "By default Helm is content once the API server has accepted the objects. The flag includes waiting, up to <code>--timeout</code>. See <a href='#helm-7'>steps 7 and 8</a>." },
+      { text: "With <code>helm status web</code> as the next step, and stop if it isn't <code>deployed</code>", explain: "It says <code>deployed</code>, even now. The word means \"accepted\", not \"healthy\"." },
+      { text: "With <code>helm lint --strict</code> before it, so that a wrong tag is found", explain: "Lint checks the chart, it doesn't ask a registry whether an image exists." },
+      { text: "With <code>--dry-run=server</code> before it, so that the cluster tests the image", explain: "The API server checks the objects. The image is only fetched later, by a kubelet." },
+    ] },
+    { tag: "how", prompt: "In a template there is <code>replicas: {{ .Values.replicaCount }}</code>. You install with <code>--set replicacount=5</code>. What do you get?", options: [
+      { text: "The number from the chart's default, and no hint that <code>replicacount</code> is unused", correct: true, explain: "Upper and lower case count, and an unknown value is just not used by anybody. <code>helm get values</code> shows it, and a <code>values.schema.json</code> can refuse it." },
+      { text: "Five replicas, since Helm doesn't distinguish upper and lower case in keys", explain: "It does. The two are different keys." },
+      { text: "An error when rendering, since the chart doesn't contain <code>replicacount</code>", explain: "Without a schema Helm doesn't check that. An error comes only if the finished YAML makes no sense." },
+      { text: "<code>replicas:</code> without a number, since the right key now has no value", explain: "It still has the chart's default. It would be empty if the default were missing too." },
+    ] },
+    { tag: "why", prompt: "A chart has this in the Pod template: <code>checksum/config: {{ … configmap.yaml … | sha256sum }}</code>. What is it good for?", options: [
+      { text: "If the ConfigMap changes, the Pod template does too, and so new Pods are started", correct: true, explain: "Without it, the objects would be updated, but the running Pods would keep their old environment variables. Kustomize solves it with a new name for each content." },
+      { text: "If somebody edits the ConfigMap by hand, the Pods notice it and refuse to start", explain: "Nobody checks the value at the start. It is just an annotation that changes along with the content." },
+      { text: "If the ConfigMap is damaged on the way, the API server refuses the release", explain: "Transport is protected by TLS. The API server doesn't know what this annotation means." },
+      { text: "If two releases have the same ConfigMap, Helm only stores it once and saves room", explain: "Each release has its own objects. Helm shares nothing between them." },
+    ] },
+    { tag: "what", prompt: "An upgrade includes a database migration as a <code>pre-upgrade</code> hook. The new version has a fault, and you run <code>helm rollback</code>. What is back in the old state?", options: [
+      { text: "The Kubernetes objects, but not the database: the migration stays", correct: true, explain: "A rollback applies the old manifest again, as a new revision. So write migrations that the old version can live with, and have a backup. Deleted PersistentVolumes don't come back either." },
+      { text: "The Kubernetes objects and the database, since the hook belongs to the release", explain: "Helm doesn't know what the Job has done in the database. It has only started it." },
+      { text: "The database only, since hooks are rolled back before the other objects", explain: "There is no reverse for a hook." },
+      { text: "Nothing: with a hook in it, a revision can't be rolled back any more", explain: "It can. You just have to know what isn't included." },
+    ] },
+    { tag: "scenario", prompt: "Somebody scaled the Deployment of a release to 1 by hand, with <code>kubectl</code>. The values say 3. What does Helm do about it?", options: [
+      { text: "Nothing, until somebody runs an upgrade; <code>helm status</code> still says <code>deployed</code>", correct: true, explain: "Helm only acts when it is called, and <code>status</code> reads the record, not the objects. <code>helm template … | kubectl diff -f -</code> shows the difference. If you want constant comparison, that is GitOps (<a href='07-12-gitops.html'>07-12</a>)." },
+      { text: "It sets the number back to 3 after a short time, as with every other drift", explain: "That is what a controller would do, and Helm has none in the cluster." },
+      { text: "It marks the release as <code>failed</code>, since manifest and cluster don't agree", explain: "<code>failed</code> comes from an operation of Helm that didn't work out." },
+      { text: "It takes over the 1 as a new revision, so that the history is right again", explain: "Only Helm's own operations create revisions." },
+    ] },
+    { tag: "where", prompt: "A chart needs a database password. Where does it belong?", options: [
+      { text: "In a Secret made in another way; the values contain only its name", correct: true, explain: "Many charts have a field like <code>existingSecret</code> for this. So the password appears neither in Git nor in the release record." },
+      { text: "In <code>values-prod.yaml</code> in the Git repository, if that is private", explain: "Everyone with access would have it, forever, in the history as well." },
+      { text: "In <code>--set db.password=…</code> in the pipeline, since then it is stored nowhere", explain: "It is: in the release Secret, with all values you have passed. <code>helm get values</code> shows it." },
+      { text: "In the chart's <code>values.yaml</code>, since Helm encrypts the release record", explain: "The record is only compressed. Whoever may read Secrets in the Namespace can read it." },
+    ] },
+    { tag: "how", prompt: "A vendor's documentation says: \"Install our agent with this Helm command.\" What do you do before you run it?", options: [
+      { text: "Render it with <code>helm template</code>, and read above all the RBAC objects and <code>kube-system</code>", correct: true, explain: "A chart is code that runs with your rights in the cluster. <code>helm show values</code> shows the settings, and with <code>--version</code> you install exactly what you have read." },
+      { text: "Install it in a Namespace of its own, since a chart can't reach beyond that", explain: "It can: ClusterRoles, CRDs or webhooks belong to the whole cluster, and templates may name other Namespaces." },
+      { text: "Run <code>helm lint</code> on it, since it reports everything that is dangerous in a chart", explain: "Lint looks for mistakes in the form. A chart that gives itself all rights is quite correct for it." },
+      { text: "Install it and run <code>helm uninstall</code> if you don't like it, since all is gone then", explain: "CRDs from <code>crds/</code> stay, and so do some volumes. And in the meantime it has already run." },
+    ] },
+    { tag: "notfor", prompt: "For which of these cases is Helm the <b>wrong</b> tool?", options: [
+      { text: "Something has to watch the cluster and repair each deviation at once", correct: true, explain: "For that you need something that runs all the time: an operator or a GitOps tool. Helm is a program that you call, and then it ends." },
+      { text: "An app is to be passed on to customers who all need other settings", explain: "That is what charts were invented for: a package, with values for each customer." },
+      { text: "cert-manager is to be installed and updated twice a year", explain: "Nearly all such components come as a chart, with a version and a history." },
+      { text: "Several objects of an app have to be removed together, without a trace of old ones", explain: "<code>helm uninstall</code> knows what belongs to the release. An upgrade also removes what the new version no longer has." },
+    ] },
+    { tag: "scenario", prompt: "A small team has its own app: one Deployment, one Service, one ConfigMap, for dev and prod, with differences in replicas and one text. They also need cert-manager and a Prometheus. One of them says: \"We do everything with Helm, also our app, with a value for every field.\" What do you advise, and why?",
+      hint: "Who writes these files, who uses them, and how many different users are there? What does a template cost the reader?",
+      reveal: "<b>For cert-manager and Prometheus: Helm.</b> The vendors offer them as charts, large and with many settings. Pin the version (<code>--version</code>), read the values and the rendered YAML before, and keep your values file in Git.<br><br><b>For their own app: rather Kustomize or plain YAML.</b> They own the files, there are three objects and two small differences. A base and two overlays show this at a glance, and the files stay valid YAML.<br><br><b>\"A value for every field\" is bad with Helm, too:</b> then nobody can tell from the template any more what comes out. A value belongs only where users really differ.<br><br><b>When would Helm be right for their app?</b> When others are to install it with their own settings, or when releases with history and rollback are wanted and nothing else (such as Git) offers that.<br><br><b>Both together are normal:</b> charts for what is bought in, Kustomize for one's own." },
+  ]);
 </script>
 </body>
 </html>

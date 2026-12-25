@@ -47,6 +47,29 @@
   <p class="lede">A Deployment answers "how many copies?". A <b>DaemonSet</b> answers "on which nodes?": it runs exactly one copy of a Pod on every node, or on every node you select. Add a node and the Pod appears there; remove the node and it is gone.
     It is how the software that serves the <b>node itself</b> is run: log collectors, monitoring agents, the network plugin.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Decide whether software belongs in a DaemonSet, a Deployment or a sidecar</li>
+      <li>Calculate DESIRED from the nodes, their labels and their taints</li>
+      <li>Find out why a node has no agent, or why its agent is <code>Pending</code></li>
+      <li>Write the toleration that brings an agent to the control-plane node</li>
+      <li>Say what an update does on each node, and how long it takes with <code>maxUnavailable</code></li>
+      <li>Explain why agents keep running on cordoned and troubled nodes</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-06-deployment-theory.html">02-06</a> Deployment: a controller, a template, a selector</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> rolling updates: <code>maxSurge</code> and <code>maxUnavailable</code></li>
+      <li><a href="../01-big-picture/01-02-architecture.html#map">01-02</a> the control-plane node and its taint</li>
+      <li><a href="../02-workloads/02-02-multi-container-pods.html">02-02</a> sidecars</li>
+      <li><a href="../05-api-and-security/05-08-pod-security.html">05-08</a> <code>hostPath</code> and <code>hostNetwork</code>: why they are dangerous</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-daemonset">DaemonSet</a>: runs one copy of a Pod on every node that qualifies</li>
+      <li><a href="#placement">eligible node</a>: its labels match, and the Pod tolerates its taints</li>
+      <li><a href="#updates">OnDelete</a>: the new version comes to a node only when you delete the old Pod there</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the DaemonSet you write</span>
     <span class="chip c-controller">controller: the DaemonSet controller</span>
@@ -229,16 +252,16 @@ REVISION  CHANGE-CAUSE
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How does a Pod talk to "the agent on my node"?</h4><p>Three usual ways. The agent uses a <code>hostPort</code> (or <code>hostNetwork</code>) and the Pod calls the node's IP, which it gets from the downward API (<code>status.hostIP</code>). Or a Service with <code>internalTrafficPolicy: Local</code>, which only routes to an endpoint on the caller's own node. Or no call at all: the agent pushes what it reads.</p></div>
-    <div class="card"><h4>Why is DESIRED smaller than my node count?</h4><p>Taints the template does not tolerate (the control plane, dedicated node pools), or a <code>nodeSelector</code> that some nodes do not match. Compare <code>kubectl get nodes</code> with <code>kubectl get pods -o wide</code>, then read the nodes' taints.</p></div>
-    <div class="card"><h4>Why is a daemon Pod Pending?</h4><p>Its node is full. Unlike a Deployment's Pod it cannot go elsewhere. Smaller requests, a higher priority class, or bigger nodes.</p></div>
     <div class="card"><h4>DaemonSet or static Pod?</h4><p>Static Pods (<a href="../01-big-picture/01-02-architecture.html">01-02</a>) are started by one kubelet from a file and work without an API server: right for the control plane itself. Everything else that wants "one per node" is a DaemonSet: one object, visible and updatable through the API.</p></div>
-    <div class="card"><h4>DaemonSet or sidecar?</h4><p>One agent per node (DaemonSet) is cheaper and updated separately from apps. One per Pod (sidecar, <a href="../02-workloads/02-02-multi-container-pods.html">02-02</a>) sees only its Pod and can be configured per app. Log collection is usually a DaemonSet; a mesh proxy is traditionally a sidecar.</p></div>
-    <div class="card"><h4>What about node autoscaling?</h4><p>Node autoscalers know that every new node will also carry the daemon Pods and subtract their requests when they decide whether a Pending Pod would fit (<a href="07-03-autoscaling.html">07-03</a>).</p></div>
   </div>
   <div class="callout">
     <strong>What a DaemonSet is NOT</strong>
     Not a way to scale an app with the cluster. Not guaranteed to be Ready before other Pods start on a new node (apps that need the agent must cope with a short wait). Not a bypass of taints: without tolerations it skips tainted nodes like anything else. And not harmless: one bad DaemonSet image breaks something on every node.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: an agent on every node</h2>
@@ -602,6 +625,79 @@ ${S("sys", "the Pods on the other nodes were deleted")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "A cluster has 6 workers. For a log collector, somebody writes a Deployment with <code>replicas: 6</code>. Why isn't this the same as a DaemonSet?", options: [
+      { text: "A Deployment only promises six Pods, not one per node: some may get two or none", correct: true, explain: "Its number also doesn't follow the nodes: with a seventh worker it stays at six. The DaemonSet answers another question, not \"how many\" but \"on which nodes\"." },
+      { text: "A Deployment may not read files of the node, which the collector has to do", explain: "<code>hostPath</code> stands in the Pod template and works in both. The Pod Security level of the Namespace decides about it." },
+      { text: "A Deployment starts its Pods one after the other, and a collector must start at once", explain: "It creates them all at the same time. An order is what a StatefulSet has." },
+      { text: "A Deployment has no rolling update for Pods that belong to the nodes", explain: "It has one, with other default values. It just doesn't know that a Pod should belong to a node." },
+    ] },
+    { tag: "how", prompt: "A cluster has 1 control-plane node with the usual taint and 8 workers. 3 of the workers have the label <code>disktype=ssd</code>, and one of these 3 has your own taint <code>team=ml:NoSchedule</code>. The DaemonSet has <code>nodeSelector: { disktype: ssd }</code> and no tolerations. What does DESIRED show?", options: [
+      { text: "2: three nodes match the label, and the taint removes one of them", correct: true, explain: "Both conditions have to be met. The toleration for your own taint isn't among the automatic ones, so you'd have to write it. Try it in <a href='#placement'>the rule</a>." },
+      { text: "3: the label decides, and a DaemonSet tolerates taints by itself", explain: "It gets some tolerations for free, for nodes in trouble. Taints that you or your cloud set aren't among them." },
+      { text: "7: all the workers except for the tainted one, plus no control plane", explain: "That would be so without the <code>nodeSelector</code>. It leaves only the three nodes with the label." },
+      { text: "9: DESIRED counts all nodes, and READY shows how many of them work", explain: "DESIRED only counts the nodes that qualify. That is why a gap doesn't stand out there." },
+    ] },
+    { tag: "scenario", prompt: "For weeks no logs have come from the control-plane node. <code>kubectl get ds</code> shows <code>DESIRED 2, READY 2</code>, with 3 nodes. No Pod is <code>Pending</code>, there is no event. Where is the fault?", options: [
+      { text: "In the template: the toleration for the control-plane taint is missing", correct: true, explain: "The controller doesn't count such a node at all, so there is no error either. Compare <code>kubectl get nodes</code> with <code>kubectl get pods -o wide</code>, then read the taints. See <a href='#ds-3'>steps 3 and 4</a>." },
+      { text: "On the node: it is full, so there is no room for the agent's Pod", explain: "Then DESIRED would be 3, and one Pod would be <code>Pending</code>." },
+      { text: "In the scheduler: it doesn't place Pods on the control-plane node", explain: "With a toleration it does. <code>kube-proxy</code> and the network plugin run there as well." },
+      { text: "In the image: it doesn't start on that node, so it isn't counted", explain: "Then DESIRED would be 3 and READY 2, and a Pod with an error would be visible." },
+    ] },
+    { tag: "scenario", prompt: "One agent Pod of a DaemonSet stays <code>Pending</code>: <code>Insufficient memory</code>. Six other workers have plenty of room. A colleague wants to wait until the scheduler takes another node. What do you say?", options: [
+      { text: "It can't: this Pod is meant for one node; smaller requests or a higher priority help", correct: true, explain: "The controller wrote exactly that node into its node affinity. With a high <code>priorityClassName</code>, the scheduler removes less important Pods there. The third way is larger nodes." },
+      { text: "It will: the scheduler tries again, and as soon as a node is free it goes there", explain: "It does try again, but always with the same single node. The other nodes already have their agent." },
+      { text: "It can't: the scheduler doesn't handle Pods of DaemonSets; restart the kubelet", explain: "The normal scheduler does bind these Pods. It just has only one node to choose from." },
+      { text: "It will: raise <code>maxUnavailable</code> to 2, and the controller moves the Pod", explain: "This field sets the pace of an update. It changes nothing about where a Pod belongs." },
+    ] },
+    { tag: "what", prompt: "A worker is cordoned, since it will be examined tomorrow. What happens to its Pods and to new ones?", options: [
+      { text: "All of them stay; new app Pods don't come, but a deleted agent is created again", correct: true, explain: "Each Pod of a DaemonSet gets the toleration for <code>unschedulable</code> for free. Agents should work until the end, and they are needed most on nodes with problems." },
+      { text: "All of them stay; no new Pods come, no agent either, until it is released again", explain: "That holds for Pods of a Deployment. The agents tolerate the taint of a cordoned node." },
+      { text: "App Pods are moved at once, and only the agents of DaemonSets stay there", explain: "Cordoning removes nothing. It only stops new Pods. Emptying a node is the job of <code>kubectl drain</code>." },
+      { text: "App Pods stay, and the agents go, so that the node gets quieter for the examination", explain: "The agents are the last ones to go: even <code>drain</code> leaves them in place, with <code>--ignore-daemonsets</code>." },
+    ] },
+    { tag: "how", prompt: "A DaemonSet runs on 200 nodes, and an update takes 30 seconds per node. The settings are the default ones. How long does it take, and what do you change?", options: [
+      { text: "About 100 minutes, node by node; with <code>maxUnavailable: 10%</code> about 5 minutes", correct: true, explain: "The default is 1, so 200 waves of 30 seconds. With 10%, 20 nodes are updated at a time: 10 waves. The price: 20 nodes at once are without an agent." },
+      { text: "About 2 minutes, a quarter at a time; with <code>maxUnavailable: 50%</code> 1 minute", explain: "25% is the default of a <i>Deployment</i>. For a DaemonSet it is 1, in order to be careful with the nodes." },
+      { text: "About 30 seconds, all at once; with <code>maxUnavailable: 1</code> it gets safer", explain: "Safer it would be, but this <i>is</i> the default. So it isn't fast." },
+      { text: "About 100 minutes, node by node; with <code>replicas: 20</code> about 5 minutes", explain: "A DaemonSet has no <code>replicas</code>. The number of nodes at a time is set with <code>maxUnavailable</code>." },
+    ] },
+    { tag: "scenario", prompt: "After a new image, <code>kubectl get ds</code> stays at <code>DESIRED 12, UP-TO-DATE 1, READY 11</code>. One Pod is in <code>ImagePullBackOff</code>. How serious is this, and what do you do?", options: [
+      { text: "One node has no agent, the others keep the old one; <code>rollout undo</code> repairs it", correct: true, explain: "The one permitted node is used up, so the update stops by itself. That is the protection by <code>maxUnavailable: 1</code>. A correct image works, too: the failed update doesn't block a new one." },
+      { text: "All nodes will lose their agent one by one; delete the DaemonSet quickly", explain: "The update doesn't move on until the new Pod is Ready. Deleting would only now remove the 11 that work." },
+      { text: "One node has no agent; the DaemonSet will go back to the old image after a time", explain: "It waits, without a limit. No controller here goes back by itself." },
+      { text: "One node has no agent; delete its Pod, so that it comes back with the old image", explain: "The replacement is made from the current template, with the wrong image again." },
+    ] },
+    { tag: "how", prompt: "A storage agent may only be updated on a node while nobody is using the disks there. You want to choose the moment yourself, node by node. What do you set (<a href='#updates'>section 6</a>)?", options: [
+      { text: "<code>type: OnDelete</code>: a node gets the new version when you delete its Pod", correct: true, explain: "The new template waits. Each Pod that you delete comes back with it, and all other nodes keep the old version until then." },
+      { text: "<code>maxUnavailable: 1</code>: a node gets the new version when you agree to it", explain: "That is the default, and it asks nobody: as soon as one node is done, the next one follows." },
+      { text: "<code>minReadySeconds</code>: the update waits as long as the disks are in use", explain: "It waits for a fixed time after a new Pod is Ready. It knows nothing about the disks." },
+      { text: "<code>kubectl rollout pause</code>: the update stops in front of each node", explain: "<code>pause</code> and <code>resume</code> exist for Deployments, not for DaemonSets." },
+    ] },
+    { tag: "where", prompt: "An agent opens port 9100 directly on the node (<code>hostPort</code>). During updates you want no gap, so you plan <code>maxSurge: 1</code> and <code>maxUnavailable: 0</code>. Does this plan work?", options: [
+      { text: "No: for a moment there would be two Pods that want the same port of one node", correct: true, explain: "With <code>maxSurge</code> both run side by side for a moment. For agents that use a fixed port or have to be alone, the short gap of \"delete first\" is the way." },
+      { text: "Yes: the new Pod waits until the old one has given up the port", explain: "It would have to be Ready <i>before</i> the old one goes. So each waits for the other." },
+      { text: "Yes: each Pod has an IP of its own, and so each has its own port 9100", explain: "That is so inside the Pod network. But a <code>hostPort</code> belongs to the node, and there it exists only once." },
+      { text: "No: with a DaemonSet, <code>maxSurge</code> has to stay at 0 in every case", explain: "0 is only the default. More is allowed if <code>maxUnavailable</code> is 0." },
+    ] },
+    { tag: "why", prompt: "Why do security teams look at DaemonSets with special care?", options: [
+      { text: "They run on every node, and often with access to the node's files or network", correct: true, explain: "Whoever takes over such an agent is on all machines at once. So: <code>hostPath</code> only for reading, a Namespace of its own at the level <code>privileged</code>, and few people who may create DaemonSets." },
+      { text: "They run outside the control of the API server, so nobody can see what they do", explain: "They are normal objects with logs, limits and rights. Before DaemonSets, agents were really installed next to the cluster." },
+      { text: "They run before all other Pods, and so they can stop the start of apps", explain: "There is no such order. On a new node an app may even start earlier than the agent." },
+      { text: "They ignore all taints, and so they get onto nodes that are reserved", explain: "They only tolerate a fixed list, for nodes in trouble. For all others, the template has to say so." },
+    ] },
+    { tag: "notfor", prompt: "Your web shop should \"always have as many copies as nodes, so that it grows with the cluster\". Somebody proposes a DaemonSet. What do you think of it?", options: [
+      { text: "Not good: the shop should follow its load, so a Deployment with an HPA fits", correct: true, explain: "With a DaemonSet you can't add a copy at a peak, and you'd pay for one on each node in quiet hours. If it is about spreading over the nodes, there are spread constraints for that (<a href='07-06-scheduling.html'>07-06</a>)." },
+      { text: "Good: the node autoscaler adds nodes under load, and the shop gets a Pod with each", explain: "Nodes are only added when Pods find no room. But this DaemonSet never asks for more Pods, so the trigger is missing." },
+      { text: "Good: every user is sent to the node closest to him, and there is always a copy there", explain: "A Service chooses among all Ready Pods, whatever node they are on." },
+      { text: "Not good: a DaemonSet can't be reached through a Service, so the shop has no address", explain: "A Service selects Pods by their labels, those of a DaemonSet too." },
+    ] },
+    { tag: "scenario", prompt: "You are to collect the logs of all apps on 30 nodes, about 20 apps per node. Two plans: a collector as a sidecar in each app's Pod, or a DaemonSet. Which one do you choose, what do you write into the template so that no node is left out, and what does it cost on each node?",
+      hint: "How many collectors are there with each plan? Which nodes are easily forgotten? And what if a node is full?",
+      reveal: "<b>The DaemonSet:</b> 30 collectors in place of about 600, and you can update it without touching a single app. A sidecar suits when an app needs its own settings, or when only this one Pod is to be seen. A mesh proxy is traditionally a sidecar, log collection usually a DaemonSet.<br><br><b>So that no node is left out:</b> a toleration for the control-plane taint, and for taints of your own (or <code>operator: Exists</code> for all of them). A high <code>priorityClassName</code>, so that the agent finds room on a full node as well.<br><br><b>What it needs from the node:</b> <code>/var/log</code> as a <code>hostPath</code>, only for reading. So the Namespace needs the level <code>privileged</code>, and apps don't belong in it.<br><br><b>The cost:</b> its requests are reserved on each node, so keep them small and honest. 100m on 30 nodes are 3 CPUs. A node autoscaler also subtracts these requests from each new node before it decides whether a waiting Pod would fit there.<br><br><b>Then check:</b> is DESIRED as large as the number of nodes?" },
+  ]);
 </script>
 </body>
 </html>

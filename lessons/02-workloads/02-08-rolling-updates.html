@@ -69,6 +69,26 @@
   <p class="lede">You change one line, the image tag. Kubernetes replaces ten Pods <b>two at a time</b>, while users keep getting answers.
     Two numbers set the pace: <code>maxSurge</code> and <code>maxUnavailable</code>. And when the new version is bad, the old one is one command away.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Calculate the most Pods and the fewest available Pods during a rollout</li>
+      <li>Say which changes start a rollout, and which don't</li>
+      <li>Follow a rollout with <code>status</code>, <code>pause</code> and <code>resume</code></li>
+      <li>Go back to an older revision, and put the YAML right afterwards</li>
+      <li>Explain why a broken version stops by itself, and what is left for you to do</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="02-06-deployment-theory.html#rolling-idea">02-06</a> the idea of the rolling update, and one ReplicaSet for each version</li>
+      <li><a href="02-07-deployments-scale.html#deploy-yml">02-07</a> the file <code>deploy.yml</code>, and the columns of <code>get deploy</code></li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-maxsurge">maxSurge and maxUnavailable</a>: how many Pods more, and how many fewer, are allowed during an update</li>
+      <li><a href="../glossary.html#term-revision">revision</a>: the number of a stored version of the Pod template</li>
+      <li><a href="../glossary.html#term-recreate">Recreate</a>: the other strategy, first stop all old Pods, then start new ones</li>
+      <li><b>ProgressDeadlineExceeded</b>: the report that a rollout is stuck</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: deploy.yml and its settings</span>
@@ -150,18 +170,12 @@
   <!-- ─────────────────────────────── 4 -->
   <h2 id="questions">4. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>What starts a rollout?</h4><p>A change to the Pod template (<code>spec.template</code>), and nothing else: an image, a label, an env variable, a limit. Scaling, or editing <code>strategy</code>, starts none.
-      Applying the same file twice does nothing: same template, same hash.</p></div>
     <div class="card" id="labels"><h4>How does Kubernetes know which Pods to replace?</h4><p><b>Labels.</b> The Deployment's <code>selector</code> lists the labels the controllers look for (<code>app=hello-world</code>); the Pod template stamps the same label on every Pod.
       The Deployment creates Pods with that label and selects Pods with that label. Each ReplicaSet adds <code>pod-template-hash</code> to tell the versions apart.</p></div>
     <div class="card"><h4>Can I change the selector or the labels later?</h4><p><b>The book</b> says no to both once the Deployment exists.
       <b>More exactly:</b> <code>spec.selector</code> is immutable in <code>apps/v1</code>. The template's labels <b>can</b> change (that is a template change, so a rollout), but they must still match the selector.</p></div>
     <div class="card"><h4>What if I scale during a rollout?</h4><p>The extra replicas are spread over the ReplicaSets <b>in proportion to their size</b>: more go to the bigger one, the leftovers too; a ReplicaSet with 0 Pods gets none.
       <b>The book; here:</b> the book scales the paused rollout from 10 to 20 and, counting with its printed 3 old : 6 new, gives about 3 of the 10 new replicas to the old ReplicaSet and about 6 to the new one. That printout cannot exist (3 + 6 is not 11: <a href="#pause">the note under the paused describe</a>). With the real paused state, 5 old : 6 new, the same rule gives about 5 to each: old 5 → 10, new 6 → 11, together 21 = 20 + maxSurge.</p></div>
-    <div class="card"><h4>Why is a rollout slow and scaling fast?</h4><p>Scaling just creates Pods. A rollout waits at every wave: the new Pods must start, become Ready, and stay Ready for <code>minReadySeconds</code>.
-      Ten Pods, two at a time, ten seconds each: a minute or two. That slowness is the safety.</p></div>
-    <div class="card"><h4>Where is the history kept?</h4><p>In the old ReplicaSets. Each one is a <b>revision</b>: a complete Pod template with a number (the annotation <code>deployment.kubernetes.io/revision</code>).
-      <code>revisionHistoryLimit</code> says how many are kept.</p></div>
   </div>
   <div class="callout">
     <strong>What a rolling update is NOT</strong>
@@ -169,6 +183,10 @@
     Not self-reversing: a stalled rollout is reported, never rolled back for you. Not for changes that cannot run side by side (use <code>Recreate</code>, with downtime).
     And <code>kubectl rollout undo</code> is not a deploy tool: it changes the cluster, not your YAML.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 4. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="hands-on">5. Hands-on: the book's rollout and rollback, command by command</h2>
@@ -876,6 +894,85 @@ deployment.apps/hello-deploy ${S("ok", "unchanged")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Which of these changes in <code>deploy.yml</code> starts a rollout?", options: [
+      { text: "Another value for an environment variable of the container", correct: true, explain: "It stands under <code>spec.template</code>. Every change there (image, label, variable, limit) gives a new hash, and so a new ReplicaSet." },
+      { text: "Another value for <code>replicas</code>", explain: "This is scaling: the ReplicaSet stays the same, only its number changes." },
+      { text: "Another value for <code>maxSurge</code>", explain: "The strategy isn't part of the template. It holds for the <i>next</i> rollout." },
+      { text: "No change at all, but a second <code>apply</code>", explain: "Same template, same hash: <code>unchanged</code>. To replace the Pods all the same there is <code>kubectl rollout restart</code>." },
+    ] },
+    { tag: "how", prompt: "A Deployment has <code>replicas: 6</code> and leaves <code>maxSurge</code> and <code>maxUnavailable</code> at 25%. Between which limits does a rollout move?", options: [
+      { text: "At least 5 available, at most 8 in total", correct: true, explain: "25% of 6 is 1.5. maxSurge is rounded up (2), maxUnavailable down (1). Both roundings favor availability." },
+      { text: "At least 4 available, at most 8 in total", explain: "Here maxUnavailable was rounded up as well. A Pod more would be missing." },
+      { text: "At least 5 available, at most 7 in total", explain: "Here maxSurge was rounded down. The extra Pods are rounded up." },
+      { text: "At least 4 available, at most 7 in total", explain: "Both the wrong way round: up below, down above." },
+    ] },
+    { tag: "how", prompt: "<code>replicas: 10</code>, <code>maxSurge: 0</code>, <code>maxUnavailable: 2</code>. How does the update go?", options: [
+      { text: "First two old Pods go, then two new ones take their place, and so on", correct: true, explain: "There may never be more than 10 Pods, so room has to be made first. That suits a full cluster; in return you only have 8 Pods during the update." },
+      { text: "First two new Pods are added, then two old ones go, and so on", explain: "That would need 12 Pods for a while, so <code>maxSurge: 2</code>." },
+      { text: "It doesn't start, because with a surge of 0 no new Pod may be created", explain: "It may, as soon as an old one is gone. The API server only refuses 0 for <i>both</i>." },
+      { text: "All ten are replaced at once, because there is no room for a detour", explain: "Then 0 would be available. maxUnavailable allows two missing Pods." },
+    ] },
+    { tag: "why", prompt: "What does <code>minReadySeconds: 10</code> protect you from?", options: [
+      { text: "From a version that starts well and crashes a few seconds later", correct: true, explain: "With 0, a Pod counts as available the moment it is ready. Then a bad version can have replaced all the good Pods before anybody notices. That's why ten Pods, two at a time, take a minute or two: the slowness is the safety." },
+      { text: "From a version that needs longer than ten seconds to start", explain: "The time runs only from the moment when the Pod <i>is</i> ready. A slow start isn't a mistake." },
+      { text: "From a version that gives wrong answers but runs steadily", explain: "Kubernetes only sees \"ready\", not \"right\". For this you need tests, or a pause with a look at the new version." },
+      { text: "From a version that is rolled out twice within ten seconds", explain: "There is no such lock. A second apply simply starts the next rollout." },
+    ] },
+    { tag: "why", prompt: "You roll out a version whose image doesn't exist. After a while: 9 old Pods are running, 2 new ones show <code>ImagePullBackOff</code>, and nothing goes on. Why aren't more old Pods removed?", options: [
+      { text: "Without new available Pods, fewer than nine would be left, and that isn't allowed", correct: true, explain: "<code>replicas: 10</code>, <code>maxUnavailable: 1</code>. An old one may only go when a new one can take over. So the damage stays small." },
+      { text: "Kubernetes has recognized the image as faulty, and has stopped the rollout", explain: "It hasn't judged anything. It just waits for Pods that never become available, and goes on trying." },
+      { text: "The nodes are full with the two new Pods, and there is no room for any more", explain: "Room would be made by removing old ones. It is the floor that prevents this." },
+      { text: "The old Pods are still answering requests, and they mustn't be interrupted", explain: "Old Pods are removed in every rollout. They are given time to finish their requests." },
+    ] },
+    { tag: "how", prompt: "The rollout from the question before has been stuck for an hour. <code>progressDeadlineSeconds</code> is 300. What has Kubernetes done after these 300 seconds?", options: [
+      { text: "It has reported that the rollout is stuck, and nothing more", correct: true, explain: "The condition <code>Progressing</code> is <code>False</code>, with the reason <code>ProgressDeadlineExceeded</code>, and <code>rollout status</code> ends with an error. You decide what follows." },
+      { text: "It has gone back to the version before, and reported that", explain: "A widespread hope. Kubernetes never rolls back by itself." },
+      { text: "It has deleted the two new Pods, and kept the nine old ones", explain: "They stay and keep trying. If the image appeared, the rollout would go on." },
+      { text: "It has given up the floor of nine, so as to be able to go on", explain: "The limits hold to the end. That is what keeps the app alive." },
+    ] },
+    { tag: "where", prompt: "Where does <code>kubectl rollout undo</code> get the old version from?", options: [
+      { text: "From an old ReplicaSet, which was kept with 0 Pods and its full template", correct: true, explain: "Each one is a revision, with its number in the annotation <code>deployment.kubernetes.io/revision</code>. <code>revisionHistoryLimit</code> says how many are kept: 10 by default. With 0 there is no way back." },
+      { text: "From the file <code>deploy.yml</code>, as it was at the last apply but one", explain: "kubectl doesn't look into your files here. They may not even be on this computer." },
+      { text: "From the image registry, which offers the tag before the current one", explain: "Tags have no such order. And a revision is more than an image: variables, limits, labels." },
+      { text: "From a backup of etcd, which is made before each new rollout", explain: "Nobody makes one automatically. The old version is an ordinary object in the cluster." },
+    ] },
+    { tag: "how", prompt: "The history lists the revisions 1 and 2. You type <code>kubectl rollout undo deployment shop --to-revision=1</code>. What does the history show afterwards?", options: [
+      { text: "Revisions 2 and 3, because the old template is the newest one now", correct: true, explain: "Going back is a rollout too, at the same pace. The ReplicaSet of revision 1 gets the next number." },
+      { text: "Revision 1, because everything after it has been undone", explain: "Nothing is deleted. Revision 2 stays, so that you can look at it or return to it." },
+      { text: "Revisions 1, 2 and 3, because the undo is added as a new entry", explain: "One entry per ReplicaSet: the same one can't stand there twice." },
+      { text: "Revisions 1 and 2, because going back creates nothing new", explain: "There is no new ReplicaSet, that's right. But the old one is given a new number." },
+    ] },
+    { tag: "where", prompt: "During a rollout of <code>shop</code> you open the page several times. Which version do you get to see?", options: [
+      { text: "Sometimes the old one, sometimes the new one, until the rollout is done", correct: true, explain: "Both have the same label, so the Service sends requests to both. Each release must get along with its predecessor." },
+      { text: "Only the old one, until the last new Pod has become available", explain: "A new Pod gets traffic as soon as it is ready. There is no switch at the end." },
+      { text: "Only the new one, from the moment when the first new Pod is ready", explain: "The old Pods remain in the Service, too, as long as they exist." },
+      { text: "The old one, and during the changeover an error page for a moment", explain: "There are always enough Pods there that answer. That is the point of the method." },
+    ] },
+    { tag: "notfor", prompt: "A new version changes the format of the data so much that the old version would destroy it. So the two must <b>never</b> run at the same time. Which way is right?", options: [
+      { text: "<code>strategy: Recreate</code>: first all the old Pods go, then the new ones start", correct: true, explain: "For a while nobody answers. That is the price, and you plan it. A rolling update always has a phase with both versions." },
+      { text: "<code>maxSurge: 0</code>: then no new Pod is there in addition to the old ones", explain: "There are never more Pods than wanted. But old and new ones are still mixed." },
+      { text: "<code>kubectl rollout pause</code>: then the old Pods can end in peace", explain: "When paused, it is precisely the mixture that stays: old and new ones go on running." },
+      { text: "<code>minReadySeconds: 600</code>: then the new Pods wait until the old ones are gone", explain: "It is the other way round: the old ones stay until the new ones have been ready for ten minutes." },
+    ] },
+    { tag: "scenario", prompt: "At noon version 2.0 was bad, and you went back with <code>kubectl rollout undo</code>. Everything runs with 1.0 again. In the afternoon a colleague changes the memory limit in <code>deploy.yml</code> and applies it. At once the error of 2.0 is back. Why?", options: [
+      { text: "The file still said 2.0: the undo had changed only the cluster", correct: true, explain: "A rollback is finished when the YAML is right, not when the Pods are. <code>kubectl diff</code> before the apply would have shown the change of the image (<a href='#rollout-12'>steps 12</a> and <a href='#rollout-13'>13</a>)." },
+      { text: "The undo only holds for a few hours, and then the newest revision returns", explain: "It has no expiry date. Without the apply, 1.0 would still be running." },
+      { text: "The change of the limit has started a rollout, and it always takes the newest image", explain: "It takes exactly the image from the file." },
+      { text: "The colleague should have paused the rollout before he changed the limit", explain: "A pause holds changes back. After <code>resume</code> it would have been the same file with 2.0." },
+    ] },
+    { tag: "scenario", prompt: "<pre class='code'>$ kubectl get deploy shop\nNAME   READY   UP-TO-DATE   AVAILABLE   AGE\nshop   9/10    6            9           63m</pre> Somebody wants to intervene: \"One Pod is broken!\" You know that a new image was applied two minutes ago, with <code>maxSurge: 1</code> and <code>maxUnavailable: 1</code>. What do you say?", options: [
+      { text: "This is the normal picture halfway: wait, and watch with <code>kubectl rollout status</code>", correct: true, explain: "Six Pods have the new template, and one may be missing. It would be serious if the numbers stood still. If you want to look at it calmly, use <code>kubectl rollout pause</code>." },
+      { text: "Four Pods don't work: roll back at once with <code>kubectl rollout undo</code>", explain: "10 − 6 is the number of those that aren't new <i>yet</i>. They are serving." },
+      { text: "One Pod is broken: delete it with <code>kubectl delete pod</code>, so that a new one comes", explain: "It is probably just starting. If you delete it, the wait begins all over again." },
+      { text: "The rollout is finished: 9 is enough, because one may be missing", explain: "It is finished when all three numbers are 10. The missing one is only allowed <i>during</i> the update." },
+    ] },
+    { tag: "scenario", prompt: "You are releasing a new version of the payment service with 20 Pods. It has to be careful: always full capacity, a look at the first new Pods under real traffic, and a quick way back. Which settings and commands do you choose, and in which order?",
+      hint: "Which of the two numbers costs capacity, which one costs room on the nodes? Which command stops halfway?",
+      reveal: "<b>Settings:</b> <code>maxUnavailable: 0</code>, so there are always 20 available. <code>maxSurge: 2</code> for example: it needs room for two more Pods. <code>minReadySeconds</code> long enough for the usual errors to show up, say 30. <code>revisionHistoryLimit</code> not 0.<br><br><b>1.</b> Change the image in the file, look with <code>kubectl diff -f</code>, then apply it.<br><br><b>2.</b> Soon after, <code>kubectl rollout pause</code>. A few new Pods serve next to the old ones. Look at logs and error rates.<br><br><b>3. All well:</b> <code>kubectl rollout resume</code>, and follow it with <code>kubectl rollout status</code>.<br><br><b>Not well:</b> first <code>resume</code>, because a paused Deployment can't go back, then right after it <code>kubectl rollout undo</code>. And then put the old image into the file, or the next apply brings the error back.<br><br>Both versions run side by side for a while. So the new one must understand the data and requests of the old one, and the other way round." },
+  ]);
 </script>
 </body>
 </html>

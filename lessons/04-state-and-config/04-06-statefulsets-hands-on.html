@@ -40,6 +40,32 @@
   <p class="lede">Three objects make a working StatefulSet: a <b>StorageClass</b> to create volumes, a <b>headless Service</b> to create DNS names, and the <b>StatefulSet</b> with a claim template.
     You deploy them one by one, ask DNS for the members, scale down and up, kill a Pod, roll out a new image, and clean up what a StatefulSet leaves behind.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Write the three objects of a working StatefulSet, and say which name connects them</li>
+      <li>Predict the names of the claims and of the DNS records from the YAML</li>
+      <li>Find all members of a set with one DNS question</li>
+      <li>Follow a rollout from the highest number down, and stop it early with <code>partition</code></li>
+      <li>Free a rollout that is stuck, also after an undo</li>
+      <li>Choose what happens to the claims, and clean up without leaving disks on the bill</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="04-05-statefulset-theory.html#order">04-05</a> the ordering rule; <a href="04-05-statefulset-theory.html#network">the headless Service</a></li>
+      <li><a href="04-02-storage-hands-on.html#new-class">04-02</a> a StorageClass of your own; a claim that waits for its Pod</li>
+      <li><a href="../03-networking/03-06-service-discovery.html">03-06</a> DNS names in the cluster; <a href="../03-networking/03-07-dns-troubleshooting.html">03-07</a> <code>dig</code> from a Pod</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> rollout, undo, revisions of a Deployment</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="#questions">SRV record</a>: the DNS answer to "which hosts offer this, on which port?"</li>
+      <li><a href="#dns">peer discovery</a>: a member finds the others by asking DNS</li>
+      <li><a href="#headless">governing Service</a>: the headless Service that <code>serviceName</code> names</li>
+      <li><a href="../glossary.html#term-partition">partition</a>: only Pods from this number up get the new version</li>
+      <li><a href="#rollouts">OnDelete</a>: a Pod gets the new template when you delete it</li>
+      <li><a href="#rollouts">ControllerRevision</a>: a stored old Pod template of a StatefulSet</li>
+      <li><a href="#retention">retention policy</a>: keeps or deletes the claims when Pods or the set go</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: sts.yml and its settings</span>
@@ -248,15 +274,16 @@ dullahan     ClusterIP   None         &lt;none&gt;        80/TCP    11s</span></
       <code>cluster.local</code> is the cluster's DNS domain. It can be chosen when a cluster is built, but nearly all clusters keep this one. From the same Namespace, <code>tkb-sts-0.dullahan</code> is enough (search paths: lesson <a href="../03-networking/03-07-dns-troubleshooting.html">03-07</a>).</p></div>
     <div class="card"><h4>What is an SRV record?</h4><p>A DNS record that answers "which hosts offer this service, and on which port?". For a headless Service: one SRV record per ready Pod and named port, pointing at the Pod's own DNS name. The A records then give the IPs.</p></div>
     <div class="card"><h4>Why is the new Pod on the same node on kind?</h4><p>Its volume is a folder on that node, and the PV says so (lesson <a href="04-02-storage-hands-on.html">04-02</a>). The Pod can only go back there. With network storage, as in the book's GKE run, it can land on any node in the disk's zone.</p></div>
-    <div class="card"><h4>Can I grow the volumes of a running StatefulSet?</h4><p>Grow each <b>claim</b> (<code>kubectl patch pvc webroot-tkb-sts-0 …</code>) if the class allows expansion; that is why the book's class has <code>allowVolumeExpansion: true</code>. The template itself cannot be edited: new Pods would still ask for the old size. Not on kind's local-path.</p></div>
-    <div class="card"><h4>Why did my scale-down do nothing?</h4><p>Is one Pod unhealthy? Then the scale-down waits. Removing one more member from a cluster that has already lost one could cost you data. Fix the unhealthy Pod first.</p></div>
-    <div class="card"><h4>Where does the data go when I delete everything?</h4><p>Pods: gone. Claims: still there, until you delete them (or the retention policy does). Volumes: by the class's reclaim policy, here <code>Delete</code>. On a cloud, forgotten claims are forgotten disks on the bill.</p></div>
   </div>
   <div class="callout">
     <strong>What this setup is NOT</strong>
     Not replicated: three NGINX Pods with three separate web roots share nothing; each serves its own files. Not load-balanced through the headless Service: DNS returns all Pod IPs and the client picks.
     Not self-cleaning. And not safe to update blindly: a StatefulSet rollout that breaks stops halfway and waits for you.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="hands-on">6. Hands-on: the book's run, command by command</h2>
@@ -871,6 +898,79 @@ ${S("ok", "No resources found")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "A StatefulSet <code>cache</code> with <code>replicas: 2</code> has a claim template with the name <code>data</code>. What are its claims called?", options: [
+      { text: "<code>data-cache-0</code> and <code>data-cache-1</code>", correct: true, explain: "Template name, then the Pod's name. That is how a new Pod finds the volume of the one before it: by its name, without a list anywhere." },
+      { text: "<code>cache-data-0</code> and <code>cache-data-1</code>", explain: "The right parts, but the name of the StatefulSet belongs to the Pod's name <code>cache-0</code>, and that stays in one piece." },
+      { text: "<code>data-0</code> and <code>data-1</code>", explain: "Then two StatefulSets with a template <code>data</code> would get in each other's way. The Pod's name is part of it." },
+      { text: "<code>data</code>, used by both Pods", explain: "That is how it works in a Deployment: one claim in the template for all. Here the template is a stamp, and every Pod gets a print of its own." },
+    ] },
+    { tag: "where", prompt: "In <code>sts.yml</code> the container mounts <code>webroot</code>, but the Pod template has no <code>volumes</code> section at all. Where does this volume come from?", options: [
+      { text: "From the claim template of that name; the controller connects the two", correct: true, explain: "For each Pod the controller adds a volume <code>webroot</code>, which points at this Pod's own claim. In a Deployment you would have to write it under <code>volumes</code> yourself." },
+      { text: "From the image, which declares the folder <code>/usr/share/nginx/html</code> itself", explain: "The image has a folder with a default page there, and the mount hides it. That is why NGINX answers <code>403 Forbidden</code> as long as the volume is empty." },
+      { text: "From the StorageClass, which offers its volumes to all Pods by name", explain: "The class only says how volumes are made. Which one belongs to which Pod is decided by claims." },
+      { text: "From the headless Service, whose name stands in the field <code>serviceName</code>", explain: "The Service has to do with DNS names only. It knows nothing about storage." },
+    ] },
+    { tag: "why", prompt: "A new member of a cluster asks DNS for <code>SRV dullahan.default.svc.cluster.local</code>. What does this one question save the team?", options: [
+      { text: "A list of the members with their addresses, which would be out of date soon", correct: true, explain: "The answer has a name for each Ready Pod and its current IP. Pods come and go, and the list is right every time. That is peer discovery." },
+      { text: "A load balancer, since DNS always answers with the least busy member", explain: "DNS knows nothing about load. It returns all Pods, and the client picks one." },
+      { text: "A readiness probe, since DNS checks every member before it answers", explain: "It is the other way round: the result of the probe decides who is in the answer." },
+      { text: "The copying of the data, since all members now have the same address", explain: "Each has its own name and its own IP. Knowing each other is the start; copying is the app's job." },
+    ] },
+    { tag: "how", prompt: "The set runs with 3 Pods, all Ready. You change the image and apply. In which order are the Pods replaced?", options: [
+      { text: "2, then 1, then 0, each when the one before is Ready again", correct: true, explain: "From the highest number down, the reverse of the start. So the new version is tried first on the member that is least special, and member 0 comes last. See <a href='#sts-9'>step 9</a>." },
+      { text: "0, then 1, then 2, each when the one before is Ready again", explain: "That is the order in which they were <i>created</i>. An update goes the other way." },
+      { text: "All three at once, since each of them has a claim of its own", explain: "Then no member would be left to serve. By default one Pod is replaced at a time (<code>maxUnavailable: 1</code>)." },
+      { text: "A new Pod first, then an old one goes, as in a Deployment", explain: "There can't be two of <code>cache-2</code>, since both would need the same name and volume. So the old one always has to go first." },
+    ] },
+    { tag: "how", prompt: "You want to try a new image on <b>one</b> of five replicas, <code>db-4</code>, and look at it for a day. What do you set before you change the image?", options: [
+      { text: "<code>partition: 4</code>, so that only numbers from 4 up get the new template", correct: true, explain: "A test with one member, also called a canary. If all goes well, lower the partition step by step to 0. The others keep the old template, even when they have to be created again." },
+      { text: "<code>partition: 1</code>, so that only one Pod is replaced with the new template", explain: "The number isn't a count but a border: with 1, the Pods 4, 3, 2 and 1 are updated." },
+      { text: "<code>maxUnavailable: 1</code>, so that only one Pod at a time is ever replaced", explain: "That is the default already. It limits how many are away <i>at the same time</i>; the rollout still goes on to the end." },
+      { text: "<code>replicas: 1</code>, so that only one Pod is left that can get the template", explain: "That would remove four members and keep <code>db-0</code>, not <code>db-4</code>." },
+    ] },
+    { tag: "scenario", prompt: "A colleague changed the image of a StatefulSet an hour ago. The picture doesn't change any more: <pre class='code'>NAME        READY   IMAGE\ntkb-sts-0   1/1     nginx:1.28\ntkb-sts-1   1/1     nginx:1.28\ntkb-sts-2   1/1     nginx:1.29</pre> What do you look at first?", options: [
+      { text: "At <code>partition</code> in the <code>updateStrategy</code>: it probably stands at 2", correct: true, explain: "The new Pod is Ready, so nothing holds the rollout up but a border that somebody set on purpose. Ask whether the test is over, then set it to 0." },
+      { text: "At the logs of <code>tkb-sts-2</code>: the new version probably fails at its start", explain: "A Pod that failed wouldn't show <code>1/1</code>. This member is fine, and the rollout still doesn't go on." },
+      { text: "At the claims: the volumes of 0 and 1 are probably still in use", explain: "An update keeps the claims, and it never waits for them. The old Pod goes, the new one mounts the same volume." },
+      { text: "At <code>podManagementPolicy</code>: with <code>Parallel</code> the order is probably mixed up", explain: "This setting is about scaling. With it, too, a rollout goes one by one and all the way to 0." },
+    ] },
+    { tag: "why", prompt: "<code>podManagementPolicy: Parallel</code> is set. Which of these is still done one Pod at a time?", options: [
+      { text: "The rollout of a new image", correct: true, explain: "The setting only takes the order away from creating and deleting Pods when you scale. Updates still go from the highest number down, one by one." },
+      { text: "The start of all Pods after the first apply", explain: "That is what <code>Parallel</code> is for: all are created at once. It suits apps that find each other without an order." },
+      { text: "Scaling up from 3 to 6 replicas", explain: "All three new Pods are created at the same time. The names are the same as ever." },
+      { text: "Scaling down from 6 to 3 replicas", explain: "Here, too, three Pods go at once. Before you use it, make sure that the app can lose several members in one moment." },
+    ] },
+    { tag: "scenario", prompt: "A set has 3 replicas, and <code>db-1</code> has been unhealthy for a while. To save resources you scale to 2. Nothing happens: <code>db-2</code> keeps running. Is that a fault?", options: [
+      { text: "No: with one member already ill, the controller removes no further one", correct: true, explain: "A cluster of three that has lost one can perhaps still work; with two gone it may lose data. It is the ordering rule once more: the next step comes only when all the members are well. Heal <code>db-1</code> first, then the scale-down goes on by itself." },
+      { text: "No: scaling down is only allowed when the claims were deleted before", explain: "The claims don't matter for this. They stay behind in any case." },
+      { text: "Yes: the controller should remove the ill <code>db-1</code>, since it is no use", explain: "It never picks a Pod by its state. It always goes by the number, and the highest is <code>db-2</code>." },
+      { text: "Yes: the controller has crashed, and it must be started again", explain: "It works as intended. It waits, without an error message, as it also does at the start." },
+    ] },
+    { tag: "how", prompt: "The volumes of a running StatefulSet are nearly full. The class allows expansion. What do you change?", options: [
+      { text: "The size in every single claim, such as <code>webroot-tkb-sts-0</code>", correct: true, explain: "The claims are the real requests, and they may grow. The template can't be edited: a replica that you add later still asks for the old size, and you have to grow it as well." },
+      { text: "The size in <code>volumeClaimTemplates</code>; the controller changes the claims", explain: "The API server refuses this change. And the template is only used when a claim is created." },
+      { text: "The size in the StorageClass, from which all claims take their size", explain: "A class has no size. It only says whether volumes may grow at all." },
+      { text: "The number of replicas, so that the data is spread over more volumes", explain: "Nothing spreads by itself. New members start with empty volumes, and the full ones stay full." },
+    ] },
+    { tag: "scenario", prompt: "A test cluster gets a StatefulSet every night and deletes it in the morning. After a month the cloud bill shows 90 disks. What is the cleanest way to stop that?", options: [
+      { text: "<code>persistentVolumeClaimRetentionPolicy</code> with <code>whenDeleted: Delete</code>", correct: true, explain: "Then the claims go together with the set, and the class's policy (<code>Delete</code>) removes the disks. By default everything stays, since data is worth more than tidiness: right for production, a nuisance in tests." },
+      { text: "<code>kubectl scale --replicas=0</code> before every delete, so all is removed", explain: "This stops the Pods in order, which is a good habit. But it leaves every claim alone, and so every disk." },
+      { text: "A StorageClass with <code>reclaimPolicy: Retain</code>, so no new disks are made", explain: "It would keep the disks even when somebody does delete the claims. That makes it worse." },
+      { text: "Deleting the class every morning, since its volumes go together with it", explain: "Deleting a class doesn't touch any volume. And the next night the claims would stay <code>Pending</code>." },
+    ] },
+    { tag: "notfor", prompt: "Three NGINX Pods run as this StatefulSet. An editor puts a new page into the web root of <code>tkb-sts-0</code>. A visitor who is sent to <code>tkb-sts-1</code> doesn't see it. Why?", options: [
+      { text: "Each Pod has its own volume, and nothing copies files between them", correct: true, explain: "Three volumes, three separate web roots. For one shared page, a Deployment with one volume that all can read (RWX), or the page in the image, would be the better plan." },
+      { text: "The page appears there later, as soon as the volumes are next synced", explain: "There is no such moment. A StatefulSet never compares the contents of its volumes." },
+      { text: "<code>tkb-sts-0</code> is the primary, and only it may serve a page with changes", explain: "For Kubernetes all three are equal members with different numbers. A primary exists only if the app chooses one." },
+      { text: "The headless Service hasn't told the others about the change yet", explain: "A headless Service only gives names and addresses. It carries no files and no news." },
+    ] },
+    { tag: "scenario", prompt: "You rolled out an image with a typo in its tag. <code>tkb-sts-2</code> is in <code>ImagePullBackOff</code>, 0 and 1 run the old version. You type <code>kubectl rollout undo sts tkb-sts</code>, read <code>rolled back</code>, and ten minutes later <code>tkb-sts-2</code> still hangs. Why? What do you do? And why was the damage small?",
+      hint: "What does the undo change: the template, or the Pod? And what is the controller waiting for?",
+      reveal: "<b>Why it hangs:</b> the undo only puts the good template back. The Pod that hangs was made from the bad one. The controller goes on only when this Pod is Running and Ready, and that will never happen, because its image doesn't exist. It doesn't replace a Pod only because the template has changed again.<br><br><b>What to do:</b> <code>kubectl delete pod tkb-sts-2</code>. The controller creates it again, now from the good template, with the same name and the same claim. The order matters: first the template, then the Pod. The other way round it would be made from the bad template once more.<br><br><b>And afterwards:</b> correct the file in Git too, or the next apply brings the typo back.<br><br><b>Why the damage was small:</b> the rollout begins with the highest number and doesn't touch the next Pod before the first one is Ready. So two of three members went on serving with the old version (<a href='#sts-10'>steps 10 and 11</a>)." },
+  ]);
 </script>
 </body>
 </html>

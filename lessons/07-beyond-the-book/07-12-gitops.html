@@ -48,6 +48,30 @@
   <p class="lede">Kubernetes keeps what runs equal to what the API server stores. <b>GitOps</b> adds one more level of the same loop: a controller <i>inside</i> the cluster keeps what the API server stores equal to what a <b>Git repository</b> says.
     You stop running <code>kubectl apply</code>. You merge a pull request, and the cluster follows. Someone changes the cluster by hand, and the cluster goes back.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say who writes to Git, who reads it, and who needs access to the cluster</li>
+      <li>Predict what Argo CD does after a commit, a manual change or a deleted file</li>
+      <li>Read the two columns Synced and Healthy, and tell what each one leaves open</li>
+      <li>Take back a bad release, and bring a version from dev to prod</li>
+      <li>Choose a way to handle Secrets without having them readable in Git</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#loop">01-03</a> the reconcile loop: desired and actual state</li>
+      <li><a href="07-09-kustomize.html#layout">07-09</a> Kustomize: a base and one overlay per environment</li>
+      <li><a href="07-08-helm.html">07-08</a> Helm charts and values</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html">04-04</a> Secrets: base64 isn't encryption</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> rolling updates</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-gitops">GitOps</a>: a controller keeps the cluster equal to a Git repository</li>
+      <li><a href="../glossary.html#term-argo-cd">Argo CD</a>: a GitOps controller with a web UI; its unit is the Application</li>
+      <li><a href="../glossary.html#term-flux">Flux</a>: a set of small GitOps controllers without a UI of its own</li>
+      <li><a href="#gitops-flow">drift</a>: the cluster differs from what Git says</li>
+      <li><a href="#application">self-heal, prune</a>: undo manual changes; delete what is gone from Git</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the app's objects</span>
     <span class="chip c-spec">desired state: the Git repository</span>
@@ -232,17 +256,18 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I make an emergency change?</h4><p>Through Git, with a fast-track review: it takes a minute longer and leaves a record. If you must use <code>kubectl</code>, switch the app's automation off first (or <code>flux suspend</code>), or your fix is reverted within seconds.</p></div>
     <div class="card"><h4>Why is my app OutOfSync forever?</h4><p>Something else keeps writing a field Git also sets: an HPA changing <code>replicas</code> (leave <code>replicas</code> out of Git, <a href="07-03-autoscaling.html">07-03</a>), a webhook adding a sidecar, a controller filling a default. Tell the tool to ignore that field (<code>ignoreDifferences</code>).</p></div>
     <div class="card"><h4>Where does Helm fit?</h4><p>A chart plus a values file in Git is a fine "desired state". Argo CD renders it; Flux's <code>HelmRelease</code> installs it. Either way you no longer type <code>helm upgrade</code> (<a href="07-08-helm.html">07-08</a>).</p></div>
-    <div class="card"><h4>Does GitOps deploy faster?</h4><p>No. A commit takes seconds to minutes to arrive (polling, or a webhook). It deploys more <b>safely</b>: reviewed, recorded, repeatable, self-correcting.</p></div>
     <div class="card"><h4>Who deploys the controller itself?</h4><p>You, once. After that it can manage its own manifests from Git like any other app (Flux's bootstrap does exactly this).</p></div>
-    <div class="card"><h4>What about databases and data?</h4><p>GitOps restores objects, not data. A PersistentVolume's content and etcd need backups (<a href="07-13-node-maintenance.html">07-13</a>).</p></div>
   </div>
   <div class="callout">
     <strong>What GitOps is NOT</strong>
     Not CI: it does not build or test. Not a rollout strategy: canary and blue-green releases need more (Argo Rollouts, Flagger). Not a guarantee that Git is correct: it applies mistakes faithfully. Not a secrets manager. And not required: one person with one small cluster and <code>kubectl apply -k</code> from a clean repository already has most of the benefit.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: Argo CD on a local cluster</h2>
@@ -615,6 +640,85 @@ shop-prod   Synced   Healthy      ${S("sys", "# 1.5, until the PR is merged")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Up to now the CI pipeline has ended with <code>kubectl apply</code> for prod. With GitOps, what is its last step?", options: [
+      { text: "It commits the new image tag to the repository, and has no access to the cluster", correct: true, explain: "Building, testing and pushing the image stay with CI. The controller in the cluster fetches the commit by itself." },
+      { text: "It calls the controller with the new manifests, and that one applies them", explain: "The controller takes its state from Git. A webhook may say \"there is something new\", but it doesn't deliver manifests." },
+      { text: "It runs <code>git pull</code> in the cluster, and the Deployment restarts afterwards", explain: "Pulling is the controller's job, and it does so all the time. CI doesn't get into the cluster." },
+      { text: "It has no work any more: the controller builds the image from the commit", explain: "Argo CD and Flux build and test nothing. They only deliver." },
+    ] },
+    { tag: "why", prompt: "Why is it safer when the cluster pulls from Git, instead of a CI system pushing into it?", options: [
+      { text: "No system outside holds credentials for the cluster any more", correct: true, explain: "A CI system runs other people's code all day. If it also holds the key to prod, one bad plugin is enough. With pull, only the controller inside needs the rights." },
+      { text: "The connection to Git is encrypted, the one to the API server isn't", explain: "Both use TLS." },
+      { text: "The controller checks each commit for faults before it applies it", explain: "It applies mistakes just as faithfully. Checking is up to the review and to CI on the repository." },
+      { text: "The controller needs no rights, since it runs inside the cluster", explain: "It needs a great many, as it creates everything. But they stay in the cluster." },
+    ] },
+    { tag: "how", prompt: "An Argo CD Application has <code>automated: {}</code>, so <code>selfHeal</code> and <code>prune</code> are off. Somebody scales the Deployment from 3 to 5 by hand. What happens?", options: [
+      { text: "The app shows <code>OutOfSync</code>, and the 5 replicas stay", correct: true, explain: "Automatic sync reacts to new commits. Undoing changes in the cluster is what <code>selfHeal: true</code> is for. Compare the cases in <a href='#application'>the rule</a>." },
+      { text: "The app shows <code>OutOfSync</code>, and after a few seconds there are 3 again", explain: "That is the behavior with <code>selfHeal: true</code>." },
+      { text: "The app stays <code>Synced</code>, since it is only compared at a new commit", explain: "It is compared all the time. Only the action is missing." },
+      { text: "The app stays <code>Synced</code>, and Argo CD writes the 5 into the repository", explain: "The way leads only from Git to the cluster, never back." },
+    ] },
+    { tag: "how", prompt: "Another cluster uses Flux: a <code>Kustomization</code> with <code>interval: 5m</code>, and Git says <code>replicas: 3</code>. Here, too, somebody scales to 5 by hand. What happens (<a href='#tools'>section 3</a>)?", options: [
+      { text: "At the next reconcile, after about 5 minutes at most, there are 3 again", correct: true, explain: "Flux applies the state from Git at every interval and corrects drift each time. It needs no switch for it. To stop it for a while: <code>flux suspend</code>." },
+      { text: "The 5 replicas stay, until somebody turns on <code>selfHeal</code> for this app", explain: "<code>selfHeal</code> is a field of Argo CD. There it is off by default; with Flux, correcting is the normal case." },
+      { text: "The 5 replicas stay, until a new commit arrives in the repository", explain: "The interval counts for commits and for drift. So Flux also corrects when nothing is new in Git." },
+      { text: "Flux writes the 5 into a commit, and the team decides about it in a review", explain: "It only reads the desired state from Git. A change by hand doesn't get there by itself." },
+    ] },
+    { tag: "scenario", prompt: "<pre class='code'>NAME   SYNC STATUS   HEALTH STATUS\npay    Synced        Degraded</pre> Users don't notice anything yet. What has most likely happened, and what do you do?", options: [
+      { text: "Git contains a bad version, and it was applied exactly; <code>git revert</code> and push", correct: true, explain: "<code>Synced</code> only means \"equal to Git\". The rolling update still keeps old Pods serving. The way back is a commit like any other. See <a href='#gitops-7'>steps 7 and 8</a>." },
+      { text: "The sync broke off halfway; press Sync again until both columns are green", explain: "Then it wouldn't say <code>Synced</code>. A further sync applies the same faulty version." },
+      { text: "Somebody has changed the cluster by hand; turn on <code>selfHeal</code> to undo it", explain: "Then it would say <code>OutOfSync</code>. Here cluster and Git agree." },
+      { text: "The new version is still starting; wait until the health status changes", explain: "That would be <code>Progressing</code>. <code>Degraded</code> means that the objects don't work." },
+    ] },
+    { tag: "scenario", prompt: "3 a.m.: an engineer raises the memory limit with <code>kubectl edit</code> to stop a crash. It works, and seconds later the old limit is back. What should he do?", options: [
+      { text: "Make the change in Git with a quick review, or pause the automation beforehand", correct: true, explain: "<code>selfHeal</code> did its job. Through Git it takes a minute longer, but it lasts and everybody sees it. If it has to be <code>kubectl</code>, switch the automation off first (Flux: <code>flux suspend</code>), and put the change into Git afterwards." },
+      { text: "Repeat the <code>kubectl edit</code> until the controller accepts the new value", explain: "It doesn't count attempts. Each deviation is reset." },
+      { text: "Delete the Pods, so that they start with the limit he has just set", explain: "The limit is already back in the Deployment, so new Pods get the old value." },
+      { text: "Change the limit on the Pods and not on the Deployment, as Git doesn't know them", explain: "The next replacement would lose it, and nobody could find out why it had worked." },
+    ] },
+    { tag: "what", prompt: "You delete the file of a Service from the repository and merge. The Application has <code>automated</code> with <code>prune: false</code>. What do you see?", options: [
+      { text: "The Service is still running, and the app stays <code>OutOfSync</code>", correct: true, explain: "Without <code>prune</code>, Argo CD deletes nothing by itself; it only points it out. That protects against a file deleted by mistake, but leftovers pile up." },
+      { text: "The Service is still running, and the app is <code>Synced</code> again", explain: "Git and the cluster do differ: there is one object too many." },
+      { text: "The Service is gone, since a commit was the reason and not a change by hand", explain: "Commits are applied automatically, but deleting needs its own permission: <code>prune: true</code>." },
+      { text: "The Service is gone, but its Pods keep running without an address", explain: "Even with <code>prune: true</code> only the Service would go. But here it stays." },
+    ] },
+    { tag: "scenario", prompt: "An app has been <code>OutOfSync</code> for weeks, though nobody changes anything by hand. The difference is always <code>replicas</code>. An HPA is running. What is the clean solution?", options: [
+      { text: "Take <code>replicas</code> out of the files in Git, since the HPA owns this field", correct: true, explain: "Two owners for one field fight forever. For fields that others add, for example a webhook with a sidecar, there is <code>ignoreDifferences</code>." },
+      { text: "Turn on <code>selfHeal</code>, so that the number from Git is set again each time", explain: "Then the two really fight: the HPA adds Pods at the peak, and Argo CD takes them away." },
+      { text: "Raise the number in Git to the maximum of the HPA, so that they agree", explain: "They would agree only at the peak. At night there is again a difference." },
+      { text: "Switch the app to manual sync, so that the difference is no longer shown", explain: "The status is shown with manual sync, too. Just nobody would act on it." },
+    ] },
+    { tag: "where", prompt: "A colleague has committed the Secret with the database password, noticed it after ten minutes and removed it with a new commit. What has to happen now?", options: [
+      { text: "Change the password in the database; it counts as known, since the history keeps it", correct: true, explain: "Base64 can be read by anybody, and each clone contains the old commit. After that, only encrypted values or references go into Git." },
+      { text: "Nothing more, since the file is gone from the current state of the repository", explain: "<code>git log</code> still shows it. Removing it from the current state doesn't change the past." },
+      { text: "Rewrite the history of the repository; after that the password is safe again", explain: "Cleaning up is allowed, but copies may exist already. The new password comes first." },
+      { text: "Encode the password with base64 before the next commit, so it can't be read", explain: "It was encoded that way already. An encoding has no key." },
+    ] },
+    { tag: "how", prompt: "Your company has a central vault in which passwords are changed every month. New values should reach the cluster without a commit. Which tool fits?", options: [
+      { text: "External Secrets: Git holds a reference, and an operator fetches the value", correct: true, explain: "It asks the vault again at intervals, so a changed password arrives by itself." },
+      { text: "Sealed Secrets: Git holds the encrypted value, and a controller decrypts it", explain: "Good without a vault. But each new password means encrypting again and a commit." },
+      { text: "SOPS: Git holds the file with encrypted values, and Flux decrypts them", explain: "Here, too, the value itself is in Git, so each change is a commit." },
+      { text: "A private repository: Git holds the values, and few people may read them", explain: "Everybody with access, every clone and every backup would have the passwords." },
+    ] },
+    { tag: "how", prompt: "Version 1.5 has been tested in dev. How does it get to prod, in the layout with one overlay per environment?", options: [
+      { text: "A pull request changes the image tag in <code>overlays/prod</code>; the merge is the release", correct: true, explain: "One line, checked by a person. The same tested image is used, nothing is built anew. If there's trouble, revert this merge." },
+      { text: "The branch <code>dev</code> is merged into the branch <code>prod</code>, with everything that is in it", explain: "Environments are folders on one branch here. Long-lived branches drift apart, and a merge brings along things nobody wanted." },
+      { text: "CI builds the image again for prod, and commits it into both of the overlays", explain: "Then something untested runs in prod. And dev has the version already." },
+      { text: "In the UI of Argo CD, the app for prod is pointed at the folder <code>overlays/dev</code>", explain: "Then prod would get the Namespace, the size and the settings of dev as well." },
+    ] },
+    { tag: "notfor", prompt: "Which of these hopes does GitOps <b>not</b> fulfill?", options: [
+      { text: "\"If the cluster is lost, all our data come back from the repository\"", correct: true, explain: "Objects come back: point the controller at the repository. The contents of volumes and databases need backups of their own, and so does etcd." },
+      { text: "\"We can see who changed what in prod, and who approved it\"", explain: "Commits and pull requests record exactly that, as long as changes go through Git." },
+      { text: "\"A change by hand in prod no longer goes unnoticed for months\"", explain: "It shows as <code>OutOfSync</code>, and with self-heal it is undone." },
+      { text: "\"We set up a second cluster like the first one, without old pipelines\"", explain: "Install the controller, give it the repository, and it creates the objects." },
+    ] },
+    { tag: "scenario", prompt: "A team of five has two clusters (dev and prod), Kustomize overlays in Git, and deploys by calling <code>kubectl apply -k</code> from their laptops. Last month prod ran for two weeks with a setting that nobody could explain. Would you introduce GitOps? If so, how do you start, which switches do you set for dev and prod, and what do you <b>not</b> promise the team?",
+      hint: "What exactly went wrong last month? What do they have already? And which switch can delete something?",
+      reveal: "<b>Yes, it fits the problem:</b> a setting nobody can explain is drift. A controller that compares all the time would have shown it at once. They already have the groundwork: declarative files in overlays.<br><br><b>The start:</b> first compare Git with prod (<code>kubectl diff -k overlays/prod</code>) and clear up the differences, or the first sync will undo something important. Then set up dev, and prod after some weeks.<br><br><b>Dev:</b> <code>automated</code> with <code>selfHeal: true</code> and <code>prune: true</code>. Mistakes are cheap here, and you learn how it behaves.<br><br><b>Prod:</b> begin with manual sync or without <code>prune</code>, and look at what it would do. Later switch on <code>selfHeal</code>, so that changes by hand don't last. <code>prune</code> only when everybody knows that a deleted file means a deleted object.<br><br><b>In addition:</b> take write access to prod away from the laptops, keep a described way for emergencies, and settle how Secrets are handled before the first one gets into Git.<br><br><b>What you don't promise:</b> faster releases (a commit takes seconds to minutes to arrive), faultless ones (what is wrong in Git is applied exactly), or a backup of the data.<br><br><b>The other side:</b> for one person with one small cluster, <code>kubectl apply -k</code> from a clean repository would be enough." },
+  ]);
 </script>
 </body>
 </html>

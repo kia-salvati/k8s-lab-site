@@ -45,6 +45,27 @@
   <p class="lede">Now with the book's real file. You post <code>deploy.yml</code>: <b>ten Pods</b> appear. You read what Kubernetes made, put a <b>Service</b> in front so you can reach the app,
     and scale it two ways. One of the two ways sets a trap.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Read the names of Deployment, ReplicaSet and Pods as one chain</li>
+      <li>Interpret <code>READY</code>, <code>UP-TO-DATE</code> and <code>AVAILABLE</code></li>
+      <li>Scale an app, and decide between the command and the file</li>
+      <li>Predict what the next <code>kubectl apply</code> will change</li>
+      <li>Find out why healthy Pods can't be reached</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="02-06-deployment-theory.html#parts">02-06</a> Deployment, ReplicaSet, labels and selectors</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#why">01-03</a> declarative and imperative, and drift</li>
+      <li><a href="02-03-pod-manifests.html#pod-yml">02-03</a> a Pod's YAML, which returns under <code>template</code></li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-min-ready-seconds">minReadySeconds</a>: how long a new Pod must stay ready before it counts as available</li>
+      <li><b>revisionHistoryLimit</b>: how many old ReplicaSets are kept for a rollback</li>
+      <li><b>progressDeadlineSeconds</b>: after how long without progress a rollout is reported as stuck</li>
+      <li><b>EXTERNAL-IP</b>: the address of a Service that is reachable from outside the cluster</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: deploy.yml, the Deployment and ReplicaSet objects</span>
@@ -83,17 +104,13 @@
   <div class="grid">
     <div class="card"><h4>How do I scale?</h4><p>Two ways. <b>Imperatively:</b> <code>kubectl scale deploy hello-deploy --replicas 5</code>. <b>Declaratively:</b> change <code>replicas</code> in the YAML and apply it again.
       Both end in the same field, <code>spec.replicas</code>. The declarative way is preferred.</p></div>
-    <div class="card"><h4>Why is the command a trap?</h4><p>After it, the cluster says 5 and your file still says 10. The next time anyone applies the file (to change the image, say), the count jumps back to 10.
-      Keep your manifests in sync with the live cluster: make <b>every</b> change in the YAML.</p></div>
-    <div class="card"><h4>Where does the ReplicaSet's name come from?</h4><p>Deployment name + a hash of the Pod template (everything under <code>spec.template</code>). Change the template: new hash, new ReplicaSet, a rollout.
-      Change only <code>replicas</code>: same hash, same ReplicaSet.</p></div>
-    <div class="card"><h4>Why is scaling instant and updating not?</h4><p>Scaling only creates or deletes Pods: the ReplicaSet controller does it at once.
-      A rolling update <b>replaces</b> Pods a few at a time and waits for each new one to be ready (<a href="02-08-rolling-updates.html">next lesson</a>).</p></div>
-    <div class="card"><h4>Why do I need a Service?</h4><p>Ten Pods = ten IP addresses that only work inside the cluster and change whenever a Pod is replaced. A Service gives them one stable name and address, and spreads requests over them.
-      Services start in lesson <a href="../03-networking/03-01-service-theory.html">03-01</a>; here you need just enough to see the app.</p></div>
     <div class="card"><h4>What is scaling by hand NOT for?</h4><p>Following traffic all day. That is an autoscaler's job (the Horizontal Pod Autoscaler changes <code>replicas</code> for you: lesson <a href="../07-beyond-the-book/07-03-autoscaling.html">07-03</a>).
       When an autoscaler owns the number, leave <code>replicas</code> out of your YAML, or every apply fights it.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 3. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 4 -->
   <h2 id="hands-on">4. Hands-on: the book's files and commands, one by one</h2>
@@ -702,6 +719,79 @@ lb-svc-x7k2p   IPv4   8080   ${S("ok", "10 addresses")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "A Deployment has <code>replicas: 3</code>. You change it to <code>5</code> in the file and apply it. What does <code>kubectl get rs</code> show?", options: [
+      { text: "The old ReplicaSet with the same name, now with 5 Pods", correct: true, explain: "The name is the Deployment's name plus a hash of the Pod <i>template</i>. The number isn't in the template, so the hash stays." },
+      { text: "A new ReplicaSet with another name and 5 Pods", explain: "That is how a new <i>version</i> looks: change the image or anything else under <code>template</code>, and there is a new hash." },
+      { text: "The old ReplicaSet with 3 Pods, and a new one with 2", explain: "A ReplicaSet stands for a version, not for a portion of the Pods." },
+      { text: "Five ReplicaSets, one for each of the five Pods", explain: "One ReplicaSet counts all the Pods of a version." },
+    ] },
+    { tag: "what", prompt: "The Deployment's selector is <code>app=shop</code>. The selector of its ReplicaSet has one label more (<a href='#scale-3'>step 3</a>). Which one, and what is it good for?", options: [
+      { text: "<code>pod-template-hash</code>, so that it only counts the Pods of its own version", correct: true, explain: "During an update two ReplicaSets exist, and all their Pods have <code>app=shop</code>. The hash keeps them apart. Kubernetes sets it on the ReplicaSet and on its Pods." },
+      { text: "<code>revision</code>, so that it knows which version is the newest one", explain: "The revision is written on it as an annotation, and annotations can't be used for selecting." },
+      { text: "<code>replicas</code>, so that it knows how many Pods it has to look after", explain: "The number is a field, <code>spec.replicas</code>. The Deployment copies it down to the ReplicaSet." },
+      { text: "<code>hostname</code>, so that it finds each of its Pods by a name", explain: "It doesn't look for single Pods. It counts all those that match." },
+    ] },
+    { tag: "why", prompt: "Scaling from 5 to 10 is a matter of seconds. An update of the 10 Pods takes minutes. Why is that so?", options: [
+      { text: "An update replaces a few Pods at a time, and waits until each new one is ready", correct: true, explain: "Scaling only creates the missing Pods or deletes the surplus ones, all at once. Nobody has to be replaced." },
+      { text: "An update has to download the new image, and scaling never needs an image", explain: "New Pods from scaling may need the image as well, if their node doesn't have it yet. The gradual procedure takes more time." },
+      { text: "An update moves the Pods to other nodes, and scaling leaves them where they are", explain: "Pods are never moved. Both create new ones, wherever the scheduler finds room." },
+      { text: "An update waits for your confirmation, and scaling starts without asking", explain: "Neither of them asks. After the apply, both run by themselves." },
+    ] },
+    { tag: "how", prompt: "A Deployment is being scaled. <code>kubectl get deploy</code> shows <code>READY 10/10</code>, but <code>AVAILABLE 6</code>. The file has <code>minReadySeconds: 10</code>. What does that mean?", options: [
+      { text: "Four Pods have been ready for less than ten seconds, so they don't count yet", correct: true, explain: "Available means: ready, and it stayed that way for a while. Wait a moment, and there will be 10." },
+      { text: "Four Pods don't pass their check, so they get no traffic from the Service", explain: "Then they wouldn't be <i>ready</i>, and there would be <code>6/10</code>." },
+      { text: "Four Pods still have the old version, so the update isn't finished", explain: "This would be seen in <code>UP-TO-DATE</code>." },
+      { text: "Four Pods have found no node, so they are still <code>Pending</code>", explain: "A Pod without a node isn't ready, so <code>READY</code> would be smaller." },
+    ] },
+    { tag: "where", prompt: "Ten Pods are running. From your computer you can't reach any of them. Why isn't it enough to take the IP of one of the Pods?", options: [
+      { text: "Pod IPs only exist in the cluster's network, and they change with every replacement", correct: true, explain: "A Service gives them one stable name and address, and spreads the requests over all ten. From outside, there is a load balancer in front." },
+      { text: "Pod IPs are only valid once the Deployment has released them", explain: "A Deployment runs Pods. It doesn't make them reachable, and it blocks nothing either." },
+      { text: "Pod IPs are the same for all ten, so that the answer would be random", explain: "Each Pod has its own IP. A random choice is what the <i>Service</i> makes." },
+      { text: "Pod IPs are encrypted, so that only kubectl can use them", explain: "They are ordinary addresses, just in another network. <code>kubectl port-forward</code> builds a tunnel into it." },
+    ] },
+    { tag: "how", prompt: "On your kind cluster, a Service of type <code>LoadBalancer</code> has shown <code>EXTERNAL-IP &lt;pending&gt;</code> for ten minutes. What does it tell you?", options: [
+      { text: "Nothing here hands out load balancers, but the Service works inside the cluster", correct: true, explain: "In a cloud, the provider does it. On kind <code>cloud-provider-kind</code> plays this part. For a quick look <code>kubectl port-forward</code> is enough." },
+      { text: "The Service finds no Pods, so it isn't given an address by the cluster", explain: "Then its list of endpoints would be empty. That can't be seen in this column." },
+      { text: "The Pods aren't ready yet, so the load balancer is waiting for them", explain: "The address doesn't depend on the Pods." },
+      { text: "The YAML has an error, so the load balancer couldn't be created", explain: "The file is fine and was accepted. What is missing is outside the cluster." },
+    ] },
+    { tag: "how", prompt: "You scale from 10 down to 4 Pods. A Service stands in front. What must you do so that no request goes to one of the six deleted Pods?", options: [
+      { text: "Nothing: the list of the Service's endpoints is updated by itself", correct: true, explain: "A controller watches the Pods with the matching label. Pods that go disappear from the list, new ones appear as soon as they are ready." },
+      { text: "Change <code>replicas</code> in the Service too, so that it knows the number", explain: "A Service has no such field. It selects by labels, however many there are." },
+      { text: "Apply the Service again, so that it looks for its Pods anew", explain: "The search never stops. An apply without a change does nothing." },
+      { text: "Restart the load balancer, so that it forgets the old addresses", explain: "It is supplied with the current state, too." },
+    ] },
+    { tag: "notfor", prompt: "An app has quiet nights and very busy days. A colleague wants to type <code>kubectl scale</code> every morning and evening. What would be better?", options: [
+      { text: "An autoscaler that sets the number itself, and no <code>replicas</code> in the file", correct: true, explain: "Following the traffic isn't work for people. And if the autoscaler owns the number, each apply with a fixed <code>replicas</code> would fight against it." },
+      { text: "An autoscaler that sets the number itself, and <code>replicas</code> as its maximum", explain: "The autoscaler has its own fields for the limits. A fixed number in the file would just reset the current one at every apply." },
+      { text: "Two Deployments, a small one for the night and a large one for the day", explain: "Then somebody has to switch, and every change has to be made twice." },
+      { text: "A Deployment with the number for the day, because idle Pods cost nothing", explain: "Their requests take up room on the nodes, and nodes cost money." },
+    ] },
+    { tag: "how", prompt: "<code>deploy.yml</code> says <code>revisionHistoryLimit: 5</code>. The twelfth new version of the app has just been rolled out. How far can you go back with a rollback?", options: [
+      { text: "To each of the last five versions before this one: their ReplicaSets are still there", correct: true, explain: "Each old ReplicaSet is a version that you can return to. Older ones are deleted. If you leave out the line, ten are kept." },
+      { text: "To each of the twelve versions: the limit only shortens the list that you see", explain: "The ReplicaSets beyond the limit are really deleted, and with them their Pod templates. For an older version you need the file from Git." },
+      { text: "To the version just before this one: the limit is the number of tries for it", explain: "It counts stored versions, not attempts. You may go back and forth as often as you like." },
+      { text: "To none of them: once there are more than five, the whole history starts anew", explain: "Only the oldest one goes each time. You lose the way back only with <code>0</code>." },
+    ] },
+    { tag: "scenario", prompt: "<code>deploy.yml</code> says <code>replicas: 10</code>. Because of high costs somebody typed <code>kubectl scale deploy shop --replicas 4</code> last month. Today you change the image in the file. What do you do <b>before</b> the apply?", options: [
+      { text: "Run <code>kubectl diff -f deploy.yml</code>, and settle which number should hold", correct: true, explain: "It would show the 4 that turns into 10. The file is the whole wish, not just the line you have changed. If 4 is right, write it into the file first (<a href='#scale-9'>steps 9</a> and <a href='#scale-10'>10</a>)." },
+      { text: "Run <code>kubectl get deploy</code>, because the 4 is kept if the cluster shows it", explain: "The cluster does show it, and the apply overwrites it all the same." },
+      { text: "Run <code>kubectl delete deploy shop</code>, so that both changes come in together", explain: "That would stop the shop, for a problem that one line in the file solves." },
+      { text: "Run <code>kubectl scale</code> once more, so that the 4 is younger than the file", explain: "Age doesn't matter. The next apply sets what the file says." },
+    ] },
+    { tag: "scenario", prompt: "The team has renamed the app: in <code>deploy.yml</code> the Pods have the label <code>app: shop-web</code> now. The new Deployment shows <code>10/10</code>. But all requests over the Service fail, and nobody sees an error message. What do you look at?", options: [
+      { text: "At the Service's selector, which still looks for the old label", correct: true, explain: "<code>kubectl get endpointslices</code> would show no address. A Deployment checks its own selector against its own template. A Service can't do that, because its Pods are described elsewhere (<a href='#scale-11'>step 11</a>)." },
+      { text: "At the image of the Pods, which probably doesn't fit the new name", explain: "The Pods are running and are ready. The label has nothing to do with the image." },
+      { text: "At the ReplicaSet, which probably still counts the old Pods", explain: "It counts ten of ten. The way from the Service to them is broken." },
+      { text: "At the port of the Service, which changes with each new name", explain: "Ports don't change with labels. They stand in the file." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get pods</code> shows <code>shop-54f5d46964-2bq8m</code>, <code>shop-54f5d46964-4x9wz</code> and <code>shop-7c8f9b6d5-kk2lp</code>. A colleague deletes the last one by hand, \"because it doesn't belong to the others\". A new one with <code>7c8f9b6d5</code> appears at once. What is going on here? What do the names tell you, and how would you find out whether all is well?",
+      hint: "What does the middle part stand for? When are there two of them at the same time?",
+      reveal: "<b>The names:</b> all three belong to the Deployment <code>shop</code>. The middle part is the hash of the Pod template, and there are two of them: so two versions, each with a ReplicaSet. The ending is random.<br><br><b>What is going on:</b> most likely an update is in progress. Old and new Pods run side by side for a while. The colleague deleted a Pod of one of the two versions, and its ReplicaSet replaced it immediately: wanted 1, running 0. Deleting single Pods doesn't change the wish.<br><br><b>Look closer:</b> <code>kubectl get rs</code> shows the two ReplicaSets with their numbers. <code>kubectl get deploy shop</code> shows under <code>UP-TO-DATE</code> how many Pods have the newest template. If the numbers move, just wait. If they stand still, the new version has a problem: the subject of <a href='02-08-rolling-updates.html'>the next lesson</a>." },
+  ]);
 
   /* ── One picture ── */
   K8sLab.onePicture($("one-picture-figure"), "02-07");

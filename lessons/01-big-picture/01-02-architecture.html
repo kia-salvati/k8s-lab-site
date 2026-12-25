@@ -46,6 +46,31 @@
   <p class="lede">A Kubernetes cluster is a few machines with two jobs. The <b>control plane</b> decides. The <b>worker nodes</b> run your apps.
     Eight small programs do all of it, and every one of them talks only to the <b>API server</b>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the parts of a cluster, and say for each one whether it decides, stores or does</li>
+      <li>Follow a <code>kubectl apply</code> from the file to the running container</li>
+      <li>Calculate how many etcd replicas may fail</li>
+      <li>Decide whether a Pod still fits on a node, and read the reason when it doesn't</li>
+      <li>Conclude from a symptom which part of the cluster has stopped</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="01-01-primer.html#what-it-does">01-01</a> what Kubernetes does: deploy, scale, heal, update</li>
+      <li><a href="01-01-primer.html#docker">01-01</a> the container runtime, and containerd</li>
+      <li><a href="../00-containers/00-03-namespaces-cgroups.html#cgroups">00-03</a> CPU and memory of a container</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-control-plane">control plane</a>: the parts of the cluster that store and decide</li>
+      <li><a href="../glossary.html#term-worker-node">worker node</a>: a machine that runs your apps</li>
+      <li><a href="../glossary.html#term-api-server">API server</a>: the front door, through which every request goes</li>
+      <li><a href="../glossary.html#term-etcd">etcd</a>: the database with the state of every object</li>
+      <li><a href="../glossary.html#term-scheduler">scheduler</a>: the part that picks a node for each new Pod</li>
+      <li><a href="../glossary.html#term-kubelet">kubelet</a>: the agent on each node that has Pods started and reports back</li>
+      <li><a href="../glossary.html#term-kube-proxy">kube-proxy</a>: writes the rules that lead a Service's address to its Pods</li>
+      <li><a href="../glossary.html#term-quorum">quorum</a>: the majority of etcd replicas that a write needs</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: containers, Pods</span>
     <span class="chip c-spec">desired state: the YAML you write</span>
@@ -305,12 +330,6 @@ k8s-lab-worker2         8</span></pre>
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does a part learn about a change?</h4><p>It <b>watches</b>. One long-lived request to the API server per kind of object; changes arrive as a stream. Nobody polls, nobody is called.
-      That is why a new Pod is picked up in milliseconds.</p></div>
-    <div class="card"><h4>Why doesn't the scheduler just start the Pod?</h4><p>One job each. The scheduler only writes a node name. If it crashes after that, nothing is lost:
-      the decision is in etcd, and the kubelet will see it.</p></div>
-    <div class="card"><h4>Where is the control plane on a managed cluster?</h4><p>On machines the cloud owns and you never see. <code>kubectl get nodes</code> lists only workers there.
-      You still talk to the same API server.</p></div>
     <div class="card"><h4>Are the control plane parts containers too?</h4><p>Often, yes. On clusters built with kubeadm (and the lab cluster), the API server, etcd, scheduler and controller manager are
       <b>static Pods</b>: the kubelet starts them from files on the node's disk, before any API server exists.</p></div>
   </div>
@@ -338,6 +357,10 @@ k8s-lab-worker2         8</span></pre>
     Not a hypervisor: Pods share the node's kernel. Not magic availability: one control plane node is still one point of failure for <b>changes</b>.
     And the control plane is not in the path of your users' traffic: requests to your app go straight to worker nodes.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: find every part on a real cluster</h2>
@@ -855,6 +878,91 @@ hello-deploy   ${S("ok", "25/25")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "<code>kubectl apply</code> answers: <code>deployment.apps/hello-deploy created</code>. What is certain at this moment?", options: [
+      { text: "The Deployment is stored in etcd; whether containers run is still open", correct: true, explain: "\"Created\" means: your wish is on record. Only then do the controllers, the scheduler and the kubelets start their work (<a href='#apply-3'>step 3</a>)." },
+      { text: "All the containers are running, and the first ones already have an address", explain: "These are the last steps. kubectl doesn't wait for them. Look with <code>kubectl get pods</code>." },
+      { text: "A node has been picked for each Pod, and the images are being downloaded", explain: "Not even the Pods exist yet: first a controller has to create the ReplicaSet, and a second one the Pods." },
+      { text: "The file is on a node's disk, and is checked when the kubelet reads it there", explain: "The file goes to the API server and is checked <i>before</i> it is stored. Mistakes in it are reported at once." },
+    ] },
+    { tag: "how", prompt: "A new Deployment is stored. How does the Deployment controller learn about it?", options: [
+      { text: "It has a watch open: a long request in which the API server sends each change", correct: true, explain: "One request for each kind of object, and the changes come as a stream. That's why a new Pod is picked up within milliseconds." },
+      { text: "It asks the API server every few seconds whether there is anything new for it", explain: "That would be slow and would make a lot of load. Nobody polls here." },
+      { text: "It is called by the scheduler, which is the first to see each of the new objects", explain: "The parts don't call each other. And the scheduler only cares about Pods that have no node." },
+      { text: "It reads the new entry directly in etcd, which runs on the same machine", explain: "Only the API server talks to etcd. Everybody else goes through its door." },
+    ] },
+    { tag: "why", prompt: "The scheduler picks a node, but it doesn't start the Pod itself. What is this division of work good for?", options: [
+      { text: "The decision is stored, so the kubelet finds it even if the scheduler crashes", correct: true, explain: "It writes a node's name into the Pod, and that's all. One job for each part, and nothing is lost in between." },
+      { text: "The scheduler has no right to read Pods, so somebody else has to start them", explain: "It watches Pods all the time, that's how it finds those without a node." },
+      { text: "The kubelet checks the choice, and may send the Pod to a better node instead", explain: "It never moves a Pod to another node. If the Pod won't run there, it reports the problem." },
+      { text: "The Pod starts faster, since the scheduler can start the next one in parallel", explain: "Speed isn't the reason. The scheduler isn't on the node at all: only the kubelet there can start something." },
+    ] },
+    { tag: "how", prompt: "A node offers 2000m CPU. Its Pods have requested 1700m, and they really use 200m. A new Pod requests 500m. Does it fit?", options: [
+      { text: "No: only 300m are free, since the requests count and not the real use", correct: true, explain: "2000m − 1700m = 300m, less than 500m. The node is full of requests, not of work." },
+      { text: "Yes: 1800m are free, since the scheduler looks at what is really in use", explain: "It never does. That's why a node can be \"full\" although it has almost nothing to do." },
+      { text: "Yes: 2000m are free, since each Pod is compared with the whole node", explain: "Then any number of Pods would fit. What is already requested is subtracted first." },
+      { text: "No: a node may only be filled up to half, so that another one can fail", explain: "There is no such rule. The scheduler hands out everything up to <code>allocatable</code>." },
+    ] },
+    { tag: "how", prompt: "An etcd cluster gets 5 replicas instead of 4. What changes?", options: [
+      { text: "The quorum stays at 3, and now 2 replicas may fail instead of 1", correct: true, explain: "⌊5 ÷ 2⌋ + 1 = 3, and ⌊4 ÷ 2⌋ + 1 = 3 as well. So the fifth one brings a real spare; the fourth one didn't, compared to three." },
+      { text: "The quorum rises to 4, and still only 1 replica may fail", explain: "Two and a half is half of 5, so 3 is already a majority." },
+      { text: "The quorum rises to 5, and no replica may fail any more", explain: "A write doesn't need all replicas, just more than half of them." },
+      { text: "The quorum stays at 3, and still only 1 replica may fail", explain: "The first half is right. What may fail is n − quorum: 5 − 3 = 2." },
+    ] },
+    { tag: "why", prompt: "A network cut splits 5 etcd replicas into groups of 3 and 2. Why does the group of 2 stop accepting writes, although both of its replicas are healthy?", options: [
+      { text: "It can't know whether the others are dead, or are writing something else", correct: true, explain: "If both groups went on, there would be two truths. A majority can only exist on one side: here the group of 3 goes on." },
+      { text: "It has less computing power than the others, and would be too slow for writes", explain: "The number isn't about speed. It would even be faster, because fewer replicas have to confirm." },
+      { text: "It has lost its data, because each replica only stores a part of the objects", explain: "Each replica holds a full copy. The data is there, only the majority is missing." },
+      { text: "It has to copy its data to the larger group first, before the writes go on", explain: "There is no connection between them. The catching up starts when the cut is over." },
+    ] },
+    { tag: "where", prompt: "You rent a managed cluster from a cloud. <code>kubectl get nodes</code> shows only workers. Where is the control plane?", options: [
+      { text: "On machines that belong to the cloud and that you never see", correct: true, explain: "The cloud runs them for you. You talk to the same kind of API server, only through an address that you are given." },
+      { text: "On the workers, which share its work among themselves", explain: "Your workers run a kubelet, a runtime and kube-proxy, as everywhere. API server and etcd aren't there." },
+      { text: "On your own computer, as part of the installed kubectl", explain: "kubectl is only a client. It could be uninstalled, and the cluster would go on." },
+      { text: "Nowhere, since a managed cluster doesn't need one", explain: "Somebody has to store and decide here, too. You just don't have to look after it." },
+    ] },
+    { tag: "where", prompt: "Which part of the cluster is the only one that keeps lasting state, so that you have to back it up?", options: [
+      { text: "etcd, the cluster store, with the desired state and the status of all objects", correct: true, explain: "And its replicas are no backup: a wrong delete is copied to all of them at once. You need snapshots, and a restore that has been tried." },
+      { text: "The API server, because all requests to read and to change go through it", explain: "It keeps nothing of its own. That's why three copies behind a load balancer can all answer." },
+      { text: "The controller manager, because it knows how many Pods each app should have", explain: "It reads that from the API server, again and again. After a restart, it simply goes on counting." },
+      { text: "The kubelet, because it keeps the list of the Pods that run on its own node", explain: "It gets this list from the API server. If a node is lost, its Pods are created anew elsewhere." },
+    ] },
+    { tag: "how", prompt: "On <b>one</b> worker, <code>kube-proxy</code> has been down for an hour. Meanwhile the Pods behind a Service were replaced. What do you notice?", options: [
+      { text: "From this node, calls to the Service may go to Pods that no longer exist", correct: true, explain: "The rules in the node's kernel are still there, but nobody updates them. They still point to the old Pods, and the new ones aren't reached. On the other nodes all is well." },
+      { text: "From all nodes, calls to the Service fail, as <code>kube-proxy</code> is their common path", explain: "Each node has a <code>kube-proxy</code> of its own that writes the rules for this node only. And no packets run through it: the kernel does the work." },
+      { text: "On this node, the Pods lose their IPs, as <code>kube-proxy</code> has given them out", explain: "Pods get their IPs from the CNI network plugin, and they keep them. <code>kube-proxy</code> only looks after the addresses of Services." },
+      { text: "On this node, all goes on as before, as the API server passes on the traffic", explain: "The API server isn't in the path of your apps' traffic. <code>kube-proxy</code> reads from it what the rules should be, and that is just what has stopped." },
+    ] },
+    { tag: "notfor", prompt: "The API server is down for ten minutes. What does <b>not</b> stop because of that?", options: [
+      { text: "The requests of your users to the app, which go straight to the worker nodes", correct: true, explain: "The control plane isn't in the path of this traffic. Running Pods run on. You only can't change anything, and nothing gets healed." },
+      { text: "The replacement of Pods that die, because the controllers work on their own", explain: "The controllers see and write everything through the API server. Without it they are blind." },
+      { text: "The commands of kubectl, because it can talk directly to the kubelets as well", explain: "kubectl only talks to the API server. The kubelets take orders from nobody else, either." },
+      { text: "The placing of new Pods, because the scheduler has a copy of all the nodes", explain: "It couldn't write down its choice. And there would be no new Pods, because nobody can create any." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get pods</code> shows a new Pod in <code>Pending</code> for ten minutes. <code>kubectl describe pod</code> shows <b>no events at all</b>. Other Pods run well. Which part do you look at first?", options: [
+      { text: "The scheduler, which would have written an event if no node had fitted", correct: true, explain: "No choice, no reason, no event: nobody is looking at the new Pods. What has a node already doesn't need the scheduler." },
+      { text: "The kubelet, which should have downloaded the image and started the Pod", explain: "It only acts when a node's name is in the Pod. After that, its events would be there, <code>Pulling</code> for example." },
+      { text: "The controller manager, which should have created the Pod from its template", explain: "The Pod exists, so the controller has done its work." },
+      { text: "The kube-proxy, which should have connected the Pod to the network first", explain: "It makes the addresses of Services work. No Pod waits for it." },
+    ] },
+    { tag: "scenario", prompt: "<code>FailedScheduling: 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 Insufficient cpu</code>. A colleague suggests removing the taint from the control plane node, \"then it fits\". What is the better way?", options: [
+      { text: "Check the requests of the Pods, and add a node if these numbers are honest", correct: true, explain: "3 workers are full of <i>requests</i>. The control plane is kept free on purpose, so that the cluster has all of this node's CPU and memory (<a href='#apply-11'>steps 11</a> and <a href='#apply-12'>12</a>)." },
+      { text: "Remove the taint, because an empty node is a waste in production as well", explain: "It would work, and that's why it is tempting. In a lab it is fine. In production, a greedy app could then slow down the whole cluster." },
+      { text: "Delete the Pod and create it again, so that the scheduler counts once more", explain: "It retries by itself when something changes. A new Pod meets the same numbers." },
+      { text: "Set the request to 0 for all the Pods, so that the scheduler finds a place", explain: "Then everything \"fits\", and the nodes run out of real CPU. The scheduler believes what you write." },
+    ] },
+    { tag: "scenario", prompt: "On a test cluster with one control plane node, the controller manager has crashed and isn't restarted. Then somebody deletes a Pod of a Deployment, and somebody else applies a <b>new</b> Deployment. What do they see?", options: [
+      { text: "The Pod isn't replaced, and the new Deployment is stored but gets no Pods", correct: true, explain: "Both are the work of controllers. The API server and etcd are fine, so <code>created</code> appears, and after that nothing happens." },
+      { text: "The Pod isn't replaced, but the new Deployment gets its Pods from the scheduler", explain: "The scheduler never creates Pods. It gives a node to those that already exist." },
+      { text: "The Pod is replaced by the kubelet, but the new Deployment gets no Pods", explain: "The kubelet restarts <i>containers</i> in its Pods. A deleted Pod is gone, and it doesn't bring it back." },
+      { text: "Both of the commands are refused with an error, since a part of the cluster is missing", explain: "The API server doesn't ask whether a controller is alive. It checks, stores and answers." },
+    ] },
+    { tag: "scenario", prompt: "A worker loses its power at 14:00. Its three Pods belong to a Deployment. Describe what happens in the cluster until three new Pods are running. Which part does what, and why does it take several minutes?",
+      hint: "Who notices first that something is missing, and by what? What are the two waiting times good for?",
+      reveal: "<b>1.</b> The kubelet's heartbeats stop. After about 50 seconds without one, the node controller (in the controller manager) marks the node as <code>NotReady</code>.<br><br><b>2.</b> Five minutes later the Pods of this node are evicted. (Each Pod tolerates a node that isn't ready for 300 seconds.)<br><br><b>3.</b> The ReplicaSet controller counts: three are missing, so it creates three Pod objects through the API server.<br><br><b>4.</b> The scheduler gives each of them a healthy node with enough room.<br><br><b>5.</b> The kubelets there see their new Pods and have the runtime start them. Then they report the status back.<br><br><b>Why so slow:</b> a short network problem or a restart of the machine shouldn't move all of its Pods. The waiting avoids useless moves, and that's why an important app needs more than one copy, on different nodes." },
+  ]);
 
   /* ── One picture: the lesson as one numbered picture (K8sLab.onePicture; its data is in 01-02-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "01-02");

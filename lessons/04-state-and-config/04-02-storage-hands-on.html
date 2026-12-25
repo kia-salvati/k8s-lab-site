@@ -40,6 +40,30 @@
   <p class="lede">You write a ten-line claim. A volume appears, a Pod mounts it, the Pod dies, and the data is still there for the next one.
     Then you delete the claim and find out what <code>Delete</code> and <code>Retain</code> really mean.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Read the columns of <code>kubectl get sc</code> and choose the class for an app</li>
+      <li>Tell a claim that is <code>Pending</code> on purpose from one that is stuck</li>
+      <li>Write a claim, mount it in a Pod, and prove that the data outlives the Pod</li>
+      <li>Convert between <code>Gi</code> and <code>G</code>, and grow a claim where the class allows it</li>
+      <li>Find out which reclaim policy a volume has, and clean up what <code>Retain</code> leaves behind</li>
+      <li>Read the two errors of a Pod that can't reach its volume</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="04-01-storage-theory.html#objects">04-01</a> claim, PV and class; <a href="04-01-storage-theory.html#provision-flow">who creates what</a></li>
+      <li><a href="04-01-storage-theory.html#settings">04-01</a> access modes, reclaim policy, binding mode</li>
+      <li><a href="../01-big-picture/01-04-cluster-kind.html">01-04</a> your kind cluster with two workers</li>
+      <li><a href="../02-workloads/02-03-pod-manifests.html#pod-yml">02-03</a> a Pod's YAML</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-static-provisioning">static provisioning</a>: an admin makes the PV by hand, before the claim</li>
+      <li><a href="../glossary.html#term-volume-expansion">volume expansion</a>: making a claim bigger while it is in use</li>
+      <li><a href="../glossary.html#term-binary-units">Gi and G</a>: 1024³ and 1000³ bytes</li>
+      <li><a href="#reclaim-chain">claimRef</a>: the note in a PV that says which claim it belongs to</li>
+      <li><a href="#static">snapshot</a>: a copy of a volume at one moment, from which a new claim can start</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: the claim (PVC)</span>
@@ -175,20 +199,18 @@ pvc-prem   Bound    pvc-796afda3...   20Gi       RWO            premium-rwo    9
   <!-- ─────────────────────────────── questions -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does the volume land on the right node or zone?</h4><p>The scheduler picks the node for the Pod <b>first</b> and writes it on the claim (annotation <code>volume.kubernetes.io/selected-node</code>). The provisioner reads it and creates the volume there.
-      Do not set <code>spec.nodeName</code> on such a Pod: that bypasses the scheduler and the claim stays Pending. Use a <code>nodeSelector</code>.</p></div>
-    <div class="card"><h4>Why did my new claim not get the old data back?</h4><p>A <code>Released</code> PV still points at the old claim's UID. A new claim, even with the same name, is a new object and gets a fresh volume.
-      Reusing the data is a deliberate admin act: clear the PV's <code>claimRef</code>, or create a new PV for the same disk.</p></div>
     <div class="card"><h4>Where is my data on kind?</h4><p>In a folder inside one node container, under <code>/var/local-path-provisioner/</code>. It survives Pods, not <code>kind delete cluster</code>. The Pod can only ever run on that node again.</p></div>
-    <div class="card"><h4>Is the size a limit?</h4><p>On a real block device, yes: the filesystem is that big. On kind's local-path, no: the number is recorded and ignored; <code>df</code> in the Pod shows the node's whole disk.</p></div>
     <div class="card"><h4>What does <code>kubectl get pvc</code> show for RWO?</h4><p>The official abbreviations: <code>RWO</code>, <code>ROX</code>, <code>RWX</code>, <code>RWOP</code>. The book's output shows <code>RWO</code> under "MODES".</p></div>
-    <div class="card"><h4>Who pays when I forget?</h4><p>You. A retained cloud disk is used by nobody and still costs money every hour. With <code>Retain</code>, cleanup has three parts: the claim, the PV, the disk itself.</p></div>
   </div>
   <div class="callout">
     <strong>What dynamic provisioning is NOT</strong>
     Not a backup or a way to move data: the bytes stay on one disk, in one zone, or on one node. Not the same on every cluster: the claim is portable, the class behind it is not.
     Not free of leftovers: <code>Retain</code> leaves PVs and disks behind by design. And on kind it is not real capacity planning: sizes are not enforced and nothing can grow.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Eleven questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="hands-on">6. Hands-on: the book's two demos, command by command</h2>
@@ -840,6 +862,73 @@ ${S("ok", "No resources found")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "scenario", prompt: "You apply a claim, nothing else yet: <pre class='code'>$ kubectl get pvc uploads\nNAME      STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE\nuploads   Pending                                      standard       5m\n\nEvents:\n  Normal  WaitForFirstConsumer  persistentvolume-controller\n    waiting for first consumer to be created before binding</pre> What is wrong?", options: [
+      { text: "Nothing: the volume is made when a Pod that uses the claim is scheduled", correct: true, explain: "The event is of type <code>Normal</code>, and it says what it waits for. The class delays the volume, so that it lands where the Pod runs. Apply the Pod, and the claim gets <code>Bound</code>." },
+      { text: "The class <code>standard</code> has no provisioner, so nobody will make the volume", explain: "Then the claim would stay <code>Pending</code> even with a Pod. This event only says that no Pod has asked yet." },
+      { text: "Five minutes are too long: the provisioner's Pod has probably crashed", explain: "The provisioner hasn't been asked for anything. Without a consumer the claim can wait like this for days." },
+      { text: "The cluster has no free PV of that size, so an admin has to create one", explain: "That would be static provisioning. Here a class makes the volume on demand, in the size that the claim asks for." },
+    ] },
+    { tag: "where", prompt: "You want a folder that several Pods on several nodes can write to. In the <a href='#classes'>list of the GKE classes</a>, which column tells you which classes come into question?", options: [
+      { text: "<code>PROVISIONER</code>: the Filestore driver makes file storage, the <code>pd</code> driver disks", correct: true, explain: "File storage can be mounted by many nodes, a disk normally by one. The names help too (<code>-rwx</code>, <code>-rwo</code>), but a name is only a label that somebody chose." },
+      { text: "<code>RECLAIMPOLICY</code>: with <code>Delete</code> a volume belongs to one Pod, with <code>Retain</code> to many", explain: "The policy only says what happens to the volume when its claim is deleted." },
+      { text: "<code>VOLUMEBINDINGMODE</code>: <code>Immediate</code> binds to all nodes, the other mode to one", explain: "The mode says <i>when</i> the volume is made: right away, or with the first Pod." },
+      { text: "<code>ALLOWVOLUMEEXPANSION</code>: a volume that may grow can also be used by more Pods", explain: "Growing means more bytes. The number of nodes that may mount it stays the same." },
+    ] },
+    { tag: "how", prompt: "A Pod with a new claim should run on a certain worker, so somebody writes <code>nodeName: worker-2</code> into its spec. The class uses <code>WaitForFirstConsumer</code>. What happens?", options: [
+      { text: "The claim stays <code>Pending</code>: the scheduler is bypassed and names no node on it", correct: true, explain: "It is the scheduler that writes the chosen node on the claim (annotation <code>volume.kubernetes.io/selected-node</code>), and the provisioner waits for that. Use a <code>nodeSelector</code> instead: then the scheduler still does its part." },
+      { text: "The volume is made on worker-2, since the provisioner reads the Pod's node", explain: "The provisioner looks at the claim, not at the Pod. The annotation there is missing." },
+      { text: "The volume is made on any node, and the Pod can't reach it from worker-2", explain: "That is the risk of <code>Immediate</code>. Here no volume is made at all before a node is written on the claim." },
+      { text: "The API server refuses the Pod, since a claim and a <code>nodeName</code> exclude each other", explain: "Both are allowed in one Pod. The API server doesn't know that nobody will provision the volume." },
+    ] },
+    { tag: "how", prompt: "You delete the Pod <code>volpod</code> and create it again from the same file, with the claim still there. Why does it land on worker 1 again <a href='#claim-6'>on kind</a>, even if worker 2 has more room?", options: [
+      { text: "The claim is bound to a PV that allows only worker 1, where the folder is", correct: true, explain: "The volume decides now: its PV carries a <code>nodeAffinity</code>. A cloud disk leaves more freedom: every node in its zone will do." },
+      { text: "The new Pod has the old name, and the scheduler sends a name to its old node", explain: "To the scheduler every Pod is new. The name plays no part in choosing the node." },
+      { text: "The Pod's file names worker 1, since the first run wrote the node into it", explain: "Nothing is written back into your file. The node stands in the PV, not in the Pod's YAML." },
+      { text: "The class makes all its volumes on worker 1, whichever Pod asks for one", explain: "The class doesn't know nodes. The first Pod was placed on worker 1, so the folder was made there. The next claim may land on worker 2." },
+    ] },
+    { tag: "how", prompt: "A database needs at least 100 GiB. Its claim says <code>storage: 100G</code>, and the storage gives exactly that. How much is missing?", options: [
+      { text: "About 6.9 GiB: 100 × 1000³ bytes are only 93.1 GiB", correct: true, explain: "100,000,000,000 ÷ 1,073,741,824 = 93.13. The bigger the volume, the bigger the gap. Write <code>100Gi</code>." },
+      { text: "Nothing: <code>G</code> and <code>Gi</code> are two ways to write the same unit", explain: "They differ by the letter that matters: <code>Gi</code> is 1024³ bytes, <code>G</code> is 1000³. Kubernetes accepts both and doesn't warn." },
+      { text: "About 7.4 GiB: 100 × 1024³ bytes are about 107.4 GB", explain: "The number is right, but it is the other direction: 100Gi expressed in GB, a gap of 7.4 <i>GB</i>." },
+      { text: "About 2.3 GiB: 100 × 1000 ÷ 1024 are only 97.7 GiB", explain: "You divided by 1.024 once. From giga to gibi the factor comes three times: K, M and G." },
+    ] },
+    { tag: "how", prompt: "The class sets <code>reclaimPolicy: Delete</code>. One of its volumes holds data that you never want to lose with its claim. What is the smallest change that helps?", options: [
+      { text: "Patch the policy on the PV itself: <code>persistentVolumeReclaimPolicy: Retain</code>", correct: true, explain: "The class's policy is copied into the PV when it is created. From then on the PV's own field counts, and it can be changed while the volume is in use. See <a href='#reclaim-chain'>the chain</a>." },
+      { text: "Change the policy in the class: <code>reclaimPolicy: Retain</code>, and apply it", explain: "The API server doesn't let you change this field of a class. And even a new class would only count for new volumes." },
+      { text: "Write the policy into the claim: <code>reclaimPolicy: Retain</code>, and apply it", explain: "A claim has no such field. It says what the app needs; what happens at the end is the business of the class and the PV." },
+      { text: "Delete the class, so that no policy is left which could remove the volume", explain: "Deleting a class doesn't touch its volumes, and that cuts both ways: <code>Delete</code> already stands in the PV." },
+    ] },
+    { tag: "scenario", prompt: "You deleted an app with <code>kubectl delete -f</code>, and apply the same file again. The class has <code>Retain</code>. The Pod runs, but its folder is empty, and <code>kubectl get pv</code> shows two volumes: one <code>Released</code>, one <code>Bound</code>. Where is the data?", options: [
+      { text: "On the <code>Released</code> one: the new claim is a new object and got a new volume", correct: true, explain: "The old PV still points at the UID of the old claim; the same name isn't enough. To get the data back, delete the new claim, clear the PV's <code>claimRef</code>, and bind a claim to it by <code>volumeName</code>: a deliberate step for an admin. (<a href='#break-it'>Break-it D</a>.)" },
+      { text: "On the <code>Bound</code> one: it only takes a while until the files are visible", explain: "The mount was finished before the container started. What is empty now stays empty." },
+      { text: "Nowhere: with the claim the data was deleted, and only the PV was kept", explain: "That is what <code>Delete</code> does, and then the PV would be gone too. <code>Retain</code> keeps both, the object and the storage." },
+      { text: "On both: a <code>Released</code> volume is a copy that was made before the delete", explain: "Nothing is copied. <code>Released</code> is the original, whose claim is gone." },
+    ] },
+    { tag: "why", prompt: "A Pod can't start: <pre class='code'>$ kubectl describe pod report | tail -1\n  Warning  FailedAttachVolume  attachdetach-controller  Multi-Attach error for\n    volume \"pvc-796a…\" Volume is already used by pod(s) web</pre> Why does this message appear on a cloud, but not on kind?", options: [
+      { text: "On a cloud the Pod gets a node first; then the disk can't be attached a second time", correct: true, explain: "The scheduler found a node in the right zone, but the RWO disk hangs on another one. On kind there is no attach step: the PV names its node, so the scheduler already refuses with <code>volume node affinity conflict</code>." },
+      { text: "On kind every volume can be mounted by all nodes, since they are containers", explain: "Each volume is a folder on <i>one</i> node. A Pod pinned to the other one stays <code>Pending</code>." },
+      { text: "On a cloud only one Pod may use the disk, while kind allows two on a node", explain: "RWO means the same everywhere: one node, any number of Pods on it. If <code>report</code> were on the node of <code>web</code>, it would run." },
+      { text: "On kind the size isn't enforced, so there is always room for one more Pod", explain: "It is true that kind doesn't enforce the size. But this error is about nodes, not about space." },
+    ] },
+    { tag: "notfor", prompt: "You want to find out on kind how an app behaves when its 1 GiB volume is full. Why won't this test work?", options: [
+      { text: "kind's volume is a plain folder: the 1 GiB is written down, not enforced", correct: true, explain: "The app goes on writing to the node's disk, and <code>df</code> in the Pod shows that whole disk. On a real block device the filesystem would be full at 1 GiB. Such a test needs storage with real sizes." },
+      { text: "kind makes the volume bigger by itself as soon as the app has filled it up", explain: "Its class doesn't allow growing at all, and no volume grows by itself: somebody has to edit the claim." },
+      { text: "kind deletes the Pod when the folder gets bigger than the claim has asked", explain: "Nobody compares the folder with the claim. That number is only recorded in the objects." },
+      { text: "kind makes every volume at least 10 GiB big, whatever the claim asks for", explain: "There is no such smallest size here. Some <i>clouds</i> round up to their own steps." },
+    ] },
+    { tag: "scenario", prompt: "A claim is 95% full. You want to grow it from 10Gi to 20Gi: <pre class='code'>Error from server (Forbidden): persistentvolumeclaims \"db\" is forbidden: only\ndynamically provisioned pvc can be resized and the storageclass that provisions\nthe pvc must support resize</pre> Growing isn't possible here, since the driver can't do it. What is the way?", options: [
+      { text: "Create a second claim with 20Gi and copy the data into it", correct: true, explain: "This works on any storage: a new claim, a Pod that mounts both and copies, then the app names the new claim. Plan a moment without writes." },
+      { text: "Change the size in the PV to 20Gi, since the claim is locked", explain: "The PV only describes the volume. A bigger number there doesn't make the disk any bigger. You always edit the claim." },
+      { text: "Delete the claim and create it with 20Gi, so the PV can grow", explain: "A new claim gets a new, empty volume, and with the policy <code>Delete</code> the old one is gone, together with your data." },
+      { text: "Set <code>allowVolumeExpansion: true</code>, and then repeat the patch", explain: "That helps if the driver supports it and only the class said no. This one can't grow volumes, whatever the class promises." },
+    ] },
+    { tag: "scenario", prompt: "A colleague built a test on a cloud cluster: a class with <code>Retain</code>, a claim of 200 GiB, a Pod. Afterwards he ran <code>kubectl delete</code> for the Pod, the claim <b>and</b> the PV, and <code>kubectl get pv,pvc</code> prints <code>No resources found</code>. Next month the disk is on the bill. Why? And how do you clean up a test like this?",
+      hint: "What does each of the three objects stand for? Which of them is the disk?",
+      reveal: "<b>None of the three objects is the disk.</b> The PV only describes it. With <code>Retain</code>, Kubernetes never touches the storage behind it: not when the claim goes, and not when the PV goes.<br><br><b>Cleaning up has three parts:</b> the claim (and its Pod), the PV, and then the disk itself in the cloud's console or with its command line. It has the PV's name and is listed there as unused. Note the name <i>before</i> you delete the PV: afterwards nothing in the cluster knows it any more.<br><br><b>Then check</b> on the side of the cloud, not in the cluster: on Google Cloud <code>gcloud compute disks list --filter=\"name~^pvc-\"</code> must print nothing.<br><br><b>And for the next test:</b> take a class with <code>Delete</code>. That is what this policy is good for: data that nobody will miss." },
+  ]);
 </script>
 </body>
 </html>

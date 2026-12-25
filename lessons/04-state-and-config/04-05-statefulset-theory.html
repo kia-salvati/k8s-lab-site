@@ -40,6 +40,31 @@
   <p class="lede">A Deployment's Pods are interchangeable: random names, any order, one shared claim. A database replica is not interchangeable. It needs to stay <b>the same member</b> after a crash:
     the same name, the same DNS name, the same disk. A StatefulSet gives each Pod that identity and keeps it for life.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the three things that a replica keeps for life, and what changes all the same</li>
+      <li>Predict in which order Pods are created and removed, and what a Pod that isn't Ready blocks</li>
+      <li>Write the DNS name of a single Pod, and say which Service makes it possible</li>
+      <li>Say what happens to the volumes when you scale down, scale up or delete the StatefulSet</li>
+      <li>Decide what to do when a node with a StatefulSet Pod has gone silent</li>
+      <li>Decide between a Deployment and a StatefulSet, and name what the app must do itself</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-06-deployment-theory.html#parts">02-06</a> Deployment and ReplicaSet: interchangeable Pods</li>
+      <li><a href="../03-networking/03-01-service-theory.html">03-01</a> what a Service does, and what makes one <a href="../03-networking/03-01-service-theory.html#more-types">headless</a>; <a href="../03-networking/03-06-service-discovery.html">03-06</a> DNS names in the cluster</li>
+      <li><a href="04-01-storage-theory.html#objects">04-01</a> claims and volumes; access mode RWO</li>
+      <li><a href="04-02-storage-hands-on.html#claim-flow">04-02</a> a claim outlives its Pod</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-statefulset">StatefulSet</a>: runs Pods that each keep their name, DNS name and volume</li>
+      <li><a href="#naming">ordinal</a>: the number at the end of the Pod's name, from 0</li>
+      <li><a href="#sticky-flow">sticky ID</a>: name, DNS name and volume together</li>
+      <li><a href="../glossary.html#term-volumeclaimtemplates">volumeClaimTemplates</a>: the pattern for one claim per Pod</li>
+      <li><a href="../glossary.html#term-pod-management-policy">podManagementPolicy</a>: in order, or all Pods at once</li>
+      <li><a href="#volumes">out-of-service</a>: the taint with which you confirm that a node is really off</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: the StatefulSet and its settings</span>
@@ -140,7 +165,7 @@
     <span class="eq"><span class="s-controller" data-sym="delete">delete Pod <i>k</i></span> only when Pods <span class="s-workload" data-sym="after"><i>k</i>+1 … <i>N</i>−1</span> are completely gone</span>
   </div>
   <p>Starting: <code>tkb-sts-0</code> first; it must be Running and Ready before <code>tkb-sts-1</code> starts; the same for <code>tkb-sts-2</code> (the book's Figure 13.1).
-    Scaling follows the same rule: from 3 to 5, <code>tkb-sts-3</code> starts and must be Ready before <code>tkb-sts-4</code> is created. Scaling down runs in reverse: the highest ordinal is terminated first, and the next one has to wait until that Pod is completely gone.</p>
+    Scaling follows the same rule: from 3 to 5, <code>tkb-sts-3</code> starts and must be Ready before <code>tkb-sts-4</code> is created. Scaling down runs in reverse: the highest ordinal is terminated first, and the next one has to wait until that Pod is completely gone. If one of the members isn't healthy, no further one is removed until all are Ready again.</p>
   <div class="grid">
     <div class="card"><h4>Why it matters</h4><p>If several members of a database cluster stop at the same moment, data can be lost. One at a time, a scale-down never does that. And member 0 can initialize the cluster before the others join it.</p></div>
     <div class="card"><h4>Deleting the StatefulSet is different</h4><p>The order holds for scaling, <b>not</b> for deleting the whole StatefulSet. Then all Pods are deleted at once. So: <b>scale to 0 first</b>, then delete (scene steps 10 and 11).</p></div>
@@ -205,10 +230,6 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do clients reach "the database"?</h4><p>Writes usually go to one specific Pod (<code>tkb-sts-0.tkb-sts</code>) or to whatever the app's own protocol says is the primary. For reads from any replica, add a second, normal ClusterIP Service with the same selector.</p></div>
-    <div class="card"><h4>Does a StatefulSet replicate my data?</h4><p>No. It gives three Pods three empty volumes and stable names. Copying data between them, electing a primary, re-syncing a returning member: all of that is the application's (or an operator's) work.</p></div>
-    <div class="card"><h4>Why not always use a StatefulSet?</h4><p>Ordering makes everything slower: start, scale, update. Per-Pod volumes cost money and pin Pods to zones or nodes. A stuck Pod blocks the ones after it. For stateless apps a Deployment is simpler and faster.</p></div>
-    <div class="card"><h4>Where do the Pods run?</h4><p>Wherever the scheduler puts them. Identity is not location: <code>tkb-sts-1</code> may come back on another node. What limits it is the volume: a cloud disk's zone, or on kind the one node that holds the folder (lesson <a href="04-02-storage-hands-on.html">04-02</a>).</p></div>
     <div class="card"><h4>What about rollbacks?</h4><p>A StatefulSet heals, scales and updates by itself. Going back is not always automatic. Lesson <a href="04-06-statefulsets-hands-on.html">04-06</a> shows why: a bad update can block itself.</p></div>
     <div class="card"><h4>One replica: still a StatefulSet?</h4><p>Often yes. A single PostgreSQL Pod with its own claim, a stable name and "never two at once" is exactly what a StatefulSet with <code>replicas: 1</code> gives you.</p></div>
   </div>
@@ -217,6 +238,10 @@
     A StatefulSet is a frame: fixed names, fixed order, fixed volumes. What the app makes of that must be in the app's own code.
     Not a database cluster manager: no replication, no failover, no backup. Not a guarantee of an orderly end when you delete it. Not automatic recovery from a dead node. And not a way to clean up storage: its claims outlive it.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: watch the order and the names</h2>
@@ -650,6 +675,79 @@ ${S("sys", "done for good:  kubectl delete pvc vol-tkb-sts-0 vol-tkb-sts-1 vol-t
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "The Pod <code>tkb-sts-1</code> is deleted, and its replacement starts on another node. What is <b>different</b> about it?", options: [
+      { text: "Its IP address; name, DNS name and claim are the same as before", correct: true, explain: "That is why nobody should note an IP of such a Pod. The DNS name now answers with the new address, and to the other members it is still replica 1." },
+      { text: "Its name, since two Pods in a cluster can't have used the same one", explain: "At the same <i>time</i> there can't be two. The controller waits until the old one is gone and then gives the name again." },
+      { text: "Its claim; the data is copied from the old claim into the new one", explain: "The claim has the Pod's name in it and stays. Nothing is copied: the new Pod mounts the same volume." },
+      { text: "Its DNS name, since that is made from the address of the Pod", explain: "It is made from the Pod's name and the Service's name. That is why it stays when the address changes." },
+    ] },
+    { tag: "how", prompt: "You apply a new StatefulSet with <code>replicas: 4</code>. After ten minutes you see this: <pre class='code'>NAME   READY   STATUS    RESTARTS   AGE\ndb-0   1/1     Running   0          10m\ndb-1   0/1     Running   0          9m</pre> Where are <code>db-2</code> and <code>db-3</code>, and what do you look at?", options: [
+      { text: "They don't exist yet; look for the reason why <code>db-1</code> isn't Ready", correct: true, explain: "A Pod is created only when all Pods before it are Running <i>and</i> Ready. There is no error on the StatefulSet: it waits. Start with <code>kubectl describe pod db-1</code> and its logs. Try <a href='#order'>the rule</a> with a stuck Pod." },
+      { text: "They are waiting for a node; look at the free resources in the cluster", explain: "Then they would be in the list, as <code>Pending</code>. Here nobody has created them." },
+      { text: "They are hidden, since only Ready Pods are listed; look with <code>-A</code> as well", explain: "<code>kubectl get pods</code> lists every Pod, whatever its state: <code>db-1</code> is there and isn't Ready. <code>-A</code> adds other Namespaces." },
+      { text: "They come one after another every ten minutes; look again a bit later", explain: "There is no fixed rhythm. As soon as <code>db-1</code> is Ready, the next one starts; if it never gets there, none does." },
+    ] },
+    { tag: "how", prompt: "You scale a StatefulSet from 5 to 2. What does the controller do?", options: [
+      { text: "It removes 4, then 3, then 2, each when the one before is completely gone", correct: true, explain: "The highest number first, one at a time. So a set always looks like 0 … k, and never do several members stop at the same moment." },
+      { text: "It removes 0, then 1, then 2, since the oldest members have to go first", explain: "Then the numbers would begin with 3 afterwards. The low ones stay longest, usually including the one that set up the cluster." },
+      { text: "It removes 2, 3 and 4 at the same moment, since only the start is ordered", explain: "The order holds both ways when you scale. Without it, several members could stop in the middle of writing." },
+      { text: "It removes three Pods at random, since all of them hold the same data", explain: "That is roughly how a Deployment treats its Pods. Here each replica has a volume of its own, and which data lies on it is known only to the app." },
+    ] },
+    { tag: "scenario", prompt: "On Friday you scale a database from 3 to 2 to save money, on Monday back to 3. Which state does <code>db-2</code> start with?", options: [
+      { text: "With its old volume and the data from Friday", correct: true, explain: "Scaling down deletes the Pod, not its claim. The new <code>db-2</code> finds a claim with its name and mounts it. The app has to catch up on what happened since then. And the disk went on costing money over the weekend." },
+      { text: "With a new, empty volume, since the old claim was deleted", explain: "A StatefulSet normally leaves the claims alone, on purpose: data is worth more than tidiness." },
+      { text: "With a copy of the volume of <code>db-1</code>, made at the start", explain: "Kubernetes copies nothing between volumes. Filling a member with data is the work of the app." },
+      { text: "With the volume of <code>db-1</code>, which the two share from now on", explain: "Every Pod has a claim of its own; its name contains the Pod's name. Sharing one is what the Pods of a Deployment do." },
+    ] },
+    { tag: "where", prompt: "A StatefulSet <code>mongo</code> in the Namespace <code>prod</code> names the headless Service <code>mongo-hl</code> in <code>serviceName</code>. A client in another Namespace must reach exactly the first Pod. Which name does it use?", options: [
+      { text: "<code>mongo-0.mongo-hl.prod.svc.cluster.local</code>", correct: true, explain: "Pod, Service, Namespace, then the fixed ending. The record exists only if the headless Service exists: you create it yourself." },
+      { text: "<code>mongo-0.prod.svc.cluster.local</code>", explain: "Here the Service is missing. Without a governing Service, a Pod of a StatefulSet has no DNS name of its own." },
+      { text: "<code>mongo-hl.prod.svc.cluster.local</code>", explain: "This is the Service's own name. A headless Service answers with the IPs of <i>all</i> Ready Pods, so the client can't be sure to get the first one." },
+      { text: "<code>mongo-hl.mongo-0.prod.svc.cluster.local</code>", explain: "The right parts in the wrong order. It goes from the small to the large: Pod, Service, Namespace." },
+    ] },
+    { tag: "why", prompt: "Why does a StatefulSet use a Service with <code>clusterIP: None</code>, and not a normal one?", options: [
+      { text: "A normal one picks any Pod for you; here a client must be able to choose one", correct: true, explain: "Writes often have to go to the primary only. The headless Service gives no address of its own, but the list of the Pods, each with a name. For reads from any replica you can add a normal Service with the same selector." },
+      { text: "A normal one gives every Pod a random IP; here the IPs have to stay fixed", explain: "No Service hands out Pod IPs. And they aren't fixed here either: a new Pod has a new IP. What stays is the name." },
+      { text: "A normal one needs at least one port; here the Pods talk without any ports", explain: "The Pods do use ports, of course. A headless Service may leave them out of its spec, because it forwards nothing." },
+      { text: "A normal one can't find Pods that have a volume; here every Pod has got one", explain: "A Service finds Pods by labels. Whether they have volumes makes no difference to it." },
+    ] },
+    { tag: "scenario", prompt: "The node of <code>db-0</code> has gone silent. After ten minutes the Pod is <code>Terminating</code>, and there is no new <code>db-0</code>. The Pods of a Deployment on that node were replaced long ago. Why this difference?", options: [
+      { text: "A silent node may still run the old Pod, and two of <code>db-0</code> could ruin the data", correct: true, explain: "The controller creates a name again only when the old Pod is really gone, and only the node's kubelet could confirm that. For interchangeable Pods an extra copy does no harm, so the ReplicaSet doesn't wait." },
+      { text: "A StatefulSet watches its Pods less often, so it hasn't noticed the failure yet", explain: "It has noticed: the Pod is <code>Terminating</code>. It waits on purpose." },
+      { text: "The Pod has a volume, and a volume can never be used on a different node", explain: "A cloud disk can move to another node in its zone. (On kind it can't: there the volume is a folder on that node.) But first the old Pod has to be gone." },
+      { text: "The Pods 1 and 2 have to be stopped first, since <code>db-0</code> always starts first", explain: "The others go on running. A replacement for one Pod doesn't need a restart of the rest." },
+    ] },
+    { tag: "scenario", prompt: "The same case, an hour later. The technician says: \"The machine is switched off, the power supply is burnt out.\" What do you do so that <code>db-0</code> starts elsewhere?", options: [
+      { text: "Put the taint <code>node.kubernetes.io/out-of-service</code> on the node", correct: true, explain: "With it you confirm what Kubernetes can't know. The Pods are removed by force, their volumes detached at once, and the controller can create <code>db-0</code> again. You take the taint away when the node is back. It needs storage that another node can reach." },
+      { text: "Scale the StatefulSet to 0 and back to 3, so that all Pods start new", explain: "That stops the two healthy members and then waits for the same dead Pod. A failure would become an outage." },
+      { text: "Rename the StatefulSet, so that the names of its Pods are free again", explain: "That would be a new StatefulSet with new, empty claims. The data hangs on the old names." },
+      { text: "Wait a little longer, since the replacement is started after some time", explain: "Without a sign from the kubelet nothing happens here, however long you wait. Somebody has to decide that the node is dead." },
+    ] },
+    { tag: "how", prompt: "A database with three members is to be taken down for good, without losing any writes. What do you do?", options: [
+      { text: "Scale to 0, wait until all Pods are gone, then delete the StatefulSet", correct: true, explain: "The order holds for scaling: 2, 1, 0, each with its time to finish its writes. On a delete all of them get the stop signal at once. The claims stay until you delete them yourself." },
+      { text: "Delete the StatefulSet; its Pods are then stopped one after the other", explain: "This is the trap: the ordering rule doesn't cover the delete. All members would stop at the same moment." },
+      { text: "Delete the claims first, so that no Pod can write anything any longer", explain: "A claim in use isn't removed but only marked. And with it you would lose what you wanted to keep." },
+      { text: "Set <code>terminationGracePeriodSeconds: 0</code>, so that nothing is written", explain: "Then each Pod is killed at once, with its writes in the middle. Such apps need more time to stop, not less: 10 seconds at least." },
+    ] },
+    { tag: "notfor", prompt: "You start PostgreSQL as a StatefulSet with <code>replicas: 3</code> and a claim template. In the container there is only the plain image and a password, nothing else is set up. What do you get?", options: [
+      { text: "Three separate databases, each with its own volume and stable name", correct: true, explain: "The StatefulSet gives the frame. Copying data, choosing a primary, bringing a member back: that has to come from the app's own settings, or from an operator that knows PostgreSQL." },
+      { text: "One database with three copies, since the volumes are kept in sync", explain: "Nobody syncs volumes here. What is written to <code>pg-0</code> never gets to <code>pg-1</code> by itself." },
+      { text: "One primary and two standbys, since the Pod with number 0 leads", explain: "Number 0 only starts first. Many setups make it the primary, but their scripts do that, not Kubernetes." },
+      { text: "Three processes on one shared volume, which share the work of writing", explain: "Each Pod has its own claim. Three PostgreSQL processes on the same files would destroy them." },
+    ] },
+    { tag: "why", prompt: "A stateless web API works fine as a Deployment. A colleague wants to make it a StatefulSet, \"because fixed names are nicer\". What would the team lose?", options: [
+      { text: "Speed: Pods start one after another, and one that is stuck blocks the rest", correct: true, explain: "Starts, scaling and updates go step by step. Twenty Pods that need 15 seconds each take five minutes in place of a few seconds. Nobody uses the names, so the price buys nothing." },
+      { text: "Self-healing: a StatefulSet doesn't replace Pods which were deleted or failed", explain: "It does replace them, under the same name. Only with a silent node does it wait." },
+      { text: "Load balancing: a normal Service can't send requests to Pods with fixed names", explain: "A Service selects by labels. A ClusterIP Service in front of a StatefulSet works like any other." },
+      { text: "Freedom of place: all Pods of a StatefulSet have to run on one and the same node", explain: "The scheduler spreads them as usual. Identity isn't a place. What can tie a Pod down is its volume." },
+    ] },
+    { tag: "scenario", prompt: "A team wants to run a message queue with three members. Each has its own data, they know each other by name, and member 0 founds the cluster. They have a Deployment with one claim (RWO) and one Service. Which three things go wrong? And what do they need in place of it?",
+      hint: "Go through name, order and volume. What does a Deployment do with each of them?",
+      reveal: "<b>Names:</b> the Pods have random names, and a replacement gets a new one. The others don't recognize it as the old member. And behind a normal Service nobody can address a certain member.<br><br><b>Order:</b> all three start at once, so nobody waits until member 0 has founded the cluster.<br><br><b>Volume:</b> all replicas share the one claim. With RWO, Pods on another node can't mount it at all, and those that can write into the same files.<br><br><b>What they need:</b> a StatefulSet with <code>replicas: 3</code> and <code>volumeClaimTemplates</code> (a claim for each Pod), and a headless Service that is named in <code>serviceName</code>. Then there are <code>queue-0.queue…</code>, <code>queue-1…</code>, <code>queue-2…</code>, and they start in order. For that, a readiness probe has to say honestly when member 0 is done. For clients that may use any member, a second, normal Service.<br><br><b>What stays their job:</b> copying the messages between the members and choosing a leader. That is what the queue's own software has to do." },
+  ]);
 </script>
 </body>
 </html>

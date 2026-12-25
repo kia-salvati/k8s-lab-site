@@ -48,6 +48,30 @@
   <p class="lede">Dev, test and prod run the same app with small differences: replicas, an image tag, a log level. <b>Kustomize</b> keeps one set of plain YAML (the <b>base</b>) and a small folder per environment (an <b>overlay</b>) that says only what differs.
     No template language, no new tool: it is built into <code>kubectl</code>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Divide the YAML of an app into a base and one overlay per environment</li>
+      <li>Predict what <code>kubectl kustomize</code> prints for an overlay</li>
+      <li>Choose between a field such as <code>images</code>, a strategic merge patch and a JSON patch</li>
+      <li>Say why a changed value restarts the Pods with a generated ConfigMap</li>
+      <li>Find the reason when a change doesn't arrive in the build</li>
+      <li>Check an overlay before it touches the cluster</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../04-state-and-config/04-03-configmaps.html#update">04-03</a> ConfigMaps, and why running Pods keep old variables</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> a changed Pod template starts a rolling update</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html">01-03</a> <code>kubectl apply</code> and <code>kubectl diff</code></li>
+      <li><a href="07-08-helm.html">07-08</a> Helm, for the comparison</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-kustomize">Kustomize</a>: builds variants of plain YAML, inside <code>kubectl</code></li>
+      <li><a href="../glossary.html#term-base-overlay">base, overlay</a>: what is shared, and what one environment changes</li>
+      <li><a href="../glossary.html#term-kustomize-patch">patch</a>: a small edit of one object</li>
+      <li><a href="../glossary.html#term-configmap-generator">configMapGenerator</a>: makes a ConfigMap whose name depends on its content</li>
+      <li><a href="#components">component</a>: an optional extra that several overlays can switch on</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the objects in the cluster</span>
     <span class="chip c-spec">desired state: base, overlays, patches</span>
@@ -125,7 +149,7 @@
       <tr><td>labels</td><td>adds labels to every object</td><td>none</td><td><code>includeSelectors: true</code> also adds them to selectors. A Deployment's selector is immutable (<a href="../02-workloads/02-06-deployment-theory.html">02-06</a>): never add selector labels to an app that is already running. The older <code>commonLabels</code> always touched selectors.</td></tr>
       <tr><td>commonAnnotations</td><td>adds annotations to every object</td><td>none</td><td></td></tr>
       <tr><td>replicas</td><td>sets <code>spec.replicas</code> of a named workload</td><td>unchanged</td><td>A shortcut for the most common patch. <code>name</code> is the name in the base, before prefixes.</td></tr>
-      <tr><td>images</td><td>changes an image's name, tag or digest wherever it is used</td><td>unchanged</td><td><code>name</code> matches the image name in the base (without tag). <code>newName</code>, <code>newTag</code>, <code>digest</code>. Quote tags: <code>1.30</code> unquoted is the number 1.3.</td></tr>
+      <tr><td>images</td><td>changes an image's name, tag or digest wherever it is used</td><td>unchanged</td><td><code>name</code> matches the image name in the base (without tag). <code>newName</code>, <code>newTag</code>, <code>digest</code>. Quote tags: <code>1.30</code> unquoted is a number, and the build stops: <code>cannot unmarshal number</code>.</td></tr>
       <tr><td>patches</td><td>partial edits of single objects (section 5)</td><td>none</td><td></td></tr>
       <tr><td>configMapGenerator · secretGenerator</td><td>build ConfigMaps and Secrets from literals, env files or files</td><td>none</td><td>Names get a content hash (section 6). <code>generatorOptions.disableNameSuffixHash: true</code> switches that off.</td></tr>
       <tr><td>components</td><td>reusable optional pieces that several overlays can switch on</td><td>none</td><td>"With TLS", "with debug tools": a mix-in, where a base is a foundation. <a href="#components">Example in section 5</a>.</td></tr>
@@ -193,7 +217,7 @@
     - op: replace
       path: /spec/template/spec/terminationGracePeriodSeconds
       value: 60</pre>
-  <p class="muted small">A patch can be a file (<code>path:</code>) or inline text (<code>patch: |-</code>). Leave the container's <code>name</code> out of a strategic merge patch and the build fails or, with other list types, your patch replaces the whole list.</p>
+  <p class="muted small">A patch can be a file (<code>path:</code>) or inline text (<code>patch: |-</code>). Never leave the container's <code>name</code> out of a strategic merge patch: the build does not fail, but the result is <code>containers: []</code>. Read the built YAML.</p>
 
   <h3 id="components">Components: one optional extra for several overlays</h3>
   <p><b>The problem.</b> Dev and test need debug tools: more logging and a toolbox container. Prod must not have them. In the base they would reach prod too. Copied into both overlays they drift apart.
@@ -307,16 +331,17 @@ metadata:
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How do I promote a version from dev to prod?</h4><p>Change the tag in <code>overlays/prod</code> (by hand, or <code>kustomize edit set image nginx=nginx:1.27.3</code> in CI), open a pull request. The diff is one line; the reviewer sees exactly what prod gets (<a href="07-12-gitops.html">07-12</a>).</p></div>
-    <div class="card"><h4>Why not just three folders of YAML?</h4><p>Every change must be made three times, and nobody can say which differences are intended. With overlays, the differences <b>are</b> the overlay: a short file you can read.</p></div>
-    <div class="card"><h4>Where do the old ConfigMaps go?</h4><p>Nowhere. Each content change makes a new name; <code>kubectl apply -k</code> does not delete the old one. That keeps rollbacks working (the old ReplicaSet still finds its ConfigMap). Clean up with GitOps pruning, or by label.</p></div>
     <div class="card"><h4>Can an overlay build on an overlay?</h4><p>Yes: <code>resources</code> may point to any kustomization. <code>prod-eu</code> on top of <code>prod</code> on top of <code>base</code>. More than three layers gets hard to follow.</p></div>
-    <div class="card"><h4>Kustomize or Helm?</h4><p>Your own apps with a few differences per environment: Kustomize. Software you hand to others who need many options, or releases with rollback: Helm (<a href="07-08-helm.html">07-08</a>). Combined: render a vendor's chart, then patch it with Kustomize.</p></div>
     <div class="card"><h4>Does it know my CRDs?</h4><p>It patches any kind as generic YAML. But name-reference fixing and list merge keys are built in only for core kinds: for a custom resource, lists are replaced unless you give Kustomize the type's OpenAPI schema.</p></div>
   </div>
   <div class="callout">
     <strong>What Kustomize is NOT</strong>
     Not a template engine: no loops, no conditions, no variables to invent. Not a package manager: no releases, no history, no rollback (Git is your history). Not a controller: it runs when you run <code>kubectl</code>. Not a way to delete: an object you remove from the base stays in the cluster until someone deletes it.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: build, diff, apply</h2>
@@ -375,7 +400,7 @@ deployment.apps/dev-web unchanged</span>
     <strong>B. A patch that matches nothing</strong>
     In <code>resources-patch.yaml</code> change <code>metadata.name</code> to <code>prod-web</code> (the name <i>after</i> the prefix).
     <pre class="code"><span class="pr">$ </span>kubectl kustomize overlays/prod
-<span class="out">error: no matches for Id Deployment.v1.apps/prod-web.[noNs]; failed to find unique target for patch Deployment.v1.apps/prod-web.[noNs]</span></pre>
+<span class="out">error: no resource matches strategic merge patch "Deployment.v1.apps/prod-web.[noNs]": no matches for Id Deployment.v1.apps/prod-web.[noNs]; failed to find unique target for patch Deployment.v1.apps/prod-web.[noNs]</span></pre>
     Patches are matched against the base's names; prefixes are added afterwards. The build fails, so nothing wrong reaches the cluster. <b>Fix:</b> <code>name: web</code>.
   </div>
   <div class="tryit">
@@ -500,7 +525,7 @@ ${S("sys", "$ … printenv LOG_LEVEL")}      ${S("ok", "debug")}`,
 kind: Deployment
 metadata: { name: ${S("bad", "prod-web")} }       ${S("sys", "# the name AFTER the prefix")}
 ${S("sys", "$ kubectl apply -k overlays/prod")}
-${S("bad", "error: no matches for Id Deployment.v1.apps/prod-web.[noNs]; failed to find unique target for patch …")}
+${S("bad", "error: no resource matches strategic merge patch …: no matches for Id Deployment.v1.apps/prod-web.[noNs]; …")}
 ${S("sys", "# the build failed on your machine: nothing was sent")}`,
       `metadata: { name: ${S("ok", "web")} }            ${S("sys", "# the base's name; prefixes come later")}
 ${S("sys", "$ kubectl diff -k overlays/prod")}
@@ -688,6 +713,85 @@ ${S("sys", "$ kubectl apply -k overlays/prod")}      deployment.apps/prod-web ${
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "Dev, test and prod are three folders with complete copies of the same YAML. What gets better with a base and three overlays?", options: [
+      { text: "A shared change is made once, and an overlay shows exactly what is meant to differ", correct: true, explain: "With copies each change has to be made three times, and after a year nobody knows which differences are on purpose. An overlay <i>is</i> the list of differences." },
+      { text: "The cluster saves room, since the shared objects of all three exist only once", explain: "Each environment gets its complete objects. Only the files in your repository are shared." },
+      { text: "The three environments are updated together, so no change is ever forgotten", explain: "Each overlay is applied by itself. That is wanted: first dev, then prod." },
+      { text: "The files get shorter, since placeholders take the place of the changing values", explain: "Placeholders are the way of Helm. With Kustomize the base stays complete, valid YAML." },
+    ] },
+    { tag: "what", prompt: "You run <code>kubectl apply -k overlays/prod</code>. What does the API server receive?", options: [
+      { text: "Ordinary objects such as a Deployment and a Service, already finished", correct: true, explain: "<code>kubectl</code> builds on your computer. The cluster never sees a base, an overlay or the file <code>kustomization.yaml</code>. So <code>kubectl kustomize overlays/prod</code> shows exactly what will be sent." },
+      { text: "The base and the overlay, and it puts the two of them together", explain: "It has no idea of either. All of that is over when the request is sent." },
+      { text: "An object of the kind <code>Kustomization</code>, and a controller creates the rest from it", explain: "The file does say <code>kind: Kustomization</code>, but it is only read by <code>kubectl</code>. A controller with such an object exists in Flux." },
+      { text: "The base first, and then the patches of the overlay one after the other", explain: "Then prod would have the wrong state for a moment. There is just one result." },
+    ] },
+    { tag: "scenario", prompt: "You have added <code>base/ingress.yaml</code> and applied the overlay. No error, but there is no Ingress. What is the reason?", options: [
+      { text: "The file isn't listed under <code>resources</code>, so it doesn't exist for Kustomize", correct: true, explain: "There is no warning about it. After adding a file, look for its kind in the build: <code>kubectl kustomize … | grep Ingress</code>. Compare <a href='#break-it'>break-it C</a>." },
+      { text: "The overlay has to name the file as well, since it only takes over what it knows", explain: "It takes the whole base. Only the base's own list was missing something." },
+      { text: "The base has to be applied first, before the overlay can build on the new file", explain: "The base is never applied by itself. The overlay reads it from the folder." },
+      { text: "<code>apply -k</code> only changes objects that exist already; new ones need <code>apply -f</code>", explain: "It creates new ones too. You saw this at the first apply." },
+    ] },
+    { tag: "how", prompt: "An overlay has <code>namePrefix: prod-</code>. In the base the Deployment is called <code>web</code>, in the cluster <code>prod-web</code>. Which name belongs in the patch?", options: [
+      { text: "<code>web</code>, since patches look for objects under the names that the base has", correct: true, explain: "The prefix is added afterwards. With <code>prod-web</code> the build stops with <code>no matches for Id …</code>: annoying, but nothing wrong gets into the cluster. See <a href='#kust-9'>steps 9 and 10</a>." },
+      { text: "<code>prod-web</code>, since the patch belongs to the overlay, and there it is called that", explain: "It is the name in the <i>result</i>. When the patches work, there is no such object yet." },
+      { text: "<code>prod-web</code>, since the patch is compared with the object in the cluster", explain: "The build doesn't ask the cluster. It works without a network connection too." },
+      { text: "Either of them, since Kustomize knows both names and compares them", explain: "For the patch it doesn't: it finds nothing under <code>prod-web</code> and stops." },
+    ] },
+    { tag: "how", prompt: "The base has a container <code>web</code> with <code>args: [\"-a\", \"-b\"]</code>. This strategic merge patch is applied: <pre class='code'>containers:\n- name: web\n  args: [\"-c\"]</pre> What is in the result?", options: [
+      { text: "One container <code>web</code> with <code>args: [\"-c\"]</code>, and all its other fields as before", correct: true, explain: "Containers are merged by <code>name</code>. <code>args</code> is a simple list without such a key, so it is replaced as a whole. For only one entry of it, take a JSON patch." },
+      { text: "One container <code>web</code> with <code>args: [\"-a\", \"-b\", \"-c\"]</code>, and all other fields as before", explain: "Simple lists aren't added to each other. If you want all three, the patch has to name all three." },
+      { text: "One container <code>web</code> that has only <code>args: [\"-c\"]</code>, without an image or ports", explain: "Maps are merged key by key, so whatever the patch doesn't name stays." },
+      { text: "Two containers called <code>web</code>: the one of the base and the one of the patch", explain: "With the same name it is the same container. Another name would add a second one, for example a sidecar." },
+    ] },
+    { tag: "how", prompt: "In the base, the container <code>web</code> has ten <code>args</code>. One overlay has to drop the third, <code>\"-c\"</code>, without repeating the other nine. What do you use?", options: [
+      { text: "A JSON patch with <code>op: remove</code> and the path to this entry", correct: true, explain: "The path ends in <code>/containers/0/args/2</code>, as counting starts at 0. The price: if somebody reorders the list, the patch hits another entry. So read the build." },
+      { text: "A strategic merge patch with the container's name and <code>args: [\"-c\"]</code>", explain: "This replaces the whole list: <code>\"-c\"</code> would be the only argument left. To drop it this way, you'd have to write down the other nine." },
+      { text: "The field <code>replacements</code>, with an empty source for this one entry", explain: "It copies a value that exists into another field. It can't remove anything." },
+      { text: "A component with the same container, in which this entry is missing", explain: "A component is applied on top of the base, with patches too. What it doesn't mention stays as it is." },
+    ] },
+    { tag: "why", prompt: "You change <code>LOG_LEVEL</code> in a <code>configMapGenerator</code> and apply. Without any further command all Pods are renewed. Why?", options: [
+      { text: "The ConfigMap gets a new name, and so the Pod template changes too", correct: true, explain: "New content gives a new hash, the reference in the Deployment is rewritten, and a changed template starts a rolling update. Follow it in <a href='#generators'>the chain</a>." },
+      { text: "Kustomize runs <code>kubectl rollout restart</code> after each changed ConfigMap", explain: "It starts nothing in the cluster. It only prints YAML." },
+      { text: "The kubelet notices that the ConfigMap has other content and restarts the Pods", explain: "It renews mounted files, but it restarts nothing. That is the gap that the generator closes." },
+      { text: "The generator deletes the old ConfigMap, and Pods without it are created again", explain: "The old one stays. It is needed if you go back to the old version." },
+    ] },
+    { tag: "scenario", prompt: "After half a year there are 60 ConfigMaps called <code>prod-web-config-…</code> in the Namespace. A colleague wants to switch off the hash in the names. What do you answer?", options: [
+      { text: "Keep the hash, and clean up old ones; without it, new values don't reach the Pods", correct: true, explain: "<code>apply -k</code> never deletes. That helps with a rollback: the old ReplicaSet still finds its ConfigMap. So keep a few of them, and remove the others by label or with the pruning of a GitOps tool." },
+      { text: "Keep the hash, and leave them all: each of them is still used by some Pod", explain: "Only the current ones are used, plus those of old ReplicaSets that are kept for a rollback." },
+      { text: "Switch it off: Kustomize then deletes the old one with every apply", explain: "Then there is only one, but running Pods keep their old environment variables, and nobody notices." },
+      { text: "Switch it off: the Pods read a ConfigMap with a fixed name anew by themselves", explain: "Only as a mounted file, and only if the app reads it again. Environment variables stay until the restart." },
+    ] },
+    { tag: "scenario", prompt: "In <code>overlays/prod</code> there is this, but the build still shows <code>nginx:1.25</code>. There is no error message. What is wrong? <pre class='code'>images:\n- name: ngnix\n  newTag: \"1.27.3\"</pre>", options: [
+      { text: "The name doesn't match an image in the base: it is misspelled, and nothing was replaced", correct: true, explain: "<code>images</code> looks for the name and changes the hits. No hits are no error. That is why you read the build before the apply." },
+      { text: "The tag must stand without quotes: like this it is only a text and not a version", explain: "It is right this way. Without quotes, <code>1.30</code> would be a number, and the build would stop." },
+      { text: "The field <code>newName</code> is missing: without it, the old image stays as it is", explain: "You need <code>newName</code> only if the image itself is to be a different one." },
+      { text: "The name must be the one of the container, <code>web</code>, and not the one of the image", explain: "<code>images</code> works on image names, in all containers that use them. A patch goes by the container's name." },
+    ] },
+    { tag: "where", prompt: "Dev and test need a toolbox container and more logging, prod must not get either. Where do you put this extra?", options: [
+      { text: "In a component that the overlays of dev and test list under <code>components</code>", correct: true, explain: "It exists once, and each overlay switches it on with one line. It is applied on top of what the overlay has collected, so it may patch the base's Deployment." },
+      { text: "In the base, and the overlay for prod removes it with a patch", explain: "Then prod depends on nobody forgetting to remove something. What is not for all doesn't belong in the base." },
+      { text: "In both overlays, for dev and test, as the same patch with the same text", explain: "That works on the first day. Then the two drift apart, and that is what you wanted to get rid of." },
+      { text: "In a second base that dev and test list under <code>resources</code>", explain: "A base is built by itself. A patch for <code>web</code> finds no such Deployment there, and the build stops." },
+    ] },
+    { tag: "how", prompt: "You are about to change <code>overlays/prod</code>. Which order lets you see most before anything happens?", options: [
+      { text: "<code>kubectl kustomize</code>, then <code>kubectl diff -k</code>, then <code>kubectl apply -k</code>", correct: true, explain: "First the complete result, then the difference to the live cluster, then the change. The first one needs no cluster at all." },
+      { text: "<code>kubectl apply -k</code>, then <code>kubectl diff -k</code>, then <code>kubectl kustomize</code>", explain: "After the apply, <code>diff</code> shows nothing any more: file and cluster are the same." },
+      { text: "<code>kubectl apply -k</code> in dev, then the same in prod, then <code>kubectl diff -k</code>", explain: "Dev first is a good habit. But prod has other patches, and you'd see them only when they are live." },
+      { text: "<code>kubectl diff -f</code>, then <code>kubectl apply -f</code>, each on the folder of the overlay", explain: "<code>-f</code> sends the files as they are. A <code>kustomization.yaml</code> or a patch isn't a finished object." },
+    ] },
+    { tag: "notfor", prompt: "Which wish does Kustomize <b>not</b> fulfill?", options: [
+      { text: "\"I remove the Service from the base, and at the next apply it is gone from the cluster\"", correct: true, explain: "<code>apply -k</code> only creates and changes. What no longer stands in the files stays until somebody deletes it, or a GitOps tool does so with pruning. Helm removes it at an upgrade, since it remembers each release. So Helm suits software for others with many options, and releases with a rollback; Kustomize suits your own apps with a few differences. Both together: render a vendor's chart, then patch it." },
+      { text: "\"All objects of prod are to get one more label, without touching any selector\"", explain: "<code>labels</code> does just that. Selectors stay as they are, unless you write <code>includeSelectors: true</code>." },
+      { text: "\"The name of the Service, with its prefix, has to stand in an environment variable\"", explain: "That is what <code>replacements</code> are for: they copy a finished value into another field." },
+      { text: "\"prod-eu is to be the same as prod, only with another number of replicas\"", explain: "An overlay can build on another overlay. Up to about three layers this stays easy to follow." },
+    ] },
+    { tag: "scenario", prompt: "A project has <code>k8s-dev/</code>, <code>k8s-test/</code> and <code>k8s-prod/</code>, each with the same eight files and small differences. You are to change it to Kustomize, without anything changing in the running prod. How do you proceed, and how do you prove that prod stays the same?",
+      hint: "Which differences are intended? Which command compares without changing anything? And which two fields would change more than you'd like?",
+      reveal: "<b>1. Find the differences.</b> Compare the three folders and ask about each difference: intended, or simply forgotten? This is the real work, and often a mistake turns up.<br><br><b>2. The base:</b> what is the same everywhere, as complete YAML, with a <code>kustomization.yaml</code> that lists <i>every</i> file.<br><br><b>3. The overlays:</b> only what differs. <code>replicas</code> and <code>images</code> where that is enough, patches for the rest.<br><br><b>4. The proof:</b> <code>kubectl diff -k overlays/prod</code>. It has to show nothing, or only what you expect. Only then apply. Start with dev.<br><br><b>What you leave out for now:</b> <code>namePrefix</code>, as it would create all objects anew under other names, next to the old ones. And labels with <code>includeSelectors: true</code>: a Deployment's selector can't be changed.<br><br><b>What will change:</b> with a <code>configMapGenerator</code> the ConfigMap gets a new name, so there is one rolling update. Do it later, as a step of its own.<br><br><b>At the end:</b> delete the old folders, so that nobody goes on working in them." },
+  ]);
 </script>
 </body>
 </html>

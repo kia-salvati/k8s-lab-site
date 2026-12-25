@@ -45,6 +45,33 @@
   <p class="lede">Every manifest starts with <code>apiVersion</code>. This lesson explains that line: why Pods say <code>v1</code> and Deployments say <code>apps/v1</code>, what <code>v1beta1</code> promises and when it disappears,
     and how one YAML file, a CustomResourceDefinition, adds a brand-new resource to your cluster's API that <code>kubectl</code> treats like a native one.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Read any <code>apiVersion</code>: which group, which version, which path</li>
+      <li>Find out which versions your cluster serves, and what the fields of a kind mean</li>
+      <li>Say what alpha, beta and GA promise, and calculate when a beta version disappears</li>
+      <li>Check before an upgrade which manifests will break</li>
+      <li>Read a CustomResourceDefinition field by field, and predict what the API server accepts</li>
+      <li>Explain what a custom resource can't do without a controller, and why the report has a path of its own</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-04-api-server-rest.html#url-builder">05-04</a> how a path is built; <a href="05-04-api-server-rest.html#rest">status codes</a>; <a href="05-04-api-server-rest.html#proxy"><code>kubectl proxy</code></a></li>
+      <li><a href="05-02-rbac.html#rules">05-02</a> API groups in rules, subresources</li>
+      <li><a href="05-03-admission-control.html#cel">05-03</a> CEL, for rules in a schema</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#three-words">01-03</a> desired state, observed state, the reconcile loop</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-api-group">API group</a>: a part of the API with a name and versions of its own; <a href="#groups">core</a> has no name</li>
+      <li><a href="../glossary.html#term-api-maturity">alpha, beta, GA</a>: tried out, nearly finished, promised</li>
+      <li><a href="../glossary.html#term-deprecation-policy">deprecation</a>: still served, but with a warning and an end</li>
+      <li><a href="../glossary.html#term-api-discovery">discovery</a>: the API server tells clients what it serves</li>
+      <li><a href="../glossary.html#term-crd">CustomResourceDefinition (CRD)</a>: teaches the API a new kind</li>
+      <li><a href="../glossary.html#term-custom-resource">custom resource</a>: the new kind; its objects are stored like built-in ones</li>
+      <li><a href="../glossary.html#term-operator">operator</a>: CRDs plus a controller that knows how to run a certain software</li>
+      <li><a href="../glossary.html#term-status-subresource">status subresource</a>: a path of its own for the controller's report</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the manifests you apply (a CRD, a Book)</span>
     <span class="chip c-actual">actual state: what the API serves and stores</span>
@@ -540,10 +567,6 @@ kcna   The KCNA Book   1</span>
   <!-- ─────────────────────────────── 8 -->
   <h2 id="questions">8. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I know which apiVersion to write?</h4><p><code>kubectl api-resources | grep -i &lt;kind&gt;</code> shows the group and preferred version your cluster serves. <code>kubectl explain &lt;resource&gt;</code> confirms it and shows the fields.</p></div>
-    <div class="card"><h4>Why does <code>kubectl get deploy -o yaml</code> say apps/v1 when I applied something else?</h4><p>The API server answers in the version you ask for, and kubectl asks for the preferred one. The stored object is converted on the way out. Nothing is "in" a version except the bytes in etcd, which are in the storage version.</p></div>
-    <div class="card"><h4>What happens to my objects when an API version is removed?</h4><p>They stay, served through the remaining versions. What stops working is every manifest, chart, script and client that still says the old <code>apiVersion</code>.</p></div>
-    <div class="card"><h4>What happens to custom objects when I delete their CRD?</h4><p>They are deleted with it: "the server will uninstall the RESTful API endpoint and delete all custom objects stored in it". Uninstalling an operator's CRDs deletes every database, certificate or route it described. Tools therefore often leave CRDs behind on purpose.</p></div>
     <div class="card"><h4>Where does a CRD's controller get its permissions?</h4><p>Ordinary RBAC: a ServiceAccount, a ClusterRole with rules for its group and resources (plus whatever built-in resources it manages), a binding. Installing an operator means trusting those rules: read them.</p></div>
     <div class="card"><h4>Is a CRD the only way to extend the API?</h4><p>No. The <b>aggregation layer</b> lets a separate API server serve a group (<code>metrics.k8s.io</code> from metrics-server works that way). More work, more freedom: its own storage and logic. CRDs cover almost every case.</p></div>
   </div>
@@ -552,6 +575,10 @@ kcna   The KCNA Book   1</span>
     Not a controller: it stores and validates, nothing acts by itself. Not a general database: objects are limited in size and every read goes through the API server. Not namespaced itself: a CRD is cluster-wide even when its objects are namespaced, so two teams cannot install different versions of "the same" CRD.
     Not free to change: once others create objects, your schema is an API with users, and section 6 applies to you.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="break-it">9. Break it → fix it</h2>
@@ -944,6 +971,85 @@ error: the server doesn't have a resource type "bk"`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "Why does a Pod say <code>apiVersion: v1</code>, but a Deployment <code>apiVersion: apps/v1</code>?", options: [
+      { text: "Pods are from the time before groups; the core group has no name to write", correct: true, explain: "Everything after that went into named groups. By subject, Pods would fit into <code>apps</code>, but moving them would break every client. In RBAC rules the core group is the empty text <code>\"\"</code>." },
+      { text: "Pods are stable since longer; the word before the slash marks newer kinds", explain: "Both are <code>v1</code>, so both are stable. Before the slash stands the group, not the age." },
+      { text: "Pods belong to the cluster; the word before the slash means \"in a Namespace\"", explain: "Pods and Deployments both live in a Namespace. That stands in the path and in <code>metadata</code>, never in <code>apiVersion</code>." },
+      { text: "Pods are created by kubelets; <code>apps</code> marks what a controller looks after", explain: "Nobody marks that in the group. Services are looked after by controllers and still say <code>v1</code>." },
+    ] },
+    { tag: "how", prompt: "A web page from 2019 shows a CronJob with <code>apiVersion: batch/v1beta1</code>. How do you find out what your own cluster wants?", options: [
+      { text: "<code>kubectl api-resources</code> and <code>kubectl explain cronjob</code>: they ask the cluster", correct: true, explain: "The column APIVERSION shows <code>batch/v1</code>, and <code>explain</code> shows the fields of just this version. No web page fits your cluster as exactly." },
+      { text: "<code>kubectl api-versions</code>: it shows for each kind the version that it needs", explain: "It only lists groups with versions, for example <code>batch/v1</code>. Which kinds belong to them isn't there." },
+      { text: "<code>kubectl version</code>: the version of Kubernetes is also that of its kinds", explain: "Kinds have versions of their own. On one and the same cluster, <code>v1</code> and <code>v2</code> stand side by side." },
+      { text: "<code>kubectl apply</code> with the old line: the API server puts in the right one", explain: "It converts only between versions that it serves. An old one that was removed ends with <code>no matches for kind</code>." },
+    ] },
+    { tag: "how", prompt: "A beta version appears in release 1.40. By the rules of the project, when is it gone at the latest, if a release comes about every four months?", options: [
+      { text: "In 1.46: marked as old by 1.43, no longer served three releases later", correct: true, explain: "There are two periods, one after the other: 40 + 3 + 3. Try it with other numbers in <a href='#deprecation'>the timeline</a>." },
+      { text: "In 1.43: three releases after it appeared, it is no longer served", explain: "After the first three it only has to be <i>marked</i>. From then on you get a warning, and the second three begin." },
+      { text: "In 1.49: three releases each as beta, as stable and as marked", explain: "The stable version is another one, with its own life. For the beta one there are only two periods." },
+      { text: "In 1.52: a version that was marked is served for another three years", explain: "Three years are nine releases; it is three. Only GA versions stay longer: for all of 1.x." },
+    ] },
+    { tag: "scenario", prompt: "You are about to upgrade a cluster. In the target version, <code>autoscaling/v2beta2</code> is no longer served. Ten HorizontalPodAutoscalers were once created with it. What will break?", options: [
+      { text: "Files, charts and scripts with the old line; the stored objects live on", correct: true, explain: "The API server hands the objects out in the versions that are left. So search your repositories, not the cluster: change <code>apiVersion</code> to <code>autoscaling/v2</code> and check the fields." },
+      { text: "The ten objects: they are deleted, as soon as their version is removed", explain: "Objects aren't tied to the version they were sent in. They are stored in one form and converted when they are read." },
+      { text: "The autoscaling: the ten objects stay, but nobody looks at them any more", explain: "The controller reads them through <code>v2</code>, as it did before. For it nothing changes." },
+      { text: "Nothing at all: kubectl changes the old line by itself when it sends it", explain: "kubectl doesn't translate. It finds no path for this version and ends with <code>no matches for kind</code>." },
+    ] },
+    { tag: "what", prompt: "You read in a feature list: \"new, <code>v1alpha1</code>\". What does that mean for your production cluster?", options: [
+      { text: "It is off, may change or vanish without notice: only try it in a test", correct: true, explain: "For alpha there is no promise at all. Whoever builds on it may have to rebuild with every release." },
+      { text: "It is on, but may change a little: use it, and read the release notes", explain: "That is closer to beta. But new beta versions, too, have been off by default since 1.24." },
+      { text: "It is off, but its fields are fixed: switch it on if you need it now", explain: "Just the fields may change at this stage. Fixed fields are what <code>v1</code> promises." },
+      { text: "It is on and is the first stable version: a <code>v2</code> will only add things", explain: "The first stable version is called <code>v1</code>. As long as there is a word in the name, it isn't stable." },
+    ] },
+    { tag: "scenario", prompt: "After an update of the CRD file, a colleague complains: \"I write <code>author: Kim</code> into my Book, <code>apply</code> says <code>configured</code>, and then the field is gone.\" He uses <code>--validate=ignore</code>. Why?", options: [
+      { text: "The schema has no <code>author</code>, and unknown fields are dropped before storing", correct: true, explain: "Without strict checking this happens silently; kubectl's default would have shown an error. Add the field to the schema in the CRD, and it stays." },
+      { text: "The schema has <code>author</code> with another type, and wrong values are dropped", explain: "A value of the wrong type is refused as a whole, with an error. Nothing is silently dropped there." },
+      { text: "The controller doesn't know <code>author</code>, and it has written its own version", explain: "A controller could do that, but the lesson's Books don't have one. The field never gets into the store." },
+      { text: "The printer columns lack <code>author</code>, and <code>kubectl get</code> therefore hides it", explain: "Columns only change the table. With <code>-o yaml</code> you would still see the field if it were stored." },
+    ] },
+    { tag: "why", prompt: "You apply a CRD <code>Backup</code> and an object <code>nightly</code> with a schedule in it. The next morning there is no backup. Everything was accepted. What is missing?", options: [
+      { text: "A controller that watches the <code>Backup</code> objects and does the work", correct: true, explain: "The API server checks and stores, nothing more. Even a Deployment would be only a record without its controller. CRDs plus such a program are the operator pattern." },
+      { text: "A field <code>served: true</code> in the CRD, which switches on the execution", explain: "<code>served</code> says whether this version can be reached over the API. If it were off, the object couldn't have been created." },
+      { text: "A Namespace in the object, since only then do Pods start for it", explain: "Whether objects have a Namespace is set by <code>scope</code>. Nobody would start Pods in either case." },
+      { text: "A restart of the API server, which reads new kinds only at its start", explain: "It serves the new path after a few seconds, without a restart. That has clearly worked here." },
+    ] },
+    { tag: "where", prompt: "Your own controller must report about each Book, but it should never be able to change a user's wish. Which path does it write to, and which right does it get?", options: [
+      { text: "To <code>…/books/kcna/status</code>, with <code>patch</code> on <code>books/status</code>", correct: true, explain: "On this path the API server takes over only <code>status</code> and ignores <code>spec</code>. So the right is as narrow as the job. The CRD must switch the path on: <code>subresources: { status: {} }</code>." },
+      { text: "To <code>…/books/kcna</code>, with <code>patch</code> on <code>books</code>", explain: "Here it is the other way round: with the status path switched on, <code>status</code> is ignored and <code>spec</code> is written. The report would get lost and the wish would be open." },
+      { text: "To <code>…/books/kcna/status</code>, with <code>patch</code> on <code>books</code>", explain: "The path is right, but for RBAC it is a resource of its own: <code>books/status</code>. With this right the request gets a 403." },
+      { text: "To <code>…/books/kcna</code>, with <code>patch</code> on <code>books/status</code>", explain: "This right doesn't fit the path, so the answer is 403." },
+    ] },
+    { tag: "how", prompt: "A Book shows this: <code>metadata.generation: 4</code>, <code>status.observedGeneration: 3</code>, <code>status.phase: Published</code>. What do you make of it?", options: [
+      { text: "The report is about an older wish; the controller hasn't handled the last change", correct: true, explain: "<code>generation</code> goes up with every change of the <code>spec</code>. Only when both numbers are equal does <code>Published</code> hold for what you want now." },
+      { text: "The controller has failed three times, and it is now on its fourth try", explain: "Neither of the numbers counts attempts. They say which version of the wish is meant." },
+      { text: "The object is stored in three versions, and the fourth has been requested", explain: "Versions such as <code>v1</code> are something else. <code>generation</code> counts changes within the object." },
+      { text: "The status was written once too often, so the two numbers no longer fit", explain: "Writing the status doesn't raise <code>generation</code>. That is exactly why the comparison is useful." },
+    ] },
+    { tag: "scenario", prompt: "You want to remove a database operator. Its guide says at the end: <code>kubectl delete crd databases.example.com</code>. There are 12 databases in the cluster. What happens if you type it?", options: [
+      { text: "All 12 <code>Database</code> objects are deleted, and with them maybe the databases", correct: true, explain: "Deleting a CRD removes the path and all objects of the kind. If the operator is still running, it may tidy up the real databases as well. Look with <code>kubectl get databases -A</code> first, and make a backup." },
+      { text: "Only the definition goes; the 12 objects stay until you delete them", explain: "Without a definition the API server couldn't serve them any more. So they go too, without another question." },
+      { text: "The delete is refused, as long as there are still objects of this kind", explain: "There is no such protection. This is why many tools leave their CRDs in place on purpose when you uninstall them." },
+      { text: "The 12 objects stay in etcd, and they come back with the next CRD", explain: "They really are deleted. If you apply the CRD again, the list is empty." },
+    ] },
+    { tag: "how", prompt: "In the CRD of your team, two versions are to run side by side: <code>v1beta1</code> and <code>v1</code>. How do you set <code>served</code> and <code>storage</code>?", options: [
+      { text: "<code>served: true</code> on both, <code>storage: true</code> on exactly one of them", correct: true, explain: "Clients can use both, and the API server converts to the one stored form. Later you set <code>served: false</code> on the old one: requests to it then get a 404." },
+      { text: "<code>served: true</code> on exactly one, <code>storage: true</code> on both of them", explain: "Then only one version could be reached, and the store would have two forms. Exactly one storage version is allowed." },
+      { text: "<code>served: true</code> on both, <code>storage: true</code> on both of them", explain: "Two storage versions aren't accepted. An object is stored once, not once for each version." },
+      { text: "<code>served: true</code> on <code>v1</code>, <code>storage: true</code> on <code>v1beta1</code> until the change", explain: "Allowed, but <code>v1beta1</code> could no longer be reached then: the old clients would fail at once." },
+    ] },
+    { tag: "notfor", prompt: "Which plan is a good reason for a CRD of your own?", options: [
+      { text: "Teams should order a test environment with a short YAML, and a controller builds it", correct: true, explain: "A wish as an object, and a program that makes it come true and reports back: that is what CRDs are for. RBAC, Git and kubectl work with it right away." },
+      { text: "Your shop should save its orders as objects, so that no database is needed", explain: "The API server isn't a database for apps: small objects, every read goes through the one entrance, no real queries." },
+      { text: "Your app needs three settings, and different ones in test and production", explain: "A ConfigMap is enough. Nobody has to act on it, and there is no new kind to look after." },
+      { text: "Two teams want the same kind <code>Queue</code>, but with different fields in each Namespace", explain: "A CRD holds for the whole cluster, and so does its schema. Two forms in two Namespaces aren't possible." },
+    ] },
+    { tag: "scenario", prompt: "Next month the cluster goes three releases up. You look after 40 repositories with manifests and Helm charts. How do you make sure that nothing breaks because of old API versions? What do you look for, where, and how do you test it before?",
+      hint: "What breaks: objects or files? Who still uses an old version, without any file, over the API? And what could you switch off in a test cluster?",
+      reveal: "<b>What to look for:</b> the migration guide lists for each release what is no longer served. Three releases mean three such lists.<br><br><b>Where:</b> in the <i>files</i>, not in the cluster. The stored objects are handed out through the newer versions. So search all 40 repositories for these <code>apiVersion</code> lines, and don't forget the charts from others.<br><br><b>Who else:</b> programs that talk to the API directly. kubectl shows a <code>Warning:</code>, but a script may swallow it. The API server counts such requests (metric <code>apiserver_requested_deprecated_apis</code>) and marks them in the audit log.<br><br><b>Change:</b> not only the line. A new version can have other fields; Ingress <code>v1</code>, for example, demands <code>pathType</code>. Check with <code>kubectl explain</code>.<br><br><b>Test:</b> in a test cluster, start the API server with <code>--runtime-config=&lt;group&gt;/&lt;version&gt;=false</code>. That is what the cluster will be like after the upgrade. Then apply everything once. All of this works <i>before</i> the upgrade, since the new versions are served already." },
+  ]);
 </script>
 </body>
 </html>

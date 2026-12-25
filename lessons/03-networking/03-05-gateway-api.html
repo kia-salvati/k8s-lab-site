@@ -47,6 +47,29 @@
   <p class="lede">Ingress put everything in one object and left the rest to annotations. <b>Gateway API</b> splits the job into three objects for three kinds of people:
     a <b>GatewayClass</b> (who implements it), a <b>Gateway</b> (where traffic enters), and <b>HTTPRoutes</b> (where each request goes). You rewrite the book's four Ingress rules in it.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Assign the three objects of Gateway API to the people who write them</li>
+      <li>Rewrite an Ingress rule as an <code>HTTPRoute</code></li>
+      <li>Decide whether a route may attach to a Gateway</li>
+      <li>Read from the status which of two things is wrong: the attachment or the backend</li>
+      <li>Say what Gateway API can do for which Ingress needed annotations</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="03-04-ingress-hands-on.html#ig-all">03-04</a> an Ingress with hosts and paths, and its annotation for the rewrite</li>
+      <li><a href="03-03-ingress-theory.html#matching">03-03</a> which rule wins</li>
+      <li><a href="../02-workloads/02-05-namespaces.html#what-is">02-05</a> Namespaces and labels on Namespaces</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-gateway-api">Gateway API</a>: the successor of Ingress, with several kinds of objects instead of one</li>
+      <li><a href="../glossary.html#term-gatewayclass">GatewayClass</a>: says which controller builds the Gateways of this class</li>
+      <li><a href="../glossary.html#term-gateway">Gateway</a>: an entry point with its ports and protocols (listeners)</li>
+      <li><a href="../glossary.html#term-httproute">HTTPRoute</a>: the rules of an app, "requests like this go to my Service"</li>
+      <li><a href="../glossary.html#term-referencegrant">ReferenceGrant</a>: the permission to name a Service in another Namespace</li>
+      <li><b>canary release</b>: a small part of the traffic goes to the new version first</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: GatewayClass, Gateway, HTTPRoute</span>
     <span class="chip c-controller">control loop: the Gateway controller</span>
@@ -285,12 +308,9 @@ ResolvedRefs=True (ResolvedRefs)</span></pre>
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>Do I have to switch?</h4><p>No: Ingress stays supported. But new features only land in Gateway API, and the most used Ingress controller is retired. For anything new, start with Gateway API if your platform offers an implementation.</p></div>
     <div class="card"><h4>How do I know what my implementation supports?</h4><p>Features come in three support levels: <b>Core</b> (every conformant implementation), <b>Extended</b> (optional, but the same everywhere it exists) and <b>Implementation-specific</b>.
       Implementations publish conformance reports; the GatewayClass status can list supported features. cloud-provider-kind's README: it "implements the Gateway and HTTPRoute functionalities" and passes the community conformance tests.</p></div>
     <div class="card"><h4>Where does the proxy run?</h4><p>Depends on the implementation: Pods in the cluster created per Gateway, a shared proxy fleet, or a cloud load balancer outside. The API is the same. With cloud-provider-kind: one Envoy container per Gateway on your machine.</p></div>
-    <div class="card"><h4>One Gateway or many?</h4><p>One shared Gateway keeps one address and one bill, like one Ingress controller. Several Gateways give teams or environments separate addresses, ports and certificates. Both are normal; each Gateway usually means one more load balancer.</p></div>
-    <div class="card"><h4>Is a Service still needed?</h4><p>Yes. Routes send to Services (their endpoints). Services, EndpointSlices and the Pod network underneath are unchanged.</p></div>
     <div class="card"><h4>And service meshes?</h4><p>The mesh side of Gateway API (the GAMMA work) lets an HTTPRoute attach to a <b>Service</b> instead of a Gateway, to shape traffic between services inside the cluster. So the book's "meshes may replace Ingress" turned into "one route API for both".</p></div>
   </div>
   <div class="callout">
@@ -298,6 +318,10 @@ ResolvedRefs=True (ResolvedRefs)</span></pre>
     Not built into Kubernetes (CRDs plus an implementation). Not a product: nothing happens without a controller. Not an "API gateway" with keys, quotas and billing (some implementations add that on top). Not a replacement for Services or NetworkPolicies.
     And not identical everywhere: Extended features differ between implementations, so read the status of your routes.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: the book's routes through a Gateway</h2>
@@ -712,6 +736,79 @@ ${S("sys", "$ curl -H 'Host: shield.mcu.com' localhost:$PORT/")}   ${S("ok", "20
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "An app team wants <code>/v2</code> of its hostname to go to another Service. Which object does it change?", options: [
+      { text: "Its <code>HTTPRoute</code>, which is next to the app", correct: true, explain: "The rules belong to the app team. The entry point stays as it is." },
+      { text: "The <code>Gateway</code>, in which the ports and hostnames are", explain: "It belongs to the operators of the cluster: ports, protocols, certificates, and who may attach." },
+      { text: "The <code>GatewayClass</code>, which determines the controller", explain: "It usually comes with the controller. The app team never touches it." },
+      { text: "The <code>Ingress</code>, which the Gateway takes its rules from", explain: "Gateway API doesn't read any Ingress objects. The rules are in the routes." },
+    ] },
+    { tag: "why", prompt: "Why was one Ingress object split into Gateway and HTTPRoute?", options: [
+      { text: "So that the entry point and the rules of the apps can belong to different people", correct: true, explain: "With RBAC, app teams get the right to edit routes, without being able to change ports or certificates. In an Ingress all of this stood in one object." },
+      { text: "So that each HTTPRoute gets its own load balancer, and no app disturbs another one", explain: "Many routes share one Gateway, and so one address. Each additional <i>Gateway</i> usually costs a load balancer; you take several when teams or environments need separate addresses, ports and certificates." },
+      { text: "So that rules can also be written without a controller, if the cluster is small", explain: "Without an installed controller, these objects do nothing either." },
+      { text: "So that Services become unnecessary, because the route names the Pods itself", explain: "Routes send to Services, as before. EndpointSlices and the Pod network are unchanged too." },
+    ] },
+    { tag: "how", prompt: "On a new cluster you apply a Gateway and get: <code>no matches for kind \"Gateway\"</code>. What is missing?", options: [
+      { text: "The kinds themselves: Gateway API is installed separately, as CRDs", correct: true, explain: "And a controller in addition, or the objects will do nothing. Many controllers bring the CRDs with them; on kind, <code>cloud-provider-kind</code> does." },
+      { text: "The controller: without one, the API server refuses each Gateway", explain: "It would accept it, and nothing would happen. This message comes even earlier: the kind is unknown." },
+      { text: "The GatewayClass: its name is misspelled in the Gateway", explain: "Then the Gateway would be stored, but not programmed." },
+      { text: "The right version of kubectl: an old one doesn't know the kind", explain: "kubectl asks the API server for the kinds. It isn't built in." },
+    ] },
+    { tag: "how", prompt: "The Gateway <code>main</code> in the Namespace <code>infra</code> has a listener with <code>allowedRoutes: {namespaces: {from: Same}}</code>. The team \"blog\" creates a route in the Namespace <code>blog</code>, with the right <code>parentRefs</code>. What happens?", options: [
+      { text: "It isn't attached: only routes from <code>infra</code> are allowed", correct: true, explain: "In the status there is <code>Accepted: False</code> with the reason <code>NotAllowedByListeners</code>. Both sides must agree. <code>from: Selector</code> with a label opens it for chosen Namespaces." },
+      { text: "It is attached: the name in <code>parentRefs</code> is enough", explain: "That is only the request. The other side decides whether to grant it." },
+      { text: "It is refused by the API server and isn't stored", explain: "The object is valid and is stored. The answer is in its status." },
+      { text: "It is attached, but only for hostnames that <code>infra</code> uses as well", explain: "Hostnames are a check of their own. Here it already fails at the Namespace." },
+    ] },
+    { tag: "how", prompt: "A route shows: <code>Accepted=True</code>, <code>ResolvedRefs=False (BackendNotFound)</code>. What does a visitor see, and what do you do?", options: [
+      { text: "An error 500; correct the Service's name in the route", correct: true, explain: "It is attached, so the first half is fine. What it points to doesn't exist." },
+      { text: "A 404; add the hostname to the listener of the Gateway", explain: "A 404 means that no rule matched. Here one matches, but it leads nowhere." },
+      { text: "Nothing at all; ask the operator to allow the Namespace", explain: "Then <code>Accepted</code> would be <code>False</code>. The two conditions are for two different people: this one is for the app team." },
+      { text: "The page as usual; the message is only a hint for later", explain: "Requests for this rule can't be answered." },
+    ] },
+    { tag: "how", prompt: "You bring version 2 to a tenth of the visitors. How do you write this in Gateway API?", options: [
+      { text: "Two <code>backendRefs</code> in one rule, with the <code>weight</code> 90 and 10", correct: true, explain: "Raise the second one step by step. With Ingress there is no field for this, just annotations of some controllers." },
+      { text: "Two <code>HTTPRoutes</code> with the same hostname, one of them for 10%", explain: "Two routes with the same rule compete: one of them gets everything, by fixed rules." },
+      { text: "Two <code>listeners</code> on the Gateway, one with the port 90 and one with 10", explain: "Listeners are doors for clients. They don't divide up the requests." },
+      { text: "Two <code>Gateways</code>, and the DNS answers nine times with the first", explain: "It could be done like that, but coarsely, slowly, and with a second load balancer." },
+    ] },
+    { tag: "what", prompt: "An Ingress with <code>nginx.ingress.kubernetes.io/rewrite-target: /</code> is to be moved to Gateway API. What becomes of this line?", options: [
+      { text: "A filter <code>URLRewrite</code> in the rule of the route", correct: true, explain: "It is a field of the API now and is checked. It belongs to the <i>Extended</i> features: read in the status whether your controller supports it." },
+      { text: "The same annotation on the route, since controllers go on reading it", explain: "It only ever meant something to ingress-nginx. Others ignore it silently." },
+      { text: "Nothing, since Gateway API always removes the path prefix", explain: "By default the path reaches the app unchanged." },
+      { text: "An own Gateway, since rewrites hold for all the routes on it", explain: "Filters stand in a single rule and hold only there." },
+    ] },
+    { tag: "where", prompt: "A route in the Namespace <code>shop</code> is to send requests to a Service in the Namespace <code>search</code>. Where does the permission for that have to be?", options: [
+      { text: "In <code>search</code>, as a <code>ReferenceGrant</code>", correct: true, explain: "The owner of the target allows it, not the one who asks. Without it the status says <code>RefNotPermitted</code>." },
+      { text: "In <code>shop</code>, as a <code>ReferenceGrant</code>", explain: "Then everybody could give himself the permission." },
+      { text: "In the Gateway, under <code>allowedRoutes</code>", explain: "This is about which <i>routes</i> may attach, and not where they send to." },
+      { text: "Nowhere, since a route may name any Service of the cluster", explain: "With Ingress it was never possible; here it is, but only with permission." },
+    ] },
+    { tag: "notfor", prompt: "A colleague says: \"Then we'll install Gateway API and have API keys, quotas and billing for our customers.\" What is <b>wrong</b> with that?", options: [
+      { text: "It describes how requests are routed; it isn't a product for managing an API", correct: true, explain: "Host, path, headers, weights, rewrites. Some controllers offer keys and quotas in addition, but that isn't in the standard." },
+      { text: "It only works for traffic inside the cluster, and customers are outside", explain: "It is made for just that, traffic from outside. (Service meshes use the same routes inside.)" },
+      { text: "It only knows hostnames, and keys are sent in the header of the request", explain: "It can read headers, for example to route by them. But it doesn't manage any customers." },
+      { text: "It isn't stable yet, and so nothing for paying customers", explain: "GatewayClass, Gateway and HTTPRoute have been stable since version 1.0 (October 2023)." },
+    ] },
+    { tag: "why", prompt: "Your Ingress works well, with a controller that is still maintained. Do you have to change to Gateway API now?", options: [
+      { text: "No, Ingress stays supported; but for something new, Gateway API is the better start", correct: true, explain: "The Ingress API is frozen: it stays, and gets nothing new. The matter is urgent if you use ingress-nginx, which gets no more security fixes." },
+      { text: "Yes, because Ingress is switched off in one of the next versions of Kubernetes", explain: "There are no such plans." },
+      { text: "Yes, because both of them can't be used in the same cluster at the same time", explain: "They can, and that is even how you move: run both side by side, test, then switch the DNS." },
+      { text: "No, because Gateway API is only meant for service meshes and large clouds", explain: "It is the general successor and is worthwhile on a small cluster, too." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get httproute blog</code> exists, but visitors of <code>blog.example.org</code> get a 404. In the status: <code>Accepted=False (NoMatchingListenerHostname)</code>. The listener has <code>hostname: \"*.example.com\"</code>. What do you do?", options: [
+      { text: "Clarify the hostname: the listener only serves names under <code>example.com</code>", correct: true, explain: "Either there is a typo in the route, or the operator has to add a listener for <code>example.org</code>. The two hostnames must overlap." },
+      { text: "Correct the Service: its name can't be found under this hostname", explain: "That would be shown in <code>ResolvedRefs</code>, and as a 500." },
+      { text: "Move the route to the Namespace of the Gateway, so that it may attach", explain: "The reason would then be <code>NotAllowedByListeners</code>." },
+      { text: "Wait until the DNS knows the name, because the Gateway checks it there", explain: "The Gateway doesn't ask any DNS. And the visitors have already reached it." },
+    ] },
+    { tag: "scenario", prompt: "A platform team looks after a cluster for ten app teams. So far there is one Ingress controller, and last week a team accidentally took over the hostname of another one. How do you set this up with Gateway API? Who writes which object, who may do what, and how does a team notice a mistake of its own?",
+      hint: "Three kinds of objects, three roles. Which side decides whether a route may attach?",
+      reveal: "<b>The platform team</b> installs a controller with its <code>GatewayClass</code> and creates one common <code>Gateway</code>: port 443, the certificates, one address, one load balancer.<br><br><b>Who may attach:</b> on the listeners <code>allowedRoutes</code> with <code>from: Selector</code>, so only Namespaces with a certain label. Against the mix-up with hostnames it helps to have one listener for each team, with its own <code>hostname</code> and a selector for this team only. A route for a foreign name isn't accepted there.<br><br><b>The app teams</b> write their <code>HTTPRoutes</code> in their own Namespaces. With RBAC they may edit routes, but not the Gateway.<br><br><b>Mistakes</b> are in the status of the route: <code>Accepted</code> says whether it is attached (and if not, why), <code>ResolvedRefs</code> whether its Services exist. With Ingress you only had an empty address to guess from." },
+  ]);
 </script>
 </body>
 </html>

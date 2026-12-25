@@ -49,6 +49,33 @@
   <p class="lede">Every <code>kubectl</code> command you have typed in this course became an HTTP request: a method, a path, and usually some JSON. This lesson takes kubectl away and talks to the API server directly with <code>curl</code>.
     Once you can read and build those requests yourself, the jargon (RESTful, CRUD, serialization, watch, resourceVersion) turns into things you have seen on the wire.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Turn a kubectl command into its HTTP request: method and path</li>
+      <li>Build the path of any object from group, version, Namespace, resource and name</li>
+      <li>Read a status code and say what went wrong: 401, 403, 404, 409, 410, 415, 422</li>
+      <li>Talk to the API server with <code>curl</code>, and say what <code>kubectl proxy</code> does for you</li>
+      <li>Explain why a deleted object can stay for a while, and who has to act</li>
+      <li>Change an object that others change as well, without undoing their work</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-01-api-request-authn.html#gates">05-01</a> the gates that every request passes; <a href="05-02-rbac.html#rules">05-02</a> verbs and API groups in rules</li>
+      <li><a href="05-03-admission-control.html#what">05-03</a> admission: it sees writes only</li>
+      <li><a href="../01-big-picture/01-02-architecture.html#control-plane">01-02</a> the API server and etcd; <a href="../01-big-picture/01-03-declarative-model.html">01-03</a> controllers compare and act</li>
+      <li><a href="../01-big-picture/01-06-kubectl-kubeconfig.html#kubeconfig">01-06</a> the kubeconfig with your credentials</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-rest">REST</a>: every thing has a URL, and a few HTTP methods act on it</li>
+      <li><a href="../glossary.html#term-crud">CRUD</a>: create, read, update, delete</li>
+      <li><a href="../glossary.html#term-serialization">serialization</a>: an object becomes text or bytes, to be sent or stored</li>
+      <li><a href="../glossary.html#term-kubectl-proxy">kubectl proxy</a>: the API on your own machine, already logged in</li>
+      <li><a href="../glossary.html#term-watch">watch</a>: a request that stays open and reports every change</li>
+      <li><a href="#watch">resourceVersion</a>: a stamp that changes with each write</li>
+      <li><a href="../glossary.html#term-finalizer">finalizer</a>: a name on the object that says who must clean up before it goes</li>
+      <li><a href="../glossary.html#term-server-side-apply">server-side apply</a>: the API server merges, and notes who set which field</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the object in a request body</span>
     <span class="chip c-actual">actual state: what the API server stores and answers</span>
@@ -489,18 +516,18 @@ are the ways you can resolve this warning:
   <!-- ─────────────────────────────── 10 -->
   <h2 id="questions">10. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I find the path of any resource?</h4><p><code>kubectl get &lt;resource&gt; -v=6</code> prints the URL kubectl used. Or build it from <code>kubectl api-resources</code>: the APIVERSION column gives group and version, NAMESPACED says whether the <code>/namespaces/…</code> part is there.</p></div>
-    <div class="card"><h4>Why does a Pod's YAML come back so much longer?</h4><p>The stored object has what you sent, plus defaults from the schema, fields added at admission, system fields (<code>uid</code>, <code>resourceVersion</code>, <code>creationTimestamp</code>, <code>managedFields</code>) and the whole <code>status</code> that controllers write.</p></div>
-    <div class="card"><h4>Where is <code>status</code> written?</h4><p>Through a <b>subresource</b>: <code>…/pods/hello-pod/status</code>. A normal update ignores changes to <code>status</code>, and an update of <code>/status</code> ignores <code>spec</code>. So a user cannot fake status, and the kubelet cannot change your spec. Other subresources: <code>/log</code>, <code>/exec</code>, <code>/scale</code>, <code>/eviction</code>.</p></div>
     <div class="card"><h4>Can a Pod call the API?</h4><p>Yes: <code>https://kubernetes.default.svc</code> from inside the cluster, with the ServiceAccount token and CA from <code>/var/run/secrets/kubernetes.io/serviceaccount</code> (lesson <a href="05-01-api-request-authn.html">05-01</a>). Same paths, same gates.</p></div>
     <div class="card"><h4>Is there a description of the whole API?</h4><p>The API server publishes its own schema: <code>kubectl get --raw /openapi/v3</code>. <code>kubectl explain</code> and client generators read it. Discovery, "what do you serve?", is <code>/api</code> and <code>/apis</code> (lesson <a href="05-05-api-groups-crds.html">05-05</a>).</p></div>
-    <div class="card"><h4>What does "the same URIs work in a browser" need?</h4><p>The proxy. With <code>kubectl proxy</code> running, the book's paths open in a browser or in Postman at <code>http://localhost:9000/…</code>. Directly against the API server the browser would have no credentials: 403 as <code>system:anonymous</code>.</p></div>
   </div>
   <div class="callout">
     <strong>What the API server is NOT</strong>
     Not a place where work happens: it validates and stores; controllers and kubelets act. Not a general database: objects must be small (etcd's default limit is about 1.5 MiB per request), and listing everything all the time is the classic way to overload it; use watches.
     Not open to anyone on the network: every path here went through TLS, authentication and authorization, even when <code>kubectl proxy</code> hid that from you. And not a message bus: a watch tells you what changed in the store, nothing else.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 10. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 11 -->
   <h2 id="break-it">11. Break it → fix it</h2>
@@ -876,6 +903,85 @@ ${S("sys", "both changes are in: the colleague's size, your color")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "Which request does <code>kubectl get deployment web -n shop</code> send?", options: [
+      { text: "<code>GET /apis/apps/v1/namespaces/shop/deployments/web</code>", correct: true, explain: "Group and version (<code>apps/v1</code>), the Namespace, the resource in the plural, then the name. <code>kubectl get deployment web -n shop -v=6</code> prints the line. Practice with <a href='#url-builder'>the path builder</a>." },
+      { text: "<code>GET /api/v1/namespaces/shop/deployments/web</code>", explain: "<code>/api/v1</code> is the core group: Pods, Services, Secrets. Deployments belong to the group <code>apps</code>, and named groups live under <code>/apis</code>." },
+      { text: "<code>GET /apis/apps/v1/deployments/shop/web</code>", explain: "A Namespace needs its two parts: the word <code>namespaces</code> and the name, and both stand before the resource." },
+      { text: "<code>GET /apis/apps/v1/namespaces/shop/deployment/web</code>", explain: "The resource in a path is always in the plural and in lower case. kubectl accepts the singular and translates it." },
+    ] },
+    { tag: "how", prompt: "A script creates an object with <code>curl -X POST</code>. To which path, and what comes back if all goes well?", options: [
+      { text: "To the collection, such as <code>…/pods</code>, and <code>201 Created</code>", correct: true, explain: "The name stands in the body, not in the path. The answer contains the stored object, with <code>uid</code>, defaults and <code>status</code>." },
+      { text: "To the object, such as <code>…/pods/web</code>, and <code>201 Created</code>", explain: "On the path of a single object there is nothing to create: <code>405 Method Not Allowed</code>. You read, change or delete there." },
+      { text: "To the collection, such as <code>…/pods</code>, and <code>200 OK</code>", explain: "The path is right. 200 is the answer to reading, changing and deleting; a new object gives 201." },
+      { text: "To the object, such as <code>…/pods/web</code>, and <code>202 Accepted</code>", explain: "202 means that something was begun but isn't finished, for example a delete." },
+    ] },
+    { tag: "what", prompt: "You start <code>kubectl proxy --port 9000</code>. Then <code>curl http://localhost:9000/api/v1/pods</code> works without a token and without a certificate. What does that mean?", options: [
+      { text: "The proxy adds your credentials: for the cluster, the request is from you", correct: true, explain: "It also does the TLS part. So everybody who can reach this port acts as you. It listens only on your own machine, and that is how it should stay." },
+      { text: "The proxy skips the login: for the cluster, the request is anonymous", explain: "An anonymous user would get a 403 here. The proxy doesn't go around any gate." },
+      { text: "The proxy reads etcd itself: the cluster doesn't see the request at all", explain: "Only the API server talks to etcd. The proxy just passes your request on to it." },
+      { text: "The proxy keeps a copy of the API: the cluster is asked once at the start", explain: "It stores nothing. Each request goes on to the API server, and the answer is fresh." },
+    ] },
+    { tag: "how", prompt: "A <code>curl</code> with a JSON file as its body gets the answer 415. What was forgotten?", options: [
+      { text: "The header <code>Content-Type: application/json</code>, which says what the body is", correct: true, explain: "Without it, curl labels the body as a web form, and the API server doesn't guess. <code>Content-Type</code> describes what is sent." },
+      { text: "The header <code>Accept: application/json</code>, which says what the body is", explain: "<code>Accept</code> is about the <i>answer</i> you want. If the server can't deliver it, you get a 406." },
+      { text: "The header <code>Authorization: Bearer …</code>, which says who sends the body", explain: "Without credentials you get a 403 as <code>system:anonymous</code>, with wrong ones a 401." },
+      { text: "The field <code>kind</code> in the file, which says what the object in the body is", explain: "An incomplete object gives a 400 or 422. With 415 the server hasn't even begun to read the body." },
+    ] },
+    { tag: "scenario", prompt: "A pipeline sends the same file every night with <code>kubectl create -f</code>. On the first night it works, then never again: <pre class='code'>Error from server (AlreadyExists): namespaces \"shield\" already exists</pre> What is the best change?", options: [
+      { text: "Use <code>kubectl apply -f</code>: it creates what is missing and changes the rest", correct: true, explain: "Create means \"make a new one\", and the name is taken: 409. Apply means \"make it look like this\", and you can repeat it as often as you like." },
+      { text: "Put <code>kubectl delete -f</code> in front of it, so that the name is free again", explain: "For a Namespace this would delete everything in it, every night. And the name is free only when the cleaning is done." },
+      { text: "Ignore the error, since the object is there and that is what matters", explain: "Then no change in the file would ever reach the cluster, and other errors would be hidden as well." },
+      { text: "Send it with <code>kubectl replace -f</code>, which overwrites the object every time", explain: "Replace needs an object that exists: the first night in a new cluster would fail. And it overwrites what others have set." },
+    ] },
+    { tag: "why", prompt: "How does the Deployment controller find out that you have just created a Deployment?", options: [
+      { text: "It holds a request open, and the API server writes each change into it", correct: true, explain: "That is a watch: a GET with <code>?watch=1</code> that doesn't end. So thousands of parts can follow the cluster without asking again and again." },
+      { text: "It asks the API server for all Deployments once every few seconds", explain: "That would be polling. With many controllers and objects it would keep the API server busy with answers that say nothing new." },
+      { text: "It gets a message from kubectl, right after the object was stored", explain: "kubectl talks only to the API server and is finished then. It doesn't know any controllers." },
+      { text: "It reads the new object in etcd, where it is looking for new entries", explain: "Nobody except the API server reads or writes etcd." },
+    ] },
+    { tag: "how", prompt: "A controller lost its connection for 20 minutes. It wants to go on watching from the last <code>resourceVersion</code> it knows, and gets <code>410 Gone</code>. What does it have to do?", options: [
+      { text: "List all objects again, and start a new watch from the list's version", correct: true, explain: "The API server keeps only a short history, by default five minutes. The list brings the current state, and from its version on nothing is missed." },
+      { text: "Wait until the API server has put the missing changes together again", explain: "The old changes are gone for good. 410 means just that: don't ask for them again." },
+      { text: "Add one to the version, and try again until the watch is accepted", explain: "These numbers aren't for calculating. The client may only send back what it has received." },
+      { text: "Start a new watch without a version, and leave out the 20 minutes", explain: "Then it might not notice what was deleted in between, and act on objects that no longer exist. The new list shows what is really there." },
+    ] },
+    { tag: "scenario", prompt: "Two people work on the same ConfigMap. Your <code>kubectl replace -f mine.yml</code> ends with: <pre class='code'>Error from server (Conflict): … the object has been modified; please apply your\nchanges to the latest version and try again</pre> What has happened, and what do you do?", options: [
+      { text: "Someone was faster; read the object again and make your change there", correct: true, explain: "Your file carries the <code>resourceVersion</code> that you read. It is no longer the current one, so the PUT is refused, and the other person's change is safe. Or send only your field, with <code>patch</code> or <code>apply</code>." },
+      { text: "The object is locked; wait until the other person has closed the editor", explain: "Nothing is ever locked. Everybody can read and write; only a write on the basis of an old version is refused." },
+      { text: "The object is locked; delete it and create it again from your file", explain: "There is no lock, and your file doesn't contain the other person's change: it would be lost." },
+      { text: "Your file is out of date; remove the <code>resourceVersion</code> line and repeat", explain: "The replace would then go through, and that is the danger: it writes your old state over the new one. The line protects both of you." },
+    ] },
+    { tag: "why", prompt: "A deleted Namespace has been <code>Terminating</code> for an hour. Why doesn't the API server simply remove it?", options: [
+      { text: "A finalizer is still on it, since something inside can't be deleted", correct: true, explain: "The namespace controller first clears out everything in the Namespace, then takes its finalizer off, and only then does the object go. <code>kubectl describe namespace</code> shows what is left. Often it is an object with a finalizer of its own, whose controller no longer exists." },
+      { text: "A watch is still open on it, since a controller hasn't read the delete yet", explain: "Watches hold nothing back. Whoever misses an event lists again later." },
+      { text: "A Pod still runs in it, since Pods have no limit for shutting down", explain: "They have one, 30 seconds by default, and then they are stopped by force. An hour is something else." },
+      { text: "A copy is still in etcd, since etcd keeps changes for a certain time", explain: "The short history in etcd doesn't make an object visible. It really is still stored, on purpose." },
+    ] },
+    { tag: "how", prompt: "You set the image with <code>kubectl apply --server-side</code>. An autoscaler has set <code>replicas</code>. Your file has no line for <code>replicas</code>. What happens to the number at your next apply?", options: [
+      { text: "It stays: you never owned the field, so your apply doesn't touch it", correct: true, explain: "Server-side apply notes who set which field. If you wrote another number into the file, you would get a conflict that names the other manager." },
+      { text: "It goes back to 1, since missing fields are filled in with the default", explain: "Defaults are filled in when an object is created. On a merge, what you don't mention is left alone." },
+      { text: "It is deleted, since the file is seen as the complete wanted state", explain: "Only a field that you <i>once</i> set and then leave out is removed, and only if nobody else owns it." },
+      { text: "It stays until the autoscaler ends, and then the field belongs to you", explain: "Ownership doesn't pass on by itself. You get it by setting the field." },
+    ] },
+    { tag: "why", prompt: "A user may change Pods, but he can't make a broken Pod look healthy by writing <code>status: Running</code> into it. What prevents that?", options: [
+      { text: "A normal update ignores <code>status</code>; it is written on a path of its own", correct: true, explain: "<code>…/pods/web/status</code> is a subresource with rights of its own, and the kubelet uses it. An update there ignores the <code>spec</code> in turn. So wish and observation stay apart." },
+      { text: "The schema check refuses it, since <code>status</code> isn't a field of a Pod", explain: "<code>status</code> is a field of the Pod, and you see it in every <code>-o yaml</code>. It is even accepted in your file; it just has no effect." },
+      { text: "The kubelet notices it at once and writes the right status over it", explain: "It does write the status regularly, but there is nothing to correct: the false one was never stored." },
+      { text: "The admission control removes it, since every status is checked there", explain: "Admission can look at it, but this rule is built more deeply: into how the resource is stored." },
+    ] },
+    { tag: "notfor", prompt: "A team wants to save the results of its app, 20 MB each, as custom objects through the Kubernetes API, \"since it's a database anyway\". What do you tell them?", options: [
+      { text: "It is made for small objects that describe the cluster, not for app data", correct: true, explain: "etcd takes about 1.5 MiB per request by default, and every large list burdens the server that the whole cluster depends on. Results belong in a database or an object store; the object in the cluster can hold the address." },
+      { text: "It works, as long as they send the data as Protobuf and not as JSON", explain: "Protobuf is smaller, but not by a factor of ten. And custom objects are always stored as JSON." },
+      { text: "It works, as long as they fetch the data with a watch and not with a list", explain: "A watch saves asking again and again. Each event still carries the whole object, and the limit is the same." },
+      { text: "It isn't possible, since only controllers may write to the API server", explain: "Everybody with the rights may write, apps as well. It is the size and the purpose that don't fit." },
+    ] },
+    { tag: "scenario", prompt: "Your script reads a Deployment with <code>curl</code>, adds 1 to <code>replicas</code> and writes the whole object back with PUT. It mostly works, sometimes it ends with 409. A colleague says: \"Then repeat the same PUT until it works.\" Why doesn't that help, and what do you do?",
+      hint: "What is in the body that you send again? And could you do without sending the whole object?",
+      reveal: "<b>Why repeating doesn't help:</b> the body still carries the old <code>resourceVersion</code>. For the API server it stays just as out of date, however often it comes. And that is good: with force it would undo what someone else has written in the meantime.<br><br><b>The right loop:</b> read again, add 1 to the <i>new</i> value, PUT with the new version; on 409 start over from the read. Client libraries have a helper for this.<br><br><b>Is there a simpler way?</b> If you know the target (\"six replicas\"), send only this field with a PATCH: no <code>resourceVersion</code>, no conflict of this kind, and other people's changes stay. For \"one more than now\" you need the loop, since the new value depends on the old one.<br><br><b>And think further:</b> if several writers want to set the same number, the question is who should own it. Server-side apply shows that in <code>managedFields</code>." },
+  ]);
 </script>
 </body>
 </html>

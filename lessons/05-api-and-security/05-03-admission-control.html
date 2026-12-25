@@ -45,6 +45,32 @@
   <p class="lede">RBAC can say "this user may create Deployments". It cannot say "but only with an <code>env</code> label, at most five replicas, and never as root". That is the third gate: <b>admission control</b>.
     It looks <b>inside</b> the object. Mutating admission may change it, validating admission may refuse it, and only what passes both is stored.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say what admission control can do that RBAC can't</li>
+      <li>Put mutation, schema check and validation in order, and give the reason for the order</li>
+      <li>Read a one-line rule in CEL and predict its answer for a given object</li>
+      <li>Choose between a built-in plugin, a policy in the API and a webhook</li>
+      <li>Find out why the Pods of an accepted Deployment never appear</li>
+      <li>Free a cluster that is blocked by a webhook, and keep it from happening again</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-01-api-request-authn.html#gates">05-01</a> the gates of a request and their error messages</li>
+      <li><a href="05-02-rbac.html#authz">05-02</a> what authorization decides, and what it can't see</li>
+      <li><a href="../02-workloads/02-06-deployment-theory.html#parts">02-06</a> Deployment, ReplicaSet and Pod: who creates what</li>
+      <li><a href="../02-workloads/02-05-namespaces.html">02-05</a> quotas and labels of a Namespace</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-admission-controller">admission controller</a>: looks into the object before it is stored</li>
+      <li><a href="#what">mutating</a>: may change the object; <a href="#what">validating</a>: may only say yes or no</li>
+      <li><a href="../glossary.html#term-vap">ValidatingAdmissionPolicy</a>: your own rule, checked inside the API server</li>
+      <li><a href="#policies">policy binding</a>: switches a policy on, and says where</li>
+      <li><a href="../glossary.html#term-cel">CEL</a>: a small language for one-line conditions</li>
+      <li><a href="../glossary.html#term-admission-webhook">admission webhook</a>: the API server asks a service that you run</li>
+      <li><a href="#webhooks">failurePolicy</a>: what happens when there is no answer: <code>Fail</code> or <code>Ignore</code></li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the object you send</span>
     <span class="chip c-controller">changes the object: mutating admission</span>
@@ -327,11 +353,7 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I see what admission would do, without creating anything?</h4><p><code>kubectl apply -f deploy.yml --dry-run=server -o yaml</code>. The request passes authentication, authorization and all of admission, and is then not stored. The output is the object <b>after</b> mutation; a validation refusal is printed as it would be.</p></div>
-    <div class="card"><h4>Why does the stored object differ from my YAML?</h4><p>Defaults from the schema, built-in mutating plugins, your mutating policies and webhooks. <code>kubectl diff -f deploy.yml</code> shows the difference. GitOps tools (lesson <a href="../07-beyond-the-book/07-12-gitops.html">07-12</a>) must be told to ignore fields that admission adds, or they "fix" them forever.</p></div>
     <div class="card"><h4>Where do I look when a create fails?</h4><p>The message names the gate: <code>forbidden: User …</code> = RBAC; <code>… is invalid: spec.…</code> = schema; <code>exceeded quota</code>, <code>violates PodSecurity</code>, <code>ValidatingAdmissionPolicy '…' … denied request</code>, <code>admission webhook "…" denied the request</code> = admission, with the controller's name; <code>failed calling webhook</code> = the webhook did not answer.</p></div>
-    <div class="card"><h4>Does a new policy fix what is already running?</h4><p>No. Admission sees requests, not stored objects. Existing Deployments keep running without the label until someone updates them. To find them, <code>kubectl get</code> with a selector; policy engines and the <code>Audit</code> action help.</p></div>
-    <div class="card"><h4>Why do my Pods not appear, with no error from kubectl?</h4><p>You created a Deployment; that passed. The Pods are created later <b>by the ReplicaSet controller</b>, and admission rejected those requests. The error is in <code>kubectl describe replicaset</code> and in the events, not in your terminal.</p></div>
     <div class="card"><h4>Is admission a security boundary?</h4><p>Yes for what enters through the API. No for someone with <code>system:masters</code>-level power who can delete the policy, and no for things that never pass the API server (a process on a node).</p></div>
   </div>
   <div class="callout">
@@ -339,6 +361,10 @@
     Not for reads. Not retroactive. Not a replacement for RBAC: it runs after it, on requests that were already allowed. Not free: every webhook adds latency and a way for writes to fail.
     And not the place for business logic that reconciles over time: that is a controller (lesson <a href="05-05-api-groups-crds.html">05-05</a>).
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: the label policy on your cluster</h2>
@@ -730,6 +756,85 @@ ${S("sys", "3. or express the rule as a ValidatingAdmissionPolicy: nothing to ke
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Which of these rules needs admission control, because RBAC can't express it?", options: [
+      { text: "Images may only come from the company's own registry", correct: true, explain: "RBAC sees the user, the verb and the resource type, but not what is in the object. The image stands inside, so only admission can check it." },
+      { text: "Only the platform team may create Namespaces", explain: "That is an ordinary RBAC rule: the verb <code>create</code> on <code>namespaces</code>, bound to one group." },
+      { text: "The test team may only read in the Namespace <code>prod</code>", explain: "Who, which action, where: a RoleBinding in <code>prod</code> to a role with <code>get</code>, <code>list</code>, <code>watch</code>." },
+      { text: "The build tool may only update the Deployment <code>web</code>", explain: "RBAC can do this as well: a rule with <code>resourceNames: [\"web\"]</code>." },
+    ] },
+    { tag: "why", prompt: "Why do all mutating controllers run <b>before</b> the validating ones?", options: [
+      { text: "So that the check sees the object just as it will be stored", correct: true, explain: "Mutation may add defaults, labels or a sidecar. If the check came first, nobody would have judged those parts. The schema check stands in between for the same reason." },
+      { text: "So that the validating ones can repair what a mutation has broken", explain: "A validating controller changes nothing. It says yes or no." },
+      { text: "So that refused requests get the missing label before they come back", explain: "A refused request doesn't come back; it ends. With mutation first, many requests aren't refused in the first place." },
+      { text: "So that the slow webhooks are done before the fast plugins begin", explain: "Both kinds of controllers can be webhooks or built in. The order has to do with changing and checking, not with speed." },
+    ] },
+    { tag: "how", prompt: "A cluster has only the <i>validating</i> policy \"every Deployment needs the label <code>env</code>\". You apply a Deployment without it. What happens?", options: [
+      { text: "It is refused, and the message names the policy and what is missing", correct: true, explain: "More than a no is not possible for a validating policy. Add the label, or have a mutating policy add it. <a href='#admit-7'>Step 7</a> shows it." },
+      { text: "It is stored, and the policy adds the label with its default value", explain: "Adding is what a mutating policy does. This one only looks." },
+      { text: "It is stored, and the policy reports the missing label in the events", explain: "That comes close to the action <code>Audit</code>, which lets the object through and writes a note in the audit log. With <code>Deny</code> nothing is stored." },
+      { text: "It waits as <code>Pending</code>, until somebody has added the missing label", explain: "There is no waiting state before the store. The request ends with an error, and the object doesn't exist." },
+    ] },
+    { tag: "how", prompt: "A policy has the expression <code>has(object.metadata.labels) &amp;&amp; 'env' in object.metadata.labels</code>. A Deployment has the labels <code>app: hive</code> and <code>tier: env</code>. What is the answer?", options: [
+      { text: "<code>false</code>, since <code>in</code> looks at the keys, and there is no key <code>env</code>", correct: true, explain: "Here <code>env</code> is only a value. For a certain value you would write <code>object.metadata.labels['tier'] == 'env'</code>." },
+      { text: "<code>true</code>, since <code>in</code> finds the text <code>env</code> in one of the two labels", explain: "<code>in</code> doesn't search the text. It asks whether the map has this key." },
+      { text: "<code>true</code>, since the Deployment has labels, and one yes is enough", explain: "<code>&amp;&amp;</code> means \"and\": both sides must be true. One yes would be enough with <code>||</code>." },
+      { text: "An error, since the expression is only allowed with exactly one label", explain: "The map may have any number of entries. An error would come if the labels were missing and the part with <code>has(…)</code> too." },
+    ] },
+    { tag: "where", prompt: "You create a <code>ValidatingAdmissionPolicy</code>, and nothing changes: Deployments without the label are still accepted, everywhere. What is most likely missing?", options: [
+      { text: "A binding, which switches the policy on and says for which Namespaces", correct: true, explain: "As with roles in RBAC: one object says what, another one says where. Without a binding the policy only lies there." },
+      { text: "A webhook, which runs the expression and sends the answer back", explain: "The expression runs inside the API server. That is the great advantage: there is nothing that could be down." },
+      { text: "A restart of the API server, which reads policies only at its start", explain: "Policies are objects in the API and count after a few seconds. It is the built-in plugins that are switched on with flags at the start." },
+      { text: "A plugin flag, since policies are switched off as long as nobody lists them", explain: "The plugin <code>ValidatingAdmissionPolicy</code> is on by default." },
+    ] },
+    { tag: "scenario", prompt: "On Monday you switch on the policy \"at most five replicas\". The Deployment <code>web</code> has been running with eight for months. What happens to it?", options: [
+      { text: "Nothing now; but its next update is refused as long as it says eight", correct: true, explain: "Admission sees requests, not what is already stored. If the policy covers <code>UPDATE</code>, the trap closes when somebody only wants to change the image. So look for such objects first, and start with <code>Warn</code> and <code>Audit</code>." },
+      { text: "Three Pods are deleted, so that the Deployment fits the policy again", explain: "Nobody changes stored objects. A controller could do such a thing; admission control isn't one." },
+      { text: "It goes on running, and updates are free as well, since it is older", explain: "Admission knows no old rights. Every update is a new request and is checked like any other." },
+      { text: "It is marked as invalid, and its Pods aren't replaced when they die", explain: "There is no such mark. The ReplicaSet goes on creating missing Pods, since this policy looks at Deployments only." },
+    ] },
+    { tag: "scenario", prompt: "A policy refuses all <b>Pods</b> without resource limits. A developer applies a Deployment without them. kubectl prints <code>created</code>, but no Pod ever shows up. Where does he find the reason?", options: [
+      { text: "In the events of the ReplicaSet: its requests for Pods were refused", correct: true, explain: "The Deployment itself was fine for this policy. The Pods are created later by a controller, so the error doesn't reach the terminal: <code>kubectl describe replicaset</code>. If the policy also checks Deployments, he hears about it at once." },
+      { text: "In the logs of the Pods: they start and are stopped by the policy", explain: "No Pod was stored, so there is none that could have logs. Admission works before the store, not on running Pods." },
+      { text: "In the events of the node: the kubelet refuses Pods without limits", explain: "The request never gets as far as a node. It is refused in the API server." },
+      { text: "In the output of <code>kubectl apply</code>, if he runs the same file once more", explain: "He would read <code>unchanged</code>. The Deployment is stored just as he wrote it." },
+    ] },
+    { tag: "how", prompt: "You want to know what the cluster would make of <code>deploy.yml</code>, with all defaults, added labels and refusals, but without creating anything. What do you use?", options: [
+      { text: "<code>kubectl apply -f deploy.yml --dry-run=server -o yaml</code>", correct: true, explain: "The request goes through every gate and isn't stored. You see the object after mutation, or the refusal as it would really come." },
+      { text: "<code>kubectl apply -f deploy.yml --dry-run=client -o yaml</code>", explain: "This one stays on your computer. It knows neither the policies nor the changes of the cluster." },
+      { text: "<code>kubectl get -f deploy.yml -o yaml</code>, before you apply it", explain: "A read shows only what is stored already. And reads skip admission." },
+      { text: "<code>kubectl auth can-i create deployments</code>, in that Namespace", explain: "That only asks authorization. A yes there says nothing about the content." },
+    ] },
+    { tag: "where", prompt: "The rule: \"Every image must carry a valid signature; for that, a key service on the network has to be asked.\" Where do you put this check?", options: [
+      { text: "In a webhook, which can run real code and ask other services", correct: true, explain: "A CEL expression can't open a connection, on purpose. The price: the webhook becomes part of the control plane. So run several replicas, a short timeout, and exceptions for important Namespaces." },
+      { text: "In a ValidatingAdmissionPolicy, since that can never be down", explain: "That is the right place for rules about fields. But this one needs an answer from outside, and an expression can't fetch that." },
+      { text: "In a RoleBinding that only covers the images with a signature", explain: "RBAC doesn't look inside an object and knows nothing about images." },
+      { text: "In the plugin <code>AlwaysPullImages</code>, which asks the registry each time", explain: "It makes sure that the registry checks the right to pull. Whether an image is signed doesn't interest it." },
+    ] },
+    { tag: "scenario", prompt: "Nobody can start Pods any more, in the whole cluster. The events say: <code>failed calling webhook \"pod-policy.example.com\": no endpoints available for service \"policy-webhook\"</code>. The webhook's own Pod is missing, too. How do you get out?", options: [
+      { text: "Delete the webhook's configuration, let its Pod start, then add it again", correct: true, explain: "Its Pod can't start since every new Pod needs the webhook: it has locked itself out. Requests about webhook configurations aren't sent to webhooks, so the delete always works. When you add it again, leave out its own Namespace and <code>kube-system</code>." },
+      { text: "Delete the webhook's ReplicaSet, so that the Deployment starts a new Pod", explain: "A new ReplicaSet also needs new Pods, and these fail on the same lock." },
+      { text: "Raise the webhook's timeout to 30 seconds, so that its Pod gets enough time", explain: "Nobody is too slow here, there is nobody at all. The API server would only wait longer before it says no." },
+      { text: "Give the webhook's ServiceAccount more rights, so that it may start its Pod", explain: "Rights are checked earlier, and this message is about a connection. The ReplicaSet controller creates the Pod anyway." },
+    ] },
+    { tag: "why", prompt: "Two webhooks with <code>failurePolicy</code>. One checks for a security rule, the other adds a nice-to-have label. Which value fits which?", options: [
+      { text: "<code>Fail</code> for the security rule, <code>Ignore</code> for the label", correct: true, explain: "With <code>Fail</code> nothing gets past the check, but if the webhook is down, writes stop. For a label nobody should pay that price: with <code>Ignore</code> it is simply missing for a while." },
+      { text: "<code>Ignore</code> for the security rule, <code>Fail</code> for the label", explain: "Then the check would be off exactly when somebody has brought the webhook down, and a missing label would stop the cluster." },
+      { text: "<code>Fail</code> for both, since a rule that can be skipped is useless", explain: "Safe, but not sensible: every webhook with <code>Fail</code> is one more thing that can stop all writes. Use it only where skipping is worse." },
+      { text: "<code>Ignore</code> for both, since a webhook must never stop a request", explain: "For the label that is right. With a security rule, a silent gap is worse than an error that everybody sees." },
+    ] },
+    { tag: "notfor", prompt: "Which task is admission control <b>not</b> made for?", options: [
+      { text: "Delete test Namespaces that are older than seven days", correct: true, explain: "There is no request that could be checked: time passes and nothing arrives. That is work for a controller or a job that looks again and again." },
+      { text: "Set a default for the memory limit in new Pods", explain: "A typical mutation. The built-in plugin <code>LimitRanger</code> does just that." },
+      { text: "Refuse Services of the type LoadBalancer in the test area", explain: "A validating policy on Services, bound to Namespaces with a certain label." },
+      { text: "Add a helper container to all new Pods of a Namespace", explain: "This is how service meshes bring in their sidecar: with a mutating webhook." },
+    ] },
+    { tag: "scenario", prompt: "Your company wants from now on: \"Every Deployment has the label <code>owner</code>.\" There are 300 Deployments from 20 teams, and about half have no such label. How do you introduce the rule without blocking anybody's work on the first day? Which kind of admission do you use, and which steps?",
+      hint: "What can the policy do apart from refusing? What happens to the 150 old ones? And can the label be filled in automatically?",
+      reveal: "<b>The tool:</b> a ValidatingAdmissionPolicy with an expression such as <code>has(object.metadata.labels) &amp;&amp; 'owner' in object.metadata.labels</code>. No webhook: the rule only looks at a field, so nothing has to be kept running.<br><br><b>Why not mutate:</b> a policy could add a label, but it can't know who the owner is. A made-up value would only hide the gap.<br><br><b>The steps:</b> 1. A binding with <code>validationActions: [Warn, Audit]</code>: everything still works, but whoever applies sees a warning. 2. Look for the old ones yourself, since the policy never sees them: <code>kubectl get deployments -A -l '!owner'</code>. The teams add the label in their YAML. 3. Switch to <code>[Deny]</code> Namespace by Namespace, with a <code>namespaceSelector</code>, first where all is clean. 4. At the end everywhere, without system Namespaces such as <code>kube-system</code>.<br><br><b>Why the old ones matter:</b> they go on running, but once <code>Deny</code> is on, even a small update of them is refused, perhaps at night during an urgent fix." },
+  ]);
 </script>
 </body>
 </html>

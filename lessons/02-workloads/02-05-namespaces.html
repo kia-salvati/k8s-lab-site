@@ -60,6 +60,27 @@
   <p class="lede">A <b>Namespace</b> cuts one cluster into several <b>virtual clusters</b>. The same name can exist once in each. And you can decide for each who may use it, how much it may consume, and which rules hold there.
     It is a soft wall: good for teams that trust each other, <b>not</b> a security boundary.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Predict in which Namespace a command or a file ends up</li>
+      <li>Decide whether a kind of object is in a Namespace or belongs to the whole cluster</li>
+      <li>Say what a Namespace separates, and what still gets through</li>
+      <li>Choose between Namespaces, labels and separate clusters</li>
+      <li>Find a Pod that "has disappeared"</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../01-big-picture/01-06-kubectl-kubeconfig.html#kubeconfig">01-06</a> the kubeconfig, and the context with its default namespace</li>
+      <li><a href="02-03-pod-manifests.html#manifest">02-03</a> <code>metadata</code>, labels, and <code>kubectl apply</code></li>
+      <li><a href="02-01-pod-theory.html#namespaces">02-01</a> the <i>other</i> namespaces, those of the Linux kernel</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-namespace">Namespace</a>: a part of the cluster with its own names and rules</li>
+      <li><b>cluster-scoped</b>: in no Namespace, like a node</li>
+      <li><a href="../glossary.html#term-multi-tenancy">tenant</a>: one of several parties that share a cluster, a team for example</li>
+      <li><b>soft and hard isolation</b>: rules on shared machines, or nothing shared at all</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: the YAML you write</span>
@@ -180,8 +201,6 @@
       No separate control plane. No hiding of cluster-scoped objects (Nodes, PersistentVolumes). Each of these needs something extra; none is on by default.</p></div>
     <div class="card"><h4>Which objects are namespaced?</h4><p>Most: Pods, Services, Deployments, ConfigMaps, Secrets, ServiceAccounts, PersistentVolumeClaims.
       <b>Cluster-scoped</b> (in no Namespace): Nodes, PersistentVolumes, StorageClasses, ClusterRoles, and Namespaces themselves. Ask the cluster: <code>kubectl api-resources</code> (<a href="#hands-on">section 5</a>).</p></div>
-    <div class="card"><h4>When should I not bother?</h4><p>A cluster with a handful of users and one app works fine in a few Namespaces. Do not make a Namespace per version of one app
-      (<code>v1</code>, <code>v2</code>): that is what <b>labels</b> are for. And in production, keep your apps out of <code>default</code>: give each a named home.</p></div>
   </div>
 
   <h3 id="four">The four Namespaces every cluster starts with</h3>
@@ -211,6 +230,10 @@
     Not a security boundary: no protection from a compromised workload. Not a network segment. Not a way to give a customer "their own cluster".
     Not nestable. Not needed to separate two versions of one app. And not a kernel namespace: that word belongs to containers.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 4. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="hands-on">5. Hands-on: the book's commands and files, one by one</h2>
@@ -756,6 +779,91 @@ jump   1/1     ${S("ok", "Running")}   0          1h`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Somebody creates a Namespace <code>shop</code>. What is running in the cluster now that wasn't running before?", options: [
+      { text: "Nothing: a Namespace is only a record, into which objects can be put", correct: true, explain: "The API server stores it in etcd. There is nothing to start, and so it costs nothing. (Only a ServiceAccount named <code>default</code> is created in it, also just a record.)" },
+      { text: "An additional API server, which only answers for this Namespace", explain: "All Namespaces share the one control plane." },
+      { text: "A node of its own, on which the Pods of <code>shop</code> will run", explain: "Pods of all the Namespaces share the nodes." },
+      { text: "A Pod that separates the network of <code>shop</code> from the others", explain: "Nobody separates the network. At first, every Pod can reach every other one, across all Namespaces." },
+    ] },
+    { tag: "how", prompt: "Your context has <code>namespace: test</code>. A file has an object with <code>metadata.namespace: shop</code>. You type <code>kubectl apply -f app.yml</code>, without <code>-n</code>. Where does the object go?", options: [
+      { text: "To <code>shop</code>, because the file is asked before the context", correct: true, explain: "The order: the flag, then the file, then the context, then <code>default</code>. The context only helps out when nobody else says anything." },
+      { text: "To <code>test</code>, because the context holds for all of your commands", explain: "It is only the fallback. The more exact statement is in the file." },
+      { text: "To <code>default</code>, because the file and the context contradict each other", explain: "No compromise is made. The first one in the order wins." },
+      { text: "Nowhere, because kubectl refuses when the two contradict each other", explain: "It does refuse when the <i>flag</i> and the file differ. Between file and context there is no dispute." },
+    ] },
+    { tag: "how", prompt: "You type <code>kubectl apply -f app.yml -n test</code>, and the file says <code>namespace: shop</code>. What happens?", options: [
+      { text: "kubectl refuses, because the flag and the file name different Namespaces", correct: true, explain: "It doesn't guess what you meant. A file <i>without</i> this line goes wherever <code>-n</code> says, today to dev and tomorrow to test." },
+      { text: "The object goes to <code>test</code>, because the flag is stronger than the file", explain: "It is asked first, that's true. But in a contradiction kubectl stops: a production app could end up in the wrong place." },
+      { text: "The object goes to <code>shop</code>, because the file is stronger than the flag", explain: "Then you would be surprised that your <code>-n</code> had no effect. kubectl stops instead." },
+      { text: "The object goes to both, because each of them is a valid destination", explain: "An object is always in exactly one Namespace." },
+    ] },
+    { tag: "what", prompt: "Which of these objects belongs to <b>no</b> Namespace?", options: [
+      { text: "A node", correct: true, explain: "Like PersistentVolumes, StorageClasses, ClusterRoles and the Namespaces themselves, it belongs to the whole cluster. So no Namespace can hide it, and a Namespace's quota doesn't count it." },
+      { text: "A Service", explain: "It is in a Namespace, and so is a Deployment or a Pod." },
+      { text: "A Secret", explain: "It is in a Namespace, and Pods can only use the Secrets of their own." },
+      { text: "A ServiceAccount", explain: "It is in a Namespace. Each one even gets one named <code>default</code> by itself." },
+    ] },
+    { tag: "how", prompt: "A Pod in the Namespace <code>web</code> wants to call the Service <code>api</code> in the Namespace <code>shop</code>. Which name does it use?", options: [
+      { text: "<code>api.shop</code>", correct: true, explain: "The Namespace is a part of the DNS name, in full <code>api.shop.svc.cluster.local</code>." },
+      { text: "<code>api</code>", explain: "This short form means a Service in one's own Namespace, here <code>api</code> in <code>web</code>." },
+      { text: "<code>shop.api</code>", explain: "The other way round: first the Service, then the Namespace." },
+      { text: "<code>api -n shop</code>", explain: "<code>-n</code> is an option of kubectl. A Pod uses a DNS name." },
+    ] },
+    { tag: "why", prompt: "Two teams both want a Service named <code>api</code> in the same cluster. Why does that work with Namespaces?", options: [
+      { text: "A name only has to be unique within its Namespace", correct: true, explain: "The Namespace is part of the object's address: <code>/api/v1/namespaces/shop/services/api</code>. Without Namespaces, the second apply would overwrite the first one." },
+      { text: "A name may be used twice if the labels are different", explain: "Labels don't help here. In one Namespace, kind and name decide." },
+      { text: "A name gets a random ending if it is already taken", explain: "This happens with the Pods of a Deployment, because the controller makes up their names. Yours stay as they are." },
+      { text: "A name is only a hint, and the UID decides in the end", explain: "The UID is unique, but kubectl and DNS work with the name." },
+    ] },
+    { tag: "where", prompt: "You look for the Pods of the cluster's DNS server. Where are they?", options: [
+      { text: "In <code>kube-system</code>, together with other parts of the cluster itself", correct: true, explain: "kube-proxy and the network plugin are there too. Don't put your own apps there, and don't delete anything there." },
+      { text: "In <code>default</code>, because nobody named another Namespace for them", explain: "<code>default</code> is the place for <i>your</i> objects without a Namespace. In a new cluster it is almost empty." },
+      { text: "In <code>kube-public</code>, because all the Pods must be able to reach them", explain: "They can be reached from anywhere, whatever Namespace they are in. <code>kube-public</code> holds a little information that everybody may read." },
+      { text: "In <code>kube-node-lease</code>, because one of them runs on every node", explain: "There are the heartbeats of the nodes, one small Lease object for each, and no Pods." },
+    ] },
+    { tag: "how", prompt: "By mistake, a Pod in the Namespace <code>test</code> has <code>http://payment.prod:8080</code> in its settings. Nobody has set up any extra rules in the cluster. What happens to its calls?", options: [
+      { text: "They arrive at the payment app in <code>prod</code>, and it answers them", correct: true, explain: "A Namespace doesn't stop any traffic: by default every Pod can call every Pod. Only a NetworkPolicy closes this way (Module 07)." },
+      { text: "They fail, since the DNS in <code>test</code> only knows the names of <code>test</code>", explain: "There is one DNS for the whole cluster. The short name <code>payment</code> would mean the one in <code>test</code>, but here the Namespace is part of the name." },
+      { text: "They fail, since each Namespace has a Pod network of its own", explain: "All Namespaces share one Pod network, just as they share the nodes and the control plane." },
+      { text: "They are refused, since the Pod has no permission in <code>prod</code>", explain: "Permissions (RBAC) hold for requests to the API server: who may read or change objects. The traffic between Pods doesn't pass there." },
+    ] },
+    { tag: "notfor", prompt: "A hosting company wants to give each customer a Namespace on one common cluster. The customers don't know each other, and may run any code. What do you advise?", options: [
+      { text: "Clusters of their own, because Pods from all Namespaces share nodes and kernels", correct: true, explain: "A Namespace is a soft wall. If hostile code breaks out of its container, it sits next to the other customers. The usual tenants are teams of one company." },
+      { text: "Namespaces with long random names, because nobody can guess those", explain: "All the nodes and kernels are still shared. And a hidden name is no protection." },
+      { text: "Namespaces with a quota for each, because no customer can harm another then", explain: "Quotas prevent that one takes up all the resources. They don't stop an attack." },
+      { text: "Namespaces inside a parent Namespace for each customer, because this separates twice", explain: "Namespaces can't be nested. And more names wouldn't give more walls." },
+    ] },
+    { tag: "notfor", prompt: "A team runs versions 1 and 2 of its app side by side for a week, and creates the Namespaces <code>shop-v1</code> and <code>shop-v2</code>. Why is something else usually better?", options: [
+      { text: "Labels are enough, and with them one Service can reach both versions", correct: true, explain: "A selector only sees Pods in its own Namespace. Namespaces are for teams, environments or apps: things that need their own rules. A small cluster gets by with a few of them. Only <code>default</code> should stay free of your apps in production: give each a home with a name." },
+      { text: "Namespaces can't be deleted again, and so a new one remains every week", explain: "They can be deleted, and with everything in them at that." },
+      { text: "Version 2 can't be started, because its Pods have the same names", explain: "Precisely with two Namespaces that would be no problem." },
+      { text: "Two clusters are the right way, because two versions mustn't meet", explain: "That would be a lot of effort. In every rolling update two versions run side by side." },
+    ] },
+    { tag: "how", prompt: "The project is over, and somebody types <code>kubectl delete ns shop</code>. What is gone afterwards?", options: [
+      { text: "The Namespace with everything in it: Deployments, Pods, Services, Secrets", correct: true, explain: "One command, and no question for each object. That's practical for tidying up, and dangerous with a typo: check the name and the context first." },
+      { text: "The Namespace alone: the objects in it move to <code>default</code> and go on running", explain: "No object can change its Namespace, because it is a part of its address. They are deleted along with it." },
+      { text: "The Pods alone: Deployments and Services wait until <code>shop</code> exists again", explain: "Nothing waits. If you create <code>shop</code> again, it is empty, and you apply your files once more." },
+      { text: "Nothing for now: a Namespace has to be empty before it can be deleted", explain: "Many people expect that from folders. Here the delete is accepted at once, and Kubernetes clears it out itself." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl apply -f app.yml</code> says <code>pod/web created</code>. Right after it, <code>kubectl get pods</code> says <code>No resources found in default namespace.</code> What is most likely?", options: [
+      { text: "The file names another Namespace, and you are looking in <code>default</code>", correct: true, explain: "Nothing is broken. <code>kubectl get pods -A</code> shows all of them, and <code>-n</code> the right one. It is the most frequent stumble with Namespaces (<a href='#ns-5'>steps 5</a> and <a href='#ns-6'>6</a>)." },
+      { text: "The Pod is still <code>Pending</code>, and it only appears once it is running", explain: "A stored Pod is listed at once, whatever its status." },
+      { text: "The Pod has crashed, and was removed again by Kubernetes", explain: "A crashed Pod stays in the list, with <code>RESTARTS</code> and a status." },
+      { text: "The API server refused the Pod after kubectl had already answered", explain: "<code>created</code> is the answer of the API server, and it comes after storing." },
+    ] },
+    { tag: "scenario", prompt: "A Service <code>the-bus</code> in <code>shield</code> selects <code>env: marvel</code>. The Pod with this label is <code>Running</code> and works well, but the Service has no endpoints. In <code>app.yml</code> each object has <code>namespace: shield</code>, only the Pod doesn't. What is going on?", options: [
+      { text: "The Pod is in another Namespace, and a selector only sees its own one", correct: true, explain: "It went to wherever the context pointed, probably <code>default</code>. Delete it there, put the line into the file and apply again." },
+      { text: "The Pod is in <code>shield</code> as well, but the label is already used by the Namespace", explain: "Labels may occur as often as you like. That the Namespace has the same one means nothing." },
+      { text: "The Pod got a random Namespace, and it changes with each apply", explain: "It isn't random: flag, file, context, <code>default</code>." },
+      { text: "The Pod needs the full name of the Service in a label, in order to be found", explain: "The Service looks for Pods, not the other way round. It only compares its selector with their labels." },
+    ] },
+    { tag: "scenario", prompt: "A company with three teams (web, payment, reports) shares one cluster, so far all in <code>default</code>. Last week a load test by reports slowed down payment, and somebody deleted a foreign Deployment by mistake. What do Namespaces solve here? What do they <b>not</b> solve by themselves, and what do you have to add?",
+      hint: "Go through the incidents: which rule would have prevented each? Is it there automatically with a Namespace?",
+      reveal: "<b>One Namespace for each team</b> gives them names of their own, a clear list in <code>get pods</code>, and a place where rules can be attached. But the rules don't come by themselves:<br><br><b>The load test:</b> all Pods still share the nodes. A <i>ResourceQuota</i> limits what the Namespace of reports may use, and a <i>LimitRange</i> gives Pods default values.<br><br><b>The deleted Deployment:</b> as long as everybody is an admin, everybody can still delete everything. With <i>RBAC</i>, each team may only change objects in its own Namespace.<br><br><b>And the network:</b> each Pod can still call each Pod in every Namespace. For payment a <i>NetworkPolicy</i> is worthwhile.<br><br>This is a good soft separation for teams that trust each other. For tenants who might attack each other it isn't enough. (Looking ahead: these four rules have their lessons in Modules 05 and 07.)" },
+  ]);
 
   /* ── One picture ── */
   K8sLab.onePicture($("one-picture-figure"), "02-05");

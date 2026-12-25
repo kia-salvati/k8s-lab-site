@@ -41,6 +41,29 @@
   <p class="lede">An app calls another app by a short name: <code>cer</code>. Nobody told it an IP address. Kubernetes <b>registered</b> that name when the Service was created, and <b>resolves</b> it whenever a container asks.
     This lesson follows both halves, down to the kernel rule that turns a virtual IP into a real Pod.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say who registers a Service's name, and who looks it up</li>
+      <li>Read <code>/etc/resolv.conf</code> of a container line by line</li>
+      <li>Work out which names are asked for a short name, and in which order</li>
+      <li>Follow a packet from the ClusterIP to the Pod</li>
+      <li>Conclude from "by IP it works, by name it doesn't" where the fault is</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="03-01-service-theory.html#front-back">03-01</a> Service, ClusterIP and EndpointSlice</li>
+      <li><a href="03-01-service-theory.html#kube-proxy">03-01</a> kube-proxy's rules in the kernel</li>
+      <li><a href="../02-workloads/02-05-namespaces.html#four">02-05</a> the Namespace <code>kube-system</code></li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-service-discovery">service discovery</a>: finding out the address for a name</li>
+      <li><a href="../glossary.html#term-service-registration">service registration</a>: a new Service gets into the phone book</li>
+      <li><a href="../glossary.html#term-cluster-dns">cluster DNS</a>: the DNS server in the cluster, usually CoreDNS behind the Service <code>kube-dns</code></li>
+      <li><a href="../glossary.html#term-ndots">search list and <code>ndots</code></a>: what is appended to a short name, and when</li>
+      <li><a href="../glossary.html#term-dnspolicy">dnsPolicy</a>: where a Pod gets its DNS settings from</li>
+      <li><a href="../glossary.html#term-fqdn">FQDN</a>: the complete name, such as <code>cer.default.svc.cluster.local</code></li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-svcnet">the Service: its name and ClusterIP</span>
     <span class="chip c-podnet">Pod IPs</span>
@@ -230,11 +253,6 @@ kube-dns   ClusterIP   10.96.0.10   53/UDP,53/TCP,9153/TCP   13d</span></pre>
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does the DNS query itself get there?</h4><p>The nameserver address is a ClusterIP too. The query to <code>10.96.0.10:53</code> takes the same path as any Service traffic: default gateway, node kernel, kube-proxy's rule, a CoreDNS Pod.</p></div>
-    <div class="card"><h4>What about names outside the cluster?</h4><p>CoreDNS answers names under the cluster domain itself and <b>forwards</b> everything else to the upstream resolvers of the node it runs on. So <code>www.example.com</code> works from a Pod, after the search list has been tried in vain.</p></div>
-    <div class="card"><h4>Why does the answer never change?</h4><p>The record points at the ClusterIP, which is fixed for the Service's life. Pods come and go behind it without any DNS update. That is why caching these answers is harmless, and why the Pod churn of lesson <a href="03-01-service-theory.html">03-01</a> never reaches clients.</p></div>
-    <div class="card"><h4>Where could an app cache go wrong?</h4><p>With <b>headless</b> Services: their records are Pod IPs, which do change. A client that caches those forever talks to dead Pods. Respect the record's lifetime (a few seconds: the CoreDNS plugin's default is 5, kubeadm's configuration sets 30).</p></div>
-    <div class="card"><h4>Why not environment variables?</h4><p>They are frozen when the container starts: a Service created later is missing, and a Service recreated with a new IP is stale. DNS is looked up at the moment of use.</p></div>
     <div class="card"><h4>Is DNS a single point of failure?</h4><p>It is a shared dependency of everything. Hence two or more CoreDNS Pods, on different nodes when possible; large clusters add a DNS cache on every node (NodeLocal DNSCache). Scene steps 10 and 11 show what losing it looks like.</p></div>
   </div>
   <div class="callout">
@@ -242,6 +260,10 @@ kube-dns   ClusterIP   10.96.0.10   53/UDP,53/TCP,9153/TCP   13d</span></pre>
     Not the internet's DNS and not visible from outside: only Pods can ask it. Not a load balancer: for a normal Service it returns one fixed IP; the balancing happens in the kernel rules. Not a health checker: the name of a Service with zero Pods still resolves.
     Not where your public hostnames live (that is your DNS provider, lessons <a href="03-03-ingress-theory.html">03-03</a> to <a href="03-05-gateway-api.html">03-05</a>). And not access control: any Pod may look up any Service in any Namespace.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: watch a name being registered and resolved</h2>
@@ -630,6 +652,79 @@ Address: ${S("svc", CIP)}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "You create a Service <code>cart</code>. What do you have to do so that other apps can find it by its name?", options: [
+      { text: "Nothing more: the cluster DNS watches the API server and enters it by itself", correct: true, explain: "Your part was choosing the name. The API server gave it an IP, and CoreDNS made the records. Delete the Service, and they are gone." },
+      { text: "Report it to CoreDNS, by adding a line to its configuration", explain: "That is how it is with a classic DNS server. Here new Services are noticed automatically." },
+      { text: "Start a small program in the app that registers its name at the start", explain: "Some other systems work like this. In Kubernetes the app knows nothing about it." },
+      { text: "Restart the other apps, so that they get to know the new name", explain: "They ask at the moment when they need the name. Only the old <i>environment variables</i> are frozen when a container starts." },
+    ] },
+    { tag: "where", prompt: "A container asks for the name <code>cart</code>. How does it know which DNS server to ask?", options: [
+      { text: "From <code>/etc/resolv.conf</code>, which the kubelet has written for the container", correct: true, explain: "<code>nameserver</code> is there with the ClusterIP of the Service <code>kube-dns</code>, usually 10.96.0.10. So even the question itself takes the road of all Service traffic: through the node's kernel to a CoreDNS Pod." },
+      { text: "From the image, in which the address was entered during the build", explain: "An image doesn't know in which cluster it will run." },
+      { text: "From the Service, which announces its address to all the containers", explain: "A Service announces nothing. It is only a record." },
+      { text: "From the node's DNS settings, which are used in every container", explain: "That is so only with <code>dnsPolicy: Default</code>, which isn't the default in spite of its name. Such a Pod finds no Services." },
+    ] },
+    { tag: "how", prompt: "In a Pod of the Namespace <code>shop</code>, an app asks for <code>cart</code>. Its <code>resolv.conf</code> has <code>search shop.svc.cluster.local svc.cluster.local cluster.local</code>. Which name is asked for first?", options: [
+      { text: "<code>cart.shop.svc.cluster.local</code>", correct: true, explain: "Fewer than 5 dots, so the search list comes first, from left to right. And its first entry is the Pod's own Namespace." },
+      { text: "<code>cart</code>", explain: "The name as it was written comes last, when all search domains have failed." },
+      { text: "<code>cart.svc.cluster.local</code>", explain: "This is the second attempt. It would only be needed if there were no <code>cart</code> in <code>shop</code>." },
+      { text: "<code>cart.default.svc.cluster.local</code>", explain: "<code>default</code> isn't in this list. The own Namespace is inserted, whatever it is called." },
+    ] },
+    { tag: "how", prompt: "From the same Pod, the app asks for <code>www.example.com</code>. How many names are asked for until there is an answer?", options: [
+      { text: "4: three with a search domain, then the name as it was written", correct: true, explain: "Two dots are fewer than five. The three fail, then CoreDNS passes the real name on to the outside. A dot at the end, or a smaller <code>ndots</code>, saves the detours." },
+      { text: "1: it is obviously a name on the internet", explain: "The resolver doesn't guess. It counts dots." },
+      { text: "3: one for each of the search domains, and the last one finds it", explain: "No search domain makes a real name of it. The name as written follows as the fourth." },
+      { text: "5: one for each dot that <code>ndots:5</code> asks for", explain: "The 5 is a threshold for the dots in the name and not a number of attempts." },
+    ] },
+    { tag: "why", prompt: "CoreDNS returns the ClusterIP for <code>cart</code>, not the IPs of the Pods. What is the advantage?", options: [
+      { text: "The answer stays right, however often the Pods are replaced", correct: true, explain: "Therefore it does no harm if an app remembers it. The changing part is handled by the rules on the nodes." },
+      { text: "The answer is faster, because Pod IPs would have to be asked from each node", explain: "CoreDNS has all the records in its memory, for headless Services the Pod IPs, too." },
+      { text: "The answer is secret, so that nobody can call a Pod directly", explain: "Every Pod may call every other one, if it knows its IP." },
+      { text: "The answer is shorter, because a DNS record holds only one address", explain: "A name can have many addresses. That is just how a headless Service works." },
+    ] },
+    { tag: "where", prompt: "An app connects to the ClusterIP 10.96.200.217. No machine has this address. Where is the packet given its real destination?", options: [
+      { text: "In the kernel of the node on which the sender runs", correct: true, explain: "The container sends it to its default gateway, the node. There a rule by kube-proxy swaps the ClusterIP for the IP of a healthy Pod." },
+      { text: "In CoreDNS, which passes on the packet to a Pod", explain: "CoreDNS answered the question about the name. It never sees the app's packets." },
+      { text: "In the kube-proxy process, through which all the packets flow", explain: "It only <i>writes</i> the rules. The kernel does the work. If the process stops for a while, the rules remain." },
+      { text: "In the control plane, which keeps the list of the Pods", explain: "It isn't in the path of the traffic." },
+    ] },
+    { tag: "notfor", prompt: "An app uses a <b>headless</b> Service and looks up the name only once, at its start. After an update of the other side it finds nobody. Why is remembering forever <b>not</b> a good idea here?", options: [
+      { text: "Here the answer is a list of Pod IPs, and these change", correct: true, explain: "With a normal Service, the remembered ClusterIP would stay right. Here the app should look again after the lifetime of the record, a few seconds (CoreDNS uses 5 by default, kubeadm sets 30)." },
+      { text: "Here the answer comes from the internet, and it is only valid for a short time", explain: "The name belongs to the cluster, and CoreDNS answers it itself." },
+      { text: "Here the answer is empty, as long as no Pod has asked twice", explain: "It contains all the Pods that are ready, at the first question already." },
+      { text: "Here the answer is the ClusterIP, and it changes with each update", explain: "A headless Service has no ClusterIP. And a normal one keeps its own." },
+    ] },
+    { tag: "why", prompt: "Kubernetes also gives each container environment variables such as <code>CART_SERVICE_HOST</code>. Why do people use DNS nevertheless?", options: [
+      { text: "The variables are frozen at the start, so later Services are missing", correct: true, explain: "And if a Service is created again with another IP, they are out of date. DNS is asked at the moment of use." },
+      { text: "The variables are only visible to root, so most apps can't read them", explain: "Every process reads its own environment." },
+      { text: "The variables hold the name but not the address, so DNS is needed anyway", explain: "They do hold the address and the port." },
+      { text: "The variables cost memory on each node, so they were removed", explain: "They still exist. In a cluster with very many Services one can switch them off." },
+    ] },
+    { tag: "how", prompt: "A client wants to learn not only the address of <code>cart</code> from the DNS, but also the number of its port named <code>http</code>. What does it ask for?", options: [
+      { text: "The SRV record <code>_http._tcp.cart.shop.svc.cluster.local</code>", correct: true, explain: "There is one for each <i>named</i> port of a Service. It answers with port number and name." },
+      { text: "The A record <code>cart.shop.svc.cluster.local:http</code>", explain: "An A record only gives an IPv4 address. Ports have no place in it." },
+      { text: "The CNAME record <code>http.cart.shop.svc.cluster.local</code>", explain: "CNAME is an alias for another name, used by Services of the type <code>ExternalName</code>." },
+      { text: "The AAAA record <code>_http.cart.shop.svc.cluster.local</code>", explain: "AAAA is the same as A, for IPv6 addresses." },
+    ] },
+    { tag: "scenario", prompt: "In the whole cluster apps report <code>temporary failure in name resolution</code>. A colleague tries it: <code>wget 10.96.200.217:8080</code> (the ClusterIP of <code>cer</code>) works, <code>wget cer:8080</code> doesn't. Where do you look?", options: [
+      { text: "At the CoreDNS Pods in <code>kube-system</code>, and the endpoints of <code>kube-dns</code>", correct: true, explain: "Services and network are fine: by IP it works. Only the step from the name to the IP is broken, and for everybody at once (<a href='#discover-10'>step 10</a>)." },
+      { text: "At the Service <code>cer</code>, whose selector probably finds no Pods", explain: "Then it wouldn't work by IP either. And only this one app would be affected." },
+      { text: "At kube-proxy on the nodes, which has probably lost its rules", explain: "The access by ClusterIP proves that the rules are there." },
+      { text: "At the DNS provider of the company, where the entry has probably expired", explain: "Names in the cluster have nothing to do with it. <code>cer</code> is only known inside." },
+    ] },
+    { tag: "scenario", prompt: "A monitoring agent runs with <code>hostNetwork: true</code>. It should send its data to <code>metrics.monitoring</code>, but reports: unknown host. All the other Pods can resolve the name. In its <code>resolv.conf</code> there is the DNS server of the company. What helps?", options: [
+      { text: "<code>dnsPolicy: ClusterFirstWithHostNet</code> in the Pod", correct: true, explain: "With <code>hostNetwork</code>, the usual <code>ClusterFirst</code> silently falls back to the settings of the node, and that knows no Services." },
+      { text: "<code>dnsPolicy: Default</code> in the Pod", explain: "That is just what it effectively has now: like the node. In spite of the name it isn't the normal case." },
+      { text: "The full name <code>metrics.monitoring.svc.cluster.local</code>", explain: "The company's DNS server doesn't know this one either. The wrong server is being asked." },
+      { text: "A line for <code>metrics.monitoring</code> in the company's DNS", explain: "It could be made to work, but it would break as soon as the Service gets another IP. And the DNS outside knows nothing of the cluster." },
+    ] },
+    { tag: "scenario", prompt: "An app calls an API on the internet a thousand times per second, and each call looks up its name again. CoreDNS is under heavy load, and in its log you see many questions for <code>api.example.com.shop.svc.cluster.local</code> with the answer NXDOMAIN. Explain where they come from, and name at least two remedies.",
+      hint: "How many dots does the name have? What does the resolver do with it? Who could ask less often?",
+      reveal: "<b>Where from:</b> <code>api.example.com</code> has two dots, fewer than <code>ndots:5</code>. So the resolver first appends each search domain in turn: three questions that can only fail. Then comes the real name, which CoreDNS passes on to the outside. Each call costs four questions instead of one (with IPv6 even twice as many).<br><br><b>Remedies:</b><br>· Write the name with a dot at the end, <code>api.example.com.</code>, if the app accepts it: then nothing is appended.<br>· Set <code>ndots</code> to 2 for this Pod, with <code>dnsConfig</code>. Then a name with two dots is tried as written first, and <code>cart</code> or <code>cart.shop</code> still work.<br>· Keep connections open or remember the answer for its lifetime, instead of asking anew at every call.<br>· In large clusters: a DNS cache on each node." },
+  ]);
 </script>
 </body>
 </html>

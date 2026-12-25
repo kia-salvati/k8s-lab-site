@@ -45,6 +45,33 @@
   <p class="lede">Everything in Kubernetes happens through one door: the API server. Every request that knocks on it, from you, from a Pod or from a kubelet, passes the same gates in the same order:
     <b>TLS</b>, <b>authentication</b>, <b>authorization</b>, <b>admission</b>. Only then is anything written. This lesson follows one request through all of them, then opens the first two: the encrypted connection, and "who are you?".</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the gates of an API request in order, and the question each of them asks</li>
+      <li>Tell from the answer (a TLS error, 401, 403, a named policy) which gate said no</li>
+      <li>Read a user's name and groups from a certificate or a token</li>
+      <li>Say which credential fits people, which fits Pods, and why</li>
+      <li>Explain what limits a stolen ServiceAccount token, and when to leave it out</li>
+      <li>Find out who you are for the cluster, whatever your kubeconfig calls you</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../01-big-picture/01-06-kubectl-kubeconfig.html#kubeconfig">01-06</a> the kubeconfig: clusters, users, contexts</li>
+      <li><a href="../01-big-picture/01-02-architecture.html#control-plane">01-02</a> the API server and etcd</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html#what">04-04</a> base64 and Secrets; <a href="../04-state-and-config/04-04-secrets.html#questions">projected volumes</a></li>
+      <li><a href="../02-workloads/02-05-namespaces.html">02-05</a> Namespaces</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-authentication">authentication</a>: who are you? Turns a credential into a name and groups</li>
+      <li><a href="../glossary.html#term-tls">TLS</a>: encrypts the connection and proves that the server is real</li>
+      <li><a href="../glossary.html#term-certificate-authority">certificate authority (CA)</a>: signs certificates; who trusts it trusts them</li>
+      <li><a href="../glossary.html#term-client-certificate">client certificate</a>: proves who you are in the TLS handshake</li>
+      <li><a href="#authenticators">bearer token</a>: a text that makes whoever carries it the user</li>
+      <li><a href="../glossary.html#term-serviceaccount">ServiceAccount</a>: the identity of Pods</li>
+      <li><a href="../glossary.html#term-serviceaccount-token">ServiceAccount token</a>: signed, bound to the Pod, renewed by the kubelet</li>
+      <li><a href="../glossary.html#term-oidc">OIDC</a>: people log in at the company's own identity provider</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the request, the object you ask for</span>
     <span class="chip c-actual">actual state: accepted and stored</span>
@@ -298,18 +325,18 @@
   <!-- ─────────────────────────────── 9 -->
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I see who the cluster thinks I am?</h4><p><code>kubectl auth whoami</code> (stable since Kubernetes 1.28). It asks the API server and prints the username, groups and extra attributes that authentication produced. The kubeconfig's user name is not it.</p></div>
-    <div class="card"><h4>Why 401 here and 403 there?</h4><p>A credential that is <b>presented and wrong</b> (expired certificate, bad token) is a 401. <b>No</b> credential makes you <code>system:anonymous</code>, which passes authentication and then fails authorization: 403.</p></div>
     <div class="card"><h4>Where do kubelets and controllers get identities?</h4><p>Client certificates made by kubeadm: a kubelet is <code>system:node:&lt;node name&gt;</code> in the group <code>system:nodes</code>; the scheduler is <code>system:kube-scheduler</code>; the controller manager <code>system:kube-controller-manager</code>. The same gates apply to them.</p></div>
     <div class="card"><h4>How do I add a human user without an identity provider?</h4><p>Create a private key and a certificate signing request with the wanted <code>CN</code> and <code>O</code>, submit it as a <code>CertificateSigningRequest</code> object, approve it (<code>kubectl certificate approve</code>), and put the signed certificate into a kubeconfig. Fine for a lab; no revocation in real life.</p></div>
-    <div class="card"><h4>Is the token inside a Pod dangerous?</h4><p>It is a credential: whoever reads it from the container is that ServiceAccount <b>for as long as the Pod exists</b>, up to a year on a default cluster (<a href="#token-lifetime">not one hour</a>). Its power is exactly what RBAC granted the ServiceAccount, so grant little, and switch the mount off where the app never calls the API.</p></div>
-    <div class="card"><h4>What does the API server do when its own gates are slow or down?</h4><p>Authentication by certificate or ServiceAccount token needs nothing outside the API server. Webhook authentication and admission webhooks do: if they are down, requests fail. Scene steps 13 and 14 show that.</p></div>
   </div>
   <div class="callout">
     <strong>What authentication is NOT</strong>
     Not authorization: it never says "allowed". Not a user directory: Kubernetes stores no people. Not revocable for certificates. Not optional: there is no trusted "inside" of the cluster, a Pod's request passes the same gates as yours.
     And TLS is not authentication of the client unless a client certificate is used: with <code>curl -k</code> and a token, TLS only hides the token.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 9. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="hands-on">10. Hands-on: look at your own credentials</h2>
@@ -780,6 +807,85 @@ ${S("sys", "or use a ValidatingAdmissionPolicy: it runs inside the API server")}
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "<code>kubectl apply</code> creates a Deployment. A policy adds a label to it, another one only checks that this label is there. In which order does the API server work?", options: [
+      { text: "Who are you, may you, add the label, check the form, check the label", correct: true, explain: "Authentication, authorization, mutating admission, schema validation, validating admission, and then etcd. Changes come before checks, so the checks see the final object." },
+      { text: "May you, who are you, check the form, add the label, check the label", explain: "Nobody can look up rights before the name is known. And if the form were checked before the change, a policy could make the object invalid afterwards." },
+      { text: "Who are you, add the label, may you, check the label, check the form", explain: "Admission would work for people who aren't allowed to do anything. Whoever has no right is turned away before any policy looks at the object." },
+      { text: "Who are you, may you, check the label, add the label, check the form", explain: "Then the check would refuse every Deployment without the label, before the other policy could add it." },
+    ] },
+    { tag: "where", prompt: "You run <code>kubectl get pods</code>. Which of these does the request <b>not</b> go through?", options: [
+      { text: "Admission control", correct: true, explain: "Admission only looks at requests that change something. Reading ends after authorization, so a policy can't hide an object from a reader: that is what rights are for." },
+      { text: "Authentication", explain: "Every request needs an identity, a read just as a write. The API server has no \"inside\" where that isn't asked." },
+      { text: "Authorization", explain: "Reading is a right of its own: the verbs <code>get</code>, <code>list</code> and <code>watch</code>. Without it, 403." },
+      { text: "The TLS connection", explain: "It comes before everything else, whatever the request wants. Otherwise anybody on the way could read the answer." },
+    ] },
+    { tag: "scenario", prompt: "A colleague sends you this and asks for \"more rights\": <pre class='code'>$ kubectl get pods\nerror: You must be logged in to the server (Unauthorized)</pre> What do you tell him?", options: [
+      { text: "Rights don't help here: the cluster doesn't accept his credential at all", correct: true, explain: "This is a 401: a credential was shown, and nobody accepted it, most often because the certificate or the token has expired. He needs a new one. His rights haven't been looked at yet." },
+      { text: "He needs a RoleBinding with the right to <code>list</code> Pods in this Namespace", explain: "This helps with a 403, and there the message names him: <code>User \"…\" cannot list resource \"pods\"</code>. A 401 has no name in it." },
+      { text: "He should add his user to the list of users that is kept in the cluster", explain: "There is no such list. Kubernetes stores no people; a user is only a name inside a credential that the cluster trusts." },
+      { text: "He has to log in without a credential first, and then as his own user", explain: "Without a credential he would be <code>system:anonymous</code>, and that one may do almost nothing. There is no login in two steps." },
+    ] },
+    { tag: "how", prompt: "You send a request with <code>curl</code> and no credential at all. Another one carries a made-up token. What do the two get?", options: [
+      { text: "403 without a credential, 401 with the made-up token", correct: true, explain: "Without one you are <code>system:anonymous</code> and pass authentication, but authorization refuses you. A credential that is shown and wrong is never treated like none: 401. Try both in <a href='#authenticators'>the chain</a>." },
+      { text: "401 without a credential, 403 with the made-up token", explain: "That sounds natural, but it is the other way round. A made-up token gives no name, so nobody could look for its rights." },
+      { text: "401 in both cases, since nobody has proven who he is", explain: "That would be right with <code>--anonymous-auth=false</code>. By default, showing nothing gives a name too: <code>system:anonymous</code>." },
+      { text: "403 in both cases, since neither of the two has rights", explain: "The made-up token never gets as far as the rights. Its request ends one gate earlier." },
+    ] },
+    { tag: "what", prompt: "In the kubeconfig the user entry is called <code>my-admin</code>. Its certificate has the subject <code>O=ops-team, CN=maria</code>. Who are you for the cluster?", options: [
+      { text: "The user <code>maria</code> in the group <code>ops-team</code>", correct: true, explain: "CN is the name, each O is a group. The API server adds <code>system:authenticated</code>. Check it with <code>kubectl auth whoami</code>." },
+      { text: "The user <code>my-admin</code> in the group <code>ops-team</code>", explain: "<code>my-admin</code> is a label in your own file, there for the contexts. It is never sent to the cluster." },
+      { text: "The user <code>ops-team</code> in the group <code>maria</code>", explain: "Just swapped: O stands for organization, and that becomes the group." },
+      { text: "The user <code>maria</code>, with no group at all", explain: "The O in the certificate is a group. That is how rights can be given to a whole team at once." },
+    ] },
+    { tag: "why", prompt: "A laptop with a kubeconfig is stolen. It holds a client certificate that is valid for another ten months. Why is that worse than a stolen OIDC token?", options: [
+      { text: "A certificate can't be taken back; the token ends by itself within minutes", correct: true, explain: "Kubernetes doesn't check lists of revoked certificates. Until it expires, you can only take away the rights of that name, or replace the CA. So people should log in with short-lived tokens, and certificates stay for machines and emergencies." },
+      { text: "A certificate holds the cluster's CA key; the token holds only a user's name", explain: "The file holds the CA's <i>certificate</i>, which is public, and the user's own key. The key of the CA stays on the control plane, and it must." },
+      { text: "A certificate skips authorization; the token has to go through all the gates", explain: "Both only prove an identity. What the name may do is decided afterwards in the same way. (Only the group <code>system:masters</code> skips that.)" },
+      { text: "A certificate works on every cluster; the token works on a single one", explain: "It works where its CA is trusted, so normally on one cluster too." },
+    ] },
+    { tag: "what", prompt: "A company with 200 developers sets up a cluster. How do they get in, so that somebody who leaves the company loses access soon?", options: [
+      { text: "Through OIDC: they log in with the company account and get short tokens", correct: true, explain: "The provider signs a token for some minutes, the API server only checks the signature. If the account is closed, no new token comes. The groups of the company can be used for the rights as well." },
+      { text: "Through client certificates: one is issued for each person, for a year", explain: "Then a former colleague may keep his access for months, since a certificate can't be taken back. For a lab this way is fine." },
+      { text: "Through ServiceAccounts: one is created for each person, with a token", explain: "They are meant for Pods. You would have to create, hand out and delete 200 of them by hand, next to the accounts that already exist." },
+      { text: "Through a shared admin kubeconfig: it is replaced whenever somebody goes", explain: "Nobody could tell any more who did what, and all would have full rights. And the old certificate goes on working after the change." },
+    ] },
+    { tag: "how", prompt: "A Pod that names no ServiceAccount calls the API server. As whom does it arrive there?", options: [
+      { text: "As the ServiceAccount <code>default</code> of its Namespace, with almost no rights", correct: true, explain: "Every Namespace has one, and its token lies ready in the Pod. The name is <code>system:serviceaccount:&lt;namespace&gt;:default</code>. Give an app that really calls the API one of its own." },
+      { text: "As the person who created the Pod, with the same rights as this person", explain: "Creator and Pod have nothing to do with each other here. Otherwise a Pod of an admin would be an admin." },
+      { text: "As <code>system:anonymous</code>, since no ServiceAccount means no credential", explain: "Leaving it out means <code>default</code>, not \"none\". Only with <code>automountServiceAccountToken: false</code> is there no token in the Pod." },
+      { text: "As the kubelet of its node, which passes on all requests of its Pods", explain: "The kubelet fetches the token for the Pod, but the Pod itself calls the API server, with that token." },
+    ] },
+    { tag: "scenario", prompt: "An attacker copied the automatic token out of a web server's Pod last week. The cluster has the default settings. The team says: \"Tokens only last an hour, so it's over.\" What is right?", options: [
+      { text: "The copy may work for up to a year; delete the Pod, and it ends", correct: true, explain: "The kubelet renews the <i>file</i> every hour, but by default the API server accepts each copy much longer, for the sake of old clients. The real limit is the tie to the Pod: when it is gone, every copy is worthless. See <a href='#token-lifetime'>how long it lives</a>." },
+      { text: "The copy works forever, since it is stored in the cluster as a Secret", explain: "That was so years ago. Today no Secret is made for it, and the token has an end and a Pod it belongs to." },
+      { text: "The copy has ended, since the kubelet made a new token after an hour", explain: "A new token doesn't make the old one invalid. Both have a good signature." },
+      { text: "The copy never worked, since a token is only valid inside its own Pod", explain: "It is <i>bound</i> to the Pod's life, not to the place it is sent from. Whoever has it and reaches the API server is that ServiceAccount." },
+    ] },
+    { tag: "notfor", prompt: "An app shows static web pages and never talks to Kubernetes. What is the best thing to do about its ServiceAccount token?", options: [
+      { text: "Leave it out: <code>automountServiceAccountToken: false</code> in the Pod's spec", correct: true, explain: "What isn't there can't be stolen. The token is made for apps that call the API: controllers, operators, tools that read objects." },
+      { text: "Keep it, since the kubelet needs it to check whether the Pod is alive", explain: "The kubelet has a credential of its own, a certificate. It doesn't use the Pod's token." },
+      { text: "Give it a longer life, so that the app doesn't stop when it runs out", explain: "This app wouldn't notice if the token ran out. A longer life only helps the one who steals it." },
+      { text: "Replace it by a client certificate, which is safer than a token", explain: "Then there would be a credential in the Pod that can't be taken back, for an app that needs none at all." },
+    ] },
+    { tag: "scenario", prompt: "After you built your kind cluster again, every command ends with <code>x509: certificate signed by unknown authority</code>. A tip on the web says: add <code>--insecure-skip-tls-verify</code>. What do you do?", options: [
+      { text: "Fetch the new kubeconfig: the new cluster has a new CA, and yours is old", correct: true, explain: "<code>kind export kubeconfig --name &lt;cluster&gt;</code>. Your file still trusts the CA of the old cluster, and so kubectl doesn't believe the new server. The warning works as it should." },
+      { text: "Follow the tip, and stay with it: on a local cluster the check has no use", explain: "kubectl would then talk to anybody who answers at that address and show your credentials. And with the old credentials you would only get a 401 next." },
+      { text: "Renew your client certificate: the server no longer accepts the old one", explain: "The complaint comes from <i>your</i> side: kubectl doesn't accept the server. A refused client gets a 401." },
+      { text: "Ask for more rights: the API server hides its certificate from strangers", explain: "The server shows its certificate to everybody who connects. Rights come much later, and they give a 403." },
+    ] },
+    { tag: "why", prompt: "Since this morning nobody can create or change anything in the cluster, not even the admins. Reading works. The message is always the same: <code>failed calling webhook \"check.policy.example.com\": connection refused</code>. Why does it hit everybody?", options: [
+      { text: "The webhook is asked on every write, and without an answer the write fails", correct: true, explain: "With <code>failurePolicy: Fail</code>, the default, silence means no. Bring its Pod back. After that: several replicas, a short timeout, and exceptions for important Namespaces such as <code>kube-system</code>." },
+      { text: "The webhook decides who is logged in, and without it nobody has a name", explain: "Then reading wouldn't work either. This one belongs to admission, which only sees writes." },
+      { text: "The webhook has changed the rights of all users, so they get refused", explain: "Rights stand in RBAC objects, and a missing one gives a 403 with your name in it. Here the message names a connection that failed." },
+      { text: "The webhook writes the objects to etcd, and etcd can't be reached now", explain: "It only says yes or no. The API server writes to etcd itself, and reading, which works, comes from there as well." },
+    ] },
+    { tag: "scenario", prompt: "A new colleague types <code>kubectl create deployment …</code> and gets: <code>deployments.apps is forbidden: User \"tom\" cannot create resource \"deployments\" in API group \"apps\" in the namespace \"shop\"</code>. Which gates has the request passed, which one stopped it? What do you give him, and how do you check it without his laptop?",
+      hint: "The message contains a name. Which gate finds out names? And what must a rule contain so that it fits?",
+      reveal: "<b>Passed:</b> TLS (there was an answer at all) and authentication: the API server knows that he is <code>tom</code>. <b>Stopped:</b> at authorization, with 403. Admission and etcd have never seen the object.<br><br><b>What he gets:</b> exactly what the message names: the verb <code>create</code> on <code>deployments</code> in the group <code>apps</code>, in the Namespace <code>shop</code>. That is a Role with this rule and a RoleBinding that gives it to <code>tom</code>, or better to his group. No admin rights \"so that it works\".<br><br><b>The check:</b> <code>kubectl auth can-i create deployments -n shop --as tom</code> must say <code>yes</code> (<a href='#request-12'>step 12</a>).<br><br><b>What wouldn't help:</b> a new certificate or a new login. His identity is fine; only the permission is missing. <i>Looking ahead:</i> how such a rule is written is in <a href='05-02-rbac.html'>05-02</a>." },
+  ]);
 </script>
 </body>
 </html>

@@ -45,6 +45,28 @@
   <p class="lede">Kubernetes never runs a bare container. It runs <b>Pods</b>. A Pod is a small shared environment (one IP address, one hostname, shared volumes)
     with one or more containers inside. It is scheduled as one, started as one, scaled as one and replaced as one.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say what the containers of a Pod share, and what each has for itself</li>
+      <li>Decide whether two programs belong into one Pod or into two</li>
+      <li>Read the column <code>READY</code>, and say whether the Pod gets traffic</li>
+      <li>Explain why a replaced Pod has another IP, and what follows for your app</li>
+      <li>Find the reason when only one of two containers starts</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../00-containers/00-03-namespaces-cgroups.html#namespaces">00-03</a> namespaces of the Linux kernel: net, mnt, pid, ipc, uts</li>
+      <li><a href="../01-big-picture/01-02-architecture.html#workers">01-02</a> kubelet, container runtime and scheduler</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#packaging">01-03</a> app → container → Pod → Deployment</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-pod">Pod</a>: the smallest unit of Kubernetes, a shared environment for one or more containers</li>
+      <li><a href="../glossary.html#term-pause-container">pause container</a>: the tiny container that holds the Pod's network open</li>
+      <li><b>sandbox</b>: the Pod's environment (network, hostname, IPC), created before its containers</li>
+      <li><a href="../glossary.html#term-emptydir">emptyDir</a>: an empty directory that belongs to the Pod and ends with it</li>
+      <li><b>mortal and immutable</b>: a Pod is replaced, not revived and not changed</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods, containers</span>
     <span class="chip c-spec">desired state: the YAML you write</span>
@@ -183,15 +205,6 @@
 
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
-  <div class="grid">
-    <div class="card"><h4>How do two containers in a Pod talk?</h4><p>Over <code>localhost</code>: they are in the same network namespace. Or through files in a shared volume. Or through shared memory.
-      Everyone <b>outside</b> the Pod uses the Pod's IP and the container's port.</p></div>
-    <div class="card"><h4>Why not put my whole app in one Pod?</h4><p>Because the Pod is the unit of <b>scaling</b>. To handle more load you add Pods; you never add containers to a running Pod.
-      A web server and a database in one Pod would scale together, restart together and move together. Put them in separate Pods and connect them over the network.</p></div>
-    <div class="card"><h4>When is one Pod with two containers right?</h4><p>Only when the parts are <b>tightly coupled</b> and must share memory, volumes or the network stack.
-      "They should run on the same node" alone is not a reason: that is a job for scheduling rules. The patterns are the next lesson.</p></div>
-    <div class="card"><h4>Where does a Pod run?</h4><p>On exactly one node, for its whole life. A Pod is never moved. If its node goes away, the Pod is gone, and something must create a new one.</p></div>
-  </div>
 
   <h3 id="scaling">Pods are the unit of scaling</h3>
   <div class="card">
@@ -253,6 +266,10 @@
     Not self-healing on its own: a Pod you create directly is not recreated when its node dies; that takes a controller (the Deployments lessons).
     And not a box to pack unrelated programs into: one Pod = one tightly coupled unit.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: see the sharing with your own eyes</h2>
@@ -644,6 +661,79 @@ ${S("sys", "new name ending, new UID, new IP, empty emptyDir")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Two containers are in one Pod. One of them changes <code>/etc/app.conf</code>, a file from its image. What does the other one see?", options: [
+      { text: "Nothing of it, because each container has a filesystem of its own", correct: true, explain: "The mnt namespace isn't shared. Only the Pod's <i>volumes</i> are shared, and only where a container mounts them." },
+      { text: "The changed file, because all the containers of a Pod share their files", explain: "The book puts it that way, too. More exactly: network, IPC and hostname are shared, files only through a volume." },
+      { text: "The changed file, if both containers were started from the same image", explain: "Then both have the same <i>starting</i> files. Each writes into its own layer on top." },
+      { text: "Nothing of it, until the Pod is started again and reads the file anew", explain: "A new Pod starts from the images. Then the change would be gone for both." },
+    ] },
+    { tag: "how", prompt: "A web server listens on port 8080. A helper in the <b>same</b> Pod wants to ask it something. Which address does it use?", options: [
+      { text: "<code>localhost:8080</code>", correct: true, explain: "Both are in the same network namespace. (They can also exchange files in a shared volume, or use shared memory.) Everybody outside uses the Pod's IP and the port." },
+      { text: "<code>web:8080</code>, with the container's name", explain: "Container names aren't names in the network. In Kubernetes, a Service gets a DNS name." },
+      { text: "The IP of the web server's container, with port 8080", explain: "A container has no IP of its own. The IP belongs to the Pod, and so to both." },
+      { text: "The IP of the node, with port 8080", explain: "The port is open in the Pod's network, not on the node." },
+    ] },
+    { tag: "why", prompt: "Before your app starts, the runtime starts a container named <code>pause</code>, which only sleeps. What is it good for?", options: [
+      { text: "It keeps the Pod's network alive, even while your containers crash and restart", correct: true, explain: "A namespace only lives as long as a process is in it. So the Pod has its IP before any of your code runs, and keeps it." },
+      { text: "It keeps the Pod waiting, until the image of your app has been downloaded", explain: "The download doesn't need a placeholder. And <code>pause</code> goes on running afterwards, as long as the Pod lives." },
+      { text: "It keeps a copy of your app ready, for the case that the first container fails", explain: "It contains nothing but a program that sleeps. The kubelet restarts your container from its own image." },
+      { text: "It keeps the CPU time of the Pod reserved, so that other Pods can't take it", explain: "Requests and cgroups are responsible for that. <code>pause</code> uses almost nothing." },
+    ] },
+    { tag: "how", prompt: "<code>kubectl get pods</code> shows <code>shop   2/3   Running</code>. Do users reach this Pod through a Service?", options: [
+      { text: "No: only when all three containers are ready does the Pod get traffic", correct: true, explain: "Ready is all or nothing for a Pod. <code>Running</code> says that containers run, not that the Pod is ready." },
+      { text: "Yes: two of three containers are enough, because that is the majority", explain: "Majorities count for etcd, not for Pods. Here every one has to be ready." },
+      { text: "Yes: the status is <code>Running</code>, and that is what a Service looks at", explain: "It looks at the readiness. A Pod can run for a long time without being ready." },
+      { text: "No: a Service only leads to Pods that have exactly one container", explain: "The number of containers doesn't matter, as long as they are all ready." },
+    ] },
+    { tag: "why", prompt: "Your web server gets too much traffic. Why don't you add two more web server containers to its Pod?", options: [
+      { text: "All of them would share one IP and one port, on a single node", correct: true, explain: "The Pod is the unit of scaling: more load, more <i>Pods</i>. You can't add containers to a running Pod anyway." },
+      { text: "A Pod can hold two containers at most, and there would be three", explain: "There is no such limit. There are just few reasons for several of them." },
+      { text: "The new containers would start without the volumes of the first one", explain: "Volumes belong to the Pod, and every container may mount them." },
+      { text: "The scheduler would spread them over three nodes, which takes longer", explain: "It never splits up a Pod. All of its containers land on the same node." },
+    ] },
+    { tag: "where", prompt: "A program that writes logs to a file and a second one that sends this file away are to work together. A third one, a database, stores the app's data. What belongs together?", options: [
+      { text: "The first two in one Pod, the database in another one", correct: true, explain: "The two share a file, so they are tightly coupled. The database is reached over the network, and it has to scale, restart and move on its own." },
+      { text: "All three in one Pod, because they belong to the same app", explain: "Then more web traffic would give you more databases, too, and an update of the app would restart the database." },
+      { text: "Each one in its own Pod, because one container per Pod is the rule", explain: "It is the usual case, but these two need the same volume, and in this case that is the reason for one Pod." },
+      { text: "The app and the database in one Pod, the log program in another", explain: "The database talks over the network and needs no common Pod. The log program does need the file." },
+    ] },
+    { tag: "notfor", prompt: "Two services exchange a lot of data, and you want them to run <b>on the same node</b>. A colleague puts both into one Pod for that. Why is that the wrong means?", options: [
+      { text: "For nearness there are scheduling rules, and a Pod also ties their lives together", correct: true, explain: "As one Pod they scale, start and die together. Affinity (\"run where the other one is\") only takes care of the place. One Pod is for parts that have to share network, memory or volumes." },
+      { text: "For nearness a Pod isn't enough, since its containers can be on different nodes", explain: "They are guaranteed to be on the same node. In this respect, his plan works." },
+      { text: "For nearness there is no means at all, since the scheduler decides about each place", explain: "It decides within your rules: <code>nodeSelector</code>, affinity, anti-affinity and spreading." },
+      { text: "For nearness both need the same image, and two services usually have different ones", explain: "Each container of a Pod has an image of its own. That isn't the obstacle." },
+    ] },
+    { tag: "how", prompt: "A Pod with the IP 10.244.1.7 belongs to a Deployment. Its node fails for good. What do you have afterwards?", options: [
+      { text: "A new Pod with another name and another IP, on a healthy node", correct: true, explain: "The controller creates it from the template. It is similar, not the same one: also with a new UID, and with an empty <code>emptyDir</code>." },
+      { text: "The same Pod with the same IP, moved to a healthy node", explain: "A Pod stays on one node all its life. It is never moved." },
+      { text: "The same Pod with another IP, as soon as it runs on a healthy node", explain: "It isn't the same: a new object with a new UID was created. The IP is only one of the differences." },
+      { text: "No Pod any more, until you apply the file of the Deployment again", explain: "That would be so for a Pod you created <i>directly</i>: nobody replaces it. Here a controller is watching." },
+    ] },
+    { tag: "why", prompt: "Pods are treated as immutable: instead of repairing one, you replace it. What is the advantage?", options: [
+      { text: "The file always describes what is running, and each copy can be built again", correct: true, explain: "A server that people repair by hand becomes unique, and one day nobody can rebuild it. This is also what makes going back so simple: the earlier file." },
+      { text: "The Pod keeps its address, because nothing in it is ever changed", explain: "On the contrary: a replacement has a new address. That's why there are Services." },
+      { text: "The Pod can't fail any more, because all of its files are protected", explain: "Immutable doesn't mean unbreakable. Pods are mortal, and that is part of the plan." },
+      { text: "The update needs no new Pods, because the file is changed instead", explain: "The file is changed, and <i>then</i> new Pods are created from it, and the old ones go." },
+    ] },
+    { tag: "scenario", prompt: "A Pod has an app and a helper. <code>kubectl get pod</code> shows <code>1/2 CrashLoopBackOff</code>, and the helper's log says: <code>bind: address already in use (0.0.0.0:8080)</code>. What do you do?", options: [
+      { text: "Give the helper another port in the file, and replace the Pod", correct: true, explain: "The Pod has one network with only one port 8080, and the app has it. Ports of a living Pod can't be changed, so delete it and apply the corrected file (<a href='#pod-7'>steps 7</a> and <a href='#pod-8'>8</a>)." },
+      { text: "Give the Pod a second IP address, so that both can use the port 8080", explain: "A Pod's containers share one address. There is no second one just for the helper." },
+      { text: "Look on the node for the program that is using port 8080 there", explain: "The Pod's ports have nothing to do with those of the node. The occupant sits in the same Pod." },
+      { text: "Wait a little, because the kubelet will start the helper on a free port", explain: "It restarts the helper with the same settings, and it fails in the same way. The kubelet chooses no ports." },
+    ] },
+    { tag: "scenario", prompt: "An app has the IP of the payment service in its configuration: <code>10.244.2.9</code>. It worked for weeks. After an update of the payment service, all payments fail. Why?", options: [
+      { text: "The update brought new Pods with new IPs, and nobody has the old one now", correct: true, explain: "Nothing may depend on one particular Pod, not on its name's ending and not on its IP. A Service gives a stable address (Module 03)." },
+      { text: "The update has changed the port, because each new version gets a new one", explain: "The port is determined by the app and its file. It usually stays as it was." },
+      { text: "The new Pods are on another node, and Pods only talk within their node", explain: "Pods reach each other across nodes. But you have to know the current address." },
+      { text: "The old IP is blocked for a while, and it will be given to the new Pods later", explain: "Nobody gives it back to them. Another, unrelated Pod may even get it at some time." },
+    ] },
+    { tag: "scenario", prompt: "A colleague creates his monitoring tool with <code>kind: Pod</code>. \"The Pod restarts by itself if something fails, I've tested it: I killed the process.\" Is that enough for production? What happens in which case, and what would you change?",
+      hint: "Who restarted the container in his test? Where does this helper live? And who creates new Pods?",
+      reveal: "<b>It isn't enough.</b> In his test, the <i>container</i> crashed, and the kubelet on the same node started it again. The Pod was the same all the time.<br><br><b>If the node fails</b>, the kubelet is gone too. A Pod is never moved, and a Pod that somebody created directly has no controller that would make a new one. The same goes if somebody deletes it, or if it is evicted.<br><br><b>Better:</b> the same description as the <code>template</code> of a Deployment. Its controller counts and creates a replacement on a healthy node (<a href='#pod-10'>step 10</a>). It will have a new name and a new IP, so users should go through a Service.<br><br>And if the tool stores data, it needs a volume that outlives the Pod. An <code>emptyDir</code> ends with it." },
+  ]);
 
   /* ── One picture (data in 02-01-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "02-01");

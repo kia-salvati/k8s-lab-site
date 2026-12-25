@@ -42,6 +42,30 @@
   <p class="lede">You describe a Pod in a small YAML file, a <b>manifest</b>, and hand it to the API server. This lesson reads the book's <code>pod.yml</code> field by field,
     follows it until the Pod runs, and then looks at the result with the four commands you will use every day: <code>get</code>, <code>describe</code>, <code>logs</code>, <code>delete</code>.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the four parts of a manifest, and the fifth that you never write</li>
+      <li>Read a Pod's YAML line by line, and say which line may be left out</li>
+      <li>Convert <code>0.5</code> CPU and <code>256Mi</code> into millicores and bytes</li>
+      <li>Tell what you wrote from what Kubernetes has added</li>
+      <li>Find out from <code>get</code>, <code>describe</code> and <code>logs</code> why a Pod doesn't start</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="02-01-pod-theory.html#anatomy">02-01</a> what a Pod is, and when it is ready</li>
+      <li><a href="../01-big-picture/01-03-declarative-model.html#spec-status">01-03</a> <code>spec</code> is what you want, <code>status</code> is what is there</li>
+      <li><a href="../01-big-picture/01-06-kubectl-kubeconfig.html#what">01-06</a> kubectl sends your file to the API server of the current context</li>
+      <li><a href="../00-containers/00-02-images-registries.html#names">00-02</a> image names and their defaults</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-manifest">manifest</a>: a YAML file that describes one or more objects</li>
+      <li><a href="../glossary.html#term-yaml">YAML</a>: a text format with keys, values and indentation</li>
+      <li><a href="../glossary.html#term-annotation">annotation</a>: a note on an object for tools, not for selecting it</li>
+      <li><a href="../glossary.html#term-requests-limits">requests and limits</a>: what a container needs, and what it may use at most</li>
+      <li><b>millicore and Mi</b>: a thousandth of a CPU core, and 1024 · 1024 bytes</li>
+      <li><a href="../glossary.html#term-event">event</a>: a short report on an object, such as "image pulled"</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods, containers, images</span>
     <span class="chip c-spec">desired state: the YAML you write, the spec</span>
@@ -165,15 +189,13 @@
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does kubectl know where to send the file?</h4><p>From your kubeconfig. <code>kubectl apply</code> sends the manifest to the API server of the <b>current context</b> and attaches that context's credentials (lesson <a href="../01-big-picture/01-06-kubectl-kubeconfig.html">01-06</a>).
-      Check before you apply: <code>kubectl config current-context</code>.</p></div>
-    <div class="card"><h4>Where does the image come from?</h4><p>From <b>Docker Hub</b>, unless the image name starts with another registry's address: <code>registry.k8s.io/pause:3.10</code>, <code>ghcr.io/org/app:1.2</code>.
-      The node's runtime pulls it, not kubectl and not the control plane.</p></div>
-    <div class="card"><h4>Why is the stored object so much bigger than my file?</h4><p>Two sources. Everything you did not write is filled in with <b>default values</b>.
-      And Kubernetes adds the <b>status</b> block with the current state of the Pod. 17 lines in, well over 100 out.</p></div>
     <div class="card"><h4>What is a bare Pod manifest NOT for?</h4><p>Production. A Pod you create directly is not recreated when it is deleted or its node dies, cannot be scaled, and cannot be rolled to a new version.
       You write Pod manifests to learn, to debug, and as the template inside a Deployment.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="hands-on">6. Hands-on: deploy the Pod and look at it</h2>
@@ -761,6 +783,85 @@ ${GET(S("ok", "1/1"), S("ok", "Running"))}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Which four fields stand at the top level of a manifest for a Pod?", options: [
+      { text: "<code>apiVersion</code>, <code>kind</code>, <code>metadata</code>, <code>spec</code>", correct: true, explain: "Version and kind say what it is, <code>metadata</code> identifies it, <code>spec</code> says what you want. Almost every object is built like this." },
+      { text: "<code>apiVersion</code>, <code>kind</code>, <code>name</code>, <code>containers</code>", explain: "The last two exist, but one level lower: <code>metadata.name</code> and <code>spec.containers</code>." },
+      { text: "<code>kind</code>, <code>metadata</code>, <code>spec</code>, <code>status</code>", explain: "You never write <code>status</code>. Kubernetes adds it and keeps it up to date. Instead, <code>apiVersion</code> is missing." },
+      { text: "<code>version</code>, <code>type</code>, <code>labels</code>, <code>spec</code>", explain: "The names are <code>apiVersion</code> and <code>kind</code>, and labels stand under <code>metadata</code>." },
+    ] },
+    { tag: "what", prompt: "A tool wants to store the address of a dashboard on a Pod. A Service should find the same Pod by \"app is shop\". What do you use for which?", options: [
+      { text: "An annotation for the address, a label for <code>app: shop</code>", correct: true, explain: "Labels are for grouping and selecting. Everything else that tools want to remember belongs in annotations: nobody can select by those." },
+      { text: "A label for the address, an annotation for <code>app: shop</code>", explain: "Then the Service would find nothing: selectors only look at labels." },
+      { text: "A label for both, since annotations can't be read by tools", explain: "Tools read annotations all the time, that's what they are made for. And an address with <code>:</code> and <code>/</code> isn't even allowed as a label's value." },
+      { text: "An annotation for both, since a Service can select by either", explain: "A Service selects by labels only." },
+    ] },
+    { tag: "how", prompt: "A file says <code>memory: 512Mi</code> and <code>cpu: 0.25</code>. What does that mean in bytes and millicores?", options: [
+      { text: "536,870,912 bytes and 250m", correct: true, explain: "512 · 1024 · 1024, and 0.25 · 1000. It is about 537 MB." },
+      { text: "512,000,000 bytes and 250m", explain: "That would be <code>512M</code>, without the i. One letter, and 25 MB less." },
+      { text: "536,870,912 bytes and 25m", explain: "25m would be 0.025 cores. A core has 1000 millicores, not 100." },
+      { text: "524,288 bytes and 250m", explain: "This is 512 · 1024, so <code>512Ki</code>. Mi needs the factor 1024 once more." },
+    ] },
+    { tag: "how", prompt: "Your <code>pod.yml</code> has 17 lines. <code>kubectl get pod hello-pod -o yaml</code> prints over 100. Where do the others come from?", options: [
+      { text: "From default values that were filled in, and from the block <code>status</code>", correct: true, explain: "For example <code>restartPolicy: Always</code> and <code>protocol: TCP</code>. The status shows what is really there: phase, IP, times." },
+      { text: "From the image, which brings its own settings for the Pod", explain: "The API server never opens the image. Its config only counts on the node, when the container starts." },
+      { text: "From the other Pods with the same labels in this Namespace", explain: "The command shows this one object, nothing of others." },
+      { text: "From kubectl, which explains each field with a few comments", explain: "That is what <code>kubectl explain</code> is for. <code>-o yaml</code> only prints the stored object." },
+    ] },
+    { tag: "how", prompt: "You leave out the line <code>containerPort: 8080</code>. The app in the image listens on 8080. What happens?", options: [
+      { text: "Nothing changes, because the line only informs people and tools", correct: true, explain: "The app opens its port by itself. A Service can lead to it all the same." },
+      { text: "The app can't be reached, because the port stays closed without the line", explain: "A widespread belief. A Pod has no closed ports that a manifest would have to open." },
+      { text: "The file is refused, because each container needs at least one port", explain: "A worker that only reads from a queue has no port at all. The field is optional." },
+      { text: "The app is given another port, because Kubernetes chooses a free one", explain: "Kubernetes doesn't touch the app's port. Each Pod has its own IP, so all ports are free anyway." },
+    ] },
+    { tag: "how", prompt: "A container has <code>limits: {cpu: 500m, memory: 256Mi}</code> and no <code>requests</code>. What does the scheduler count for it?", options: [
+      { text: "500m CPU and 256Mi memory, because the requests are set equal to the limits", correct: true, explain: "That's how it is in the stored object, too. So a generous limit takes up room on the node, even if the app needs little." },
+      { text: "Nothing at all, because the scheduler only looks at the requests", explain: "It does look only at requests, but they aren't empty: with limits alone, they are filled in." },
+      { text: "Half of both, because this is the usual relation of request and limit", explain: "There is no such rule." },
+      { text: "What the app really uses, because no other number has been given", explain: "The scheduler never measures. It only calculates with what is written." },
+    ] },
+    { tag: "where", prompt: "<code>image: ghcr.io/acme/shop:2.1</code> stands in your manifest. Who downloads the image, and from where?", options: [
+      { text: "The runtime on the chosen node, from the registry <code>ghcr.io</code>", correct: true, explain: "The first part of the name is the registry. Without one it would be Docker Hub. The control plane never sees the image." },
+      { text: "kubectl on your computer, from the registry <code>ghcr.io</code>, before it sends it", explain: "kubectl only sends the YAML. Your computer needs no access to the registry." },
+      { text: "The API server, from Docker Hub, and passes it on to the node", explain: "It only stores and checks objects. And the name says <code>ghcr.io</code>, not Docker Hub." },
+      { text: "The scheduler, from the registry <code>ghcr.io</code>, to know how large it is", explain: "It writes a node's name into the Pod, nothing more." },
+    ] },
+    { tag: "why", prompt: "A team keeps the manifests in Git next to the code. What do the people in operations gain from that?", options: [
+      { text: "They can read what the app needs: image, ports, CPU and memory", correct: true, explain: "A manifest is documentation that is also executed, so it can't be out of date. Before, you had to ask the person who set it up." },
+      { text: "They can see how the app is doing at the moment, without the cluster", explain: "That is in <code>status</code>, and it isn't in the file. For that you ask the cluster." },
+      { text: "They can change the app without an apply, because Git is connected", explain: "Git on its own does nothing in the cluster. Somebody, or a tool, has to apply the file." },
+      { text: "They can start the app on any server, because the image is in the file", explain: "Only the image's <i>name</i> is in there. And a manifest needs a Kubernetes cluster." },
+    ] },
+    { tag: "notfor", prompt: "An online shop runs from a file with <code>kind: Pod</code>. For which of these does this file <b>not</b> provide?", options: [
+      { text: "A new Pod after the loss of the node, because no controller is watching", correct: true, explain: "It also can't be scaled or moved to a new version step by step. You write Pod manifests for learning, for troubleshooting, and as the template in a Deployment." },
+      { text: "A restart of the container after a crash, because only a Deployment does that", explain: "The kubelet does that for every Pod. The default is <code>restartPolicy: Always</code>." },
+      { text: "An upper limit for the memory, because it can only be set in a Deployment", explain: "<code>resources</code> belongs to the container, so it works in a Pod as well." },
+      { text: "An IP address of its own, because only a Service hands out addresses", explain: "Every Pod gets an IP. A Service has an additional one that stays." },
+    ] },
+    { tag: "how", prompt: "You applied a file last week. Today you don't know whether you changed it since then, and apply it again. It hasn't changed. What does kubectl print, and what happens?", options: [
+      { text: "<code>unchanged</code>, and the Pod goes on running undisturbed", correct: true, explain: "<code>apply</code> means \"make the cluster match this file\". That's why it can be repeated without harm. (Look at the context first: <code>kubectl config current-context</code>. The file goes wherever it points.)" },
+      { text: "<code>created</code>, and a second Pod runs next to the first", explain: "The name is unique in its Namespace, so there can't be a second one." },
+      { text: "<code>already exists</code>, and the command ends with an error", explain: "That's how <code>kubectl create</code> behaves. It says \"do this\", not \"make it so\"." },
+      { text: "<code>configured</code>, and the Pod is replaced by a fresh one", explain: "This word appears when something differs. And even then the Pod isn't simply replaced." },
+    ] },
+    { tag: "scenario", prompt: "<pre class='code'>$ kubectl apply -f pod.yml\nError from server (BadRequest): … strict decoding error: unknown field \"spec.containers[0].prots\"\n$ kubectl get pods\nNo resources found in default namespace.</pre> What is wrong, and what is left in the cluster?", options: [
+      { text: "A typo in the name of a field; nothing was stored, so there is nothing to clean up", correct: true, explain: "<code>prots</code> should be <code>ports</code>. The API server checks the field names before it stores anything. <code>kubectl explain pod.spec.containers</code> lists the right ones." },
+      { text: "A typo in the name of a field; the Pod exists, but without its ports", explain: "The object is refused as a whole. <code>get pods</code> confirms it: no Pod." },
+      { text: "An outdated version of the API; the Pod is waiting for the right <code>apiVersion</code>", explain: "Then the message would complain about version or kind. Here it names the exact path of the field." },
+      { text: "A missing right to create Pods; that's why the list is empty as well", explain: "This would be <code>Forbidden</code>. <code>BadRequest</code> is about the content of the file." },
+    ] },
+    { tag: "scenario", prompt: "A Pod shows <code>0/1 ImagePullBackOff</code>. The last lines of <code>kubectl describe</code>: <code>Failed to pull image \"acme/shop:v2.1\": … not found</code>. In the registry there is a tag <code>2.1</code>. What is the shortest way to a running Pod?", options: [
+      { text: "Correct the tag in the file and apply it again; the kubelet then pulls the right one", correct: true, explain: "The image is one of the few fields that may change on a living Pod. kubectl prints <code>configured</code> (<a href='#deploy-12'>steps 12</a> and <a href='#deploy-13'>13</a>)." },
+      { text: "Wait, because the kubelet tries it again and again, and also tries similar tags", explain: "It does repeat, with longer and longer pauses. But it always asks for exactly the name in the Pod." },
+      { text: "Look into the log with <code>kubectl logs</code>, because the app reports there what it lacks", explain: "The container has never started, so there is no log. The events tell the story." },
+      { text: "Give the Pod more memory, because the image didn't fit on the node", explain: "The message says <code>not found</code>. The registry doesn't know this tag." },
+    ] },
+    { tag: "scenario", prompt: "A new Pod doesn't start. You have five minutes and only <code>kubectl</code>. In which order do you look, and which three kinds of errors do you tell apart by that?",
+      hint: "Where can it get stuck on the way from the file to the container: in the API server, in the scheduler, on the node, in the app?",
+      reveal: "<b>1. Did <code>apply</code> give an error?</b> Then the API server has refused the file, a typo in a field for example. Nothing is stored. Correct the file.<br><br><b>2. <code>kubectl get pods</code>:</b> the column <code>STATUS</code> shows the direction.<br>· <code>Pending</code>: no node was found. Too little free memory or CPU for the requests, for example.<br>· <code>ErrImagePull</code> or <code>ImagePullBackOff</code>: there is a node, but the image doesn't come. A wrong tag, or no access to the registry.<br>· The container starts and ends again and again: then it's the app.<br><br><b>3. <code>kubectl describe pod</code>:</b> the events at the bottom give the reason in one sentence, and the column <code>From</code> says who reports it: the scheduler, or the kubelet. (Events are only kept for about an hour.)<br><br><b>4. <code>kubectl logs</code></b> only when the container has started. After a crash with <code>--previous</code>, to see the last words of the run before." },
+  ]);
 
   /* ── One picture (data in 02-03-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "02-03");

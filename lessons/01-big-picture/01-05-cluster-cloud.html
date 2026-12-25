@@ -57,6 +57,29 @@
     </ul>
   </div>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say who is responsible for a given task in a managed cluster: you or the provider</li>
+      <li>Calculate what a rented cluster costs until it is deleted</li>
+      <li>Predict the number of nodes from "nodes per zone" and the location type</li>
+      <li>Put the steps of a teardown in the right order, and prove that nothing is left</li>
+      <li>Explain how kubectl logs in without a password in the kubeconfig</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="01-02-architecture.html#control-plane">01-02</a> what the control plane does, and what a worker does</li>
+      <li><a href="01-02-architecture.html#ccm">01-02</a> the cloud controller manager, which creates load balancers in the cloud</li>
+      <li><a href="01-04-cluster-kind.html#what">01-04</a> the kind cluster, for comparison</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-managed-kubernetes">managed Kubernetes</a>: a cluster whose control plane the provider runs</li>
+      <li><b>region and zone</b>: an area of the cloud, and one of the separate data centers in it</li>
+      <li><a href="../glossary.html#term-node-pool">node pool</a>: a group of equal worker VMs</li>
+      <li><b>GKE Standard and Autopilot</b>: you choose the nodes, or Google does it to fit your Pods</li>
+      <li><a href="../glossary.html#term-exec-plugin">exec plugin</a>: a program that kubectl runs to get a short-lived token</li>
+      <li><b>orphaned resource</b>: a disk or load balancer that nobody manages any more, and that still costs money</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">what you ask for</span>
     <span class="chip c-plumbing">plumbing: CLIs, kubeconfig, control plane, node VMs</span>
@@ -343,17 +366,15 @@ ip-192-168-56-78.eu-west-1.compute.internal   Ready    &lt;none&gt;   4m    v1.3
       </dl>
     </div>
   </div>
-  <div class="grid">
-    <div class="card"><h4>How does kubectl log in without a certificate?</h4><p>Through an <b>exec plugin</b>: the kubeconfig names a program (<code>gke-gcloud-auth-plugin</code>, <code>aws</code>); kubectl runs it and sends the token it prints. Your cloud login is your Kubernetes login.</p></div>
-    <div class="card"><h4>Why can't I just stop the cluster overnight?</h4><p>You can scale the node pool to 0 on most services, which stops the VM cost. The control plane fee (GKE, EKS), load balancers and disks keep running. Deleting is simpler and certain.</p></div>
-    <div class="card"><h4>Where does my data go when I delete?</h4><p>With the cluster: all objects, and by default the disks made for volume claims. Nothing that lived only in the cluster survives. Keep your YAML in files, not in the cluster.</p></div>
-    <div class="card"><h4>Is the kind cluster "less real"?</h4><p>The Kubernetes is the same. What kind lacks is the cloud around it: real zones, cloud load balancers, cloud disks, cloud identity. That is what a cloud lab adds, and all it adds.</p></div>
-  </div>
   <div class="callout">
     <strong>What a managed cluster is NOT</strong>
     Not free of operations: you still size nodes, set access, watch costs and plan upgrades of your own workloads. Not identical between clouds: identity, load balancer and storage details differ (the tables above).
     Not a place to keep things "for later": a cluster is rented by the hour. And not required for this course.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="teardown">9. Hands-on, the part that is not optional: teardown</h2>
@@ -681,6 +702,85 @@ $ kubectl config use-context kind-k8s-lab`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Which of these tasks is still <b>yours</b> in a managed cluster?", options: [
+      { text: "Deciding how many workers there are, and which size they have", correct: true, explain: "You also decide about access and workloads, and you pay the bill. (On GKE Autopilot, Google takes over the choice of the nodes, too.)" },
+      { text: "Making backups of etcd, and restoring them after a failure", explain: "etcd belongs to the control plane, so the provider takes care of it. You can't even reach it." },
+      { text: "Spreading the API server over several zones of the region", explain: "Availability of the control plane is just what you rent." },
+      { text: "Installing security patches on the machines of the scheduler", explain: "These machines belong to the provider. You only choose the schedule of the upgrades, the \"release channel\"." },
+    ] },
+    { tag: "where", prompt: "<code>kubectl get nodes</code> on a new GKE cluster shows three nodes with <code>ROLES &lt;none&gt;</code>. Where is the control plane?", options: [
+      { text: "On machines that Google runs and leaves out of the list", correct: true, explain: "All three are workers. There is nothing to <code>exec</code> into, and no static Pod files to read." },
+      { text: "On one of the three nodes, which hides its role from you", explain: "On kind you would see <code>control-plane</code> there. Here the nodes are all really just workers." },
+      { text: "Nowhere yet, because it is only created with the first Pod", explain: "kubectl got an answer. So the API server is running." },
+      { text: "On your own computer, because <code>gcloud</code> has started it", explain: "<code>gcloud</code> has only written an entry in your kubeconfig." },
+    ] },
+    { tag: "how", prompt: "You create a <b>regional</b> cluster in a region with three zones and set <code>--num-nodes=2</code>. How many worker VMs do you pay for?", options: [
+      { text: "6", correct: true, explain: "The number counts <i>per zone</i>: 2 · 3. That's why the default of 3 gives nine nodes." },
+      { text: "2", explain: "That would be right for a zonal cluster, which lives in one zone only." },
+      { text: "3", explain: "One per zone would be <code>--num-nodes=1</code>, the book's choice." },
+      { text: "7", explain: "The control plane isn't on your list of VMs. It has a fee of its own." },
+    ] },
+    { tag: "what", prompt: "A team wants to run its apps on GKE and never think about the size of nodes. Which mode fits, and what is billed besides the fee for the cluster?", options: [
+      { text: "Autopilot: Google adds the nodes, and the CPU and memory that the Pods request are billed", correct: true, explain: "Then honest requests are what saves money. The price is control: you don't choose the nodes, and some workloads aren't allowed." },
+      { text: "Autopilot: Google adds the nodes, and each of their VMs is billed, whether it is used or not", explain: "The first half is right. Paying for each VM, used or idle, belongs to Standard." },
+      { text: "Standard: the team sets up a node pool once, and only what the Pods request is billed", explain: "In Standard you do choose the type and the number of nodes, and then you pay for these VMs. Billing by Pods belongs to Autopilot." },
+      { text: "Standard: Google chooses the node pool, and the number of nodes in the region is billed", explain: "In Standard, you define the node pools. That is exactly the work that this team wants to get rid of." },
+    ] },
+    { tag: "how", prompt: "The control plane costs $0.10 per hour, a node $0.04. Your cluster has 6 nodes. You create it at 9:00, work with it for four hours, and delete it at 19:00. What do you pay for the two?", options: [
+      { text: "$3.40", correct: true, explain: "(0.10 + 6 · 0.04) · 10 = 0.34 · 10. It exists for ten hours, and that is what counts." },
+      { text: "$1.36", explain: "This is 0.34 · 4, only the hours of work. The meter runs while the cluster exists, used or not." },
+      { text: "$2.40", explain: "This is 6 · 0.04 · 10. The fee for the control plane is missing, $1.00." },
+      { text: "$1.40", explain: "This is (0.10 + 0.04) · 10, with one node. All six are billed." },
+    ] },
+    { tag: "why", prompt: "A colleague scales the node pool to 0 every evening and says: \"Then the cluster costs nothing at night.\" What is he forgetting?", options: [
+      { text: "The control plane's fee, the load balancers and the disks go on being billed", correct: true, explain: "Only the VMs drop out. Deleting the cluster is simpler and certain, and in the morning it is back in minutes from your files." },
+      { text: "The provider sends a bill for the empty nodes, since their place is reserved", explain: "VMs that no longer exist aren't billed. What costs money is what is left." },
+      { text: "The nodes come back during the night, since the scheduler needs at least one", explain: "The scheduler doesn't order any nodes. Pods without a node simply stay <code>Pending</code>." },
+      { text: "The next start costs as much as a whole night, since each VM is set up anew", explain: "There is no such fee. VMs are billed for the time they exist." },
+    ] },
+    { tag: "how", prompt: "The kubeconfig entry for a GKE or EKS cluster has no password and no certificate for you. How does kubectl log in?", options: [
+      { text: "It runs a program named in the entry, and sends the token which that prints", correct: true, explain: "An exec plugin: <code>gke-gcloud-auth-plugin</code>, or <code>aws eks get-token</code>. Your cloud login is your Kubernetes login, and the token is only valid for a short time." },
+      { text: "It asks for the password of your cloud account at the first request each day", explain: "kubectl never asks for a password. The sign-in took place before, with the provider's command-line tool." },
+      { text: "It is recognized by its address, because <code>get-credentials</code> registered it", explain: "<code>get-credentials</code> only writes into your file. An address wouldn't prove who is sitting there." },
+      { text: "It doesn't have to, because reading is open to everybody on managed clusters", explain: "Without a valid token there is no answer, not even for <code>get nodes</code>." },
+    ] },
+    { tag: "why", prompt: "A company runs its shop on a <b>regional</b> cluster, although a zonal one would be cheaper. What does it get for that?", options: [
+      { text: "If one data center fails, two thirds of the nodes and the API are still there", correct: true, explain: "The control plane and the nodes are spread over the zones. That is why it is the usual choice for production." },
+      { text: "If the whole region fails, the cluster goes on running in the neighboring one", explain: "A regional cluster lives in <i>one</i> region. For that you would need a second cluster." },
+      { text: "If the load rises, it gets more nodes automatically from the other zones", explain: "Spreading isn't scaling. More nodes come when you or an autoscaler ask for them." },
+      { text: "If a node fails, its Pods keep their data, since each zone has a copy of it", explain: "Disks usually belong to one zone. Copies of the data are a separate subject (Module 04)." },
+    ] },
+    { tag: "why", prompt: "Why do you delete the <code>LoadBalancer</code> Services and the volume claims <b>before</b> the cluster?", options: [
+      { text: "The controllers that remove the load balancer and the disk run in the cluster", correct: true, explain: "When the object is deleted, its controller cleans up in the cloud. If the cluster goes first, there is nobody left to do it, and the bill grows on." },
+      { text: "The cluster refuses its deletion as long as such objects are in use in it", explain: "It is usually deleted without complaint, and that is the trap. (On EKS the load balancer can block the deletion of the network, and it ends in <code>DELETE_FAILED</code>.)" },
+      { text: "The Services and claims would otherwise be moved to your next new cluster", explain: "Nothing moves along. The objects die with the cluster; only the things in the <i>cloud</i> stay." },
+      { text: "The provider bills a deleted cluster until its last object is removed", explain: "The cluster isn't billed any more. The forgotten disk is, under its own name." },
+    ] },
+    { tag: "notfor", prompt: "For which purpose is a rented cluster the <b>wrong</b> choice?", options: [
+      { text: "Keeping your experiments for later, so that you can go on in a few weeks", correct: true, explain: "It is billed for each hour until then. Keep your YAML files instead: they cost nothing, and a new cluster is there in minutes." },
+      { text: "Running an online shop with a small team that has nobody on call for etcd", explain: "For this managed clusters were made: they take over just that work." },
+      { text: "Trying out how a Service gets a real load balancer from the cloud", explain: "kind lacks just that: real zones, load balancers, disks and identities of a cloud." },
+      { text: "Seeing how an app survives when a real data center drops out", explain: "That needs real zones, and therefore a regional cluster." },
+    ] },
+    { tag: "scenario", prompt: "On Monday you deleted your GKE cluster. <code>gcloud container clusters list</code> is empty. On Wednesday the bill still grows a little every day. What do you check?", options: [
+      { text: "Disks, load balancers and reserved addresses that are left in the project", correct: true, explain: "For example <code>gcloud compute disks list</code>: a disk named <code>pvc-…</code> comes from a volume claim. Delete it by its name, then go through all the lists once more (<a href='#cloud-10'>steps 10</a> and <a href='#cloud-11'>11</a>)." },
+      { text: "The nodes, which go on running for a few days after the deletion of a cluster", explain: "They are deleted together with the cluster, within minutes. Looking at <code>instances list</code> is still part of the check." },
+      { text: "Your kubeconfig, whose old context still sends requests to the cluster", explain: "An old context costs nothing. It only makes kubectl wait for a cluster that is gone." },
+      { text: "The deletion, which only starts at the end of the month that is already paid", explain: "Billing goes by the second or the hour, and the deletion works at once." },
+    ] },
+    { tag: "scenario", prompt: "On a new laptop, you fetched the GKE entry. Now <code>kubectl get nodes</code> says: <code>getting credentials: exec: executable gke-gcloud-auth-plugin not found</code>. What is wrong?", options: [
+      { text: "The helper named in the kubeconfig isn't installed on this laptop", correct: true, explain: "Then <code>gcloud components install gke-gcloud-auth-plugin</code>. The entry itself is right. Since version 1.26 kubectl has no login code for Google of its own." },
+      { text: "The helper isn't installed in the cluster, so that it can't check you", explain: "The program runs on <i>your</i> side, before the request is sent. The message comes from kubectl, not from the cluster." },
+      { text: "The kubeconfig is damaged, so that it has to be fetched once again", explain: "It was readable: kubectl knows from it which program it should start. The same entry would give the same error." },
+      { text: "The version of kubectl is too new, so that it no longer supports GKE", explain: "New versions work with GKE, but only together with the plugin." },
+    ] },
+    { tag: "scenario", prompt: "Your team learns Kubernetes. One says: \"Let's each take a cloud cluster, kind isn't real Kubernetes.\" What is wrong with that, when would you rent a cluster after all, and which three rules would you set for it?",
+      hint: "What exactly is missing on kind? And what makes a cloud bill grow without anybody noticing?",
+      reveal: "<b>What is wrong:</b> on kind it is the same Kubernetes: API server, scheduler, kubelet, your YAML. Only the cloud around it is missing. For Pods, Deployments and Services in the cluster, kind is enough, and costs nothing.<br><br><b>Rent one</b> to see what only the cloud has: real zones, a cloud load balancer, cloud disks, the login through the cloud's identities.<br><br><b>Three rules:</b><br>1. Set a budget alert <i>before</i> the first cluster, and use an empty project: then everything can be deleted with the project.<br>2. Delete it on the same day, in the right order: Services of type <code>LoadBalancer</code> and volume claims, then the cluster.<br>3. Prove that nothing is left: go through the lists of clusters, VMs, disks, load balancers and addresses, and look at the bill the next day." },
+  ]);
 
   /* ── One picture (data in 01-05-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "01-05");

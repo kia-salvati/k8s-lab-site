@@ -52,6 +52,32 @@
   <p class="lede">One image, three environments. The image holds the <b>app</b>; a ConfigMap holds the <b>settings</b>; Kubernetes puts them together when the container starts.
     There are three ways in (environment variables, the start command, files), and only one of them notices when the settings change.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Explain why one image and three configurations beat three images</li>
+      <li>Put a ConfigMap into a container in three ways, and choose the right one for a case</li>
+      <li>Predict what a running container sees after an edit: a variable, a file, a <code>subPath</code> file</li>
+      <li>Write a whole config file as one entry, with <code>|</code></li>
+      <li>Say which source wins when a variable is set more than once</li>
+      <li>Find the cause of <code>CreateContainerConfigError</code>, and change config so that it can be rolled back</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-03-pod-manifests.html#pod-yml">02-03</a> a Pod's YAML, field by field</li>
+      <li><a href="../02-workloads/02-05-namespaces.html">02-05</a> Namespaces: a Pod sees only the ConfigMaps of its own</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> a rolling update, <code>kubectl rollout restart</code> and <code>undo</code></li>
+      <li><a href="../00-containers/00-04-run-and-build.html">00-04</a> <code>ENV</code> and the start command of an image</li>
+      <li><a href="04-01-storage-theory.html#objects">04-01</a> a volume that is mounted into a container</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-configmap">ConfigMap</a>: settings outside the image, as keys and values</li>
+      <li><a href="../glossary.html#term-env-envfrom">env / envFrom</a>: one key, or all keys, as environment variables</li>
+      <li><a href="../glossary.html#term-configmap-volume">ConfigMap volume</a>: one file per key, kept up to date by the kubelet</li>
+      <li><a href="#pipe">literal block, <code>|</code></a>: many lines as one value, line breaks kept</li>
+      <li><a href="../glossary.html#term-subpath">subPath</a>: mounts one file of a volume, not the whole folder</li>
+      <li><a href="#what">immutable</a>: the data can't be changed any more</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods and containers</span>
     <span class="chip c-spec">desired configuration: the ConfigMap, the Pod spec</span>
@@ -173,19 +199,17 @@
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does an update reach a mounted file?</h4><p>The kubelet watches the ConfigMaps its Pods use. On a change it writes the new files into a <b>new</b> hidden folder and then swaps one symlink (<code>..data</code>) to point at it.
-      All files change at the same instant: the app never sees half an update. The delay can be as long as the kubelet's sync period plus the cache delay: the book's "a minute or so".</p></div>
-    <div class="card"><h4>Why do env variables never change?</h4><p>A process gets its environment once, from its parent, when it starts. Nothing outside can rewrite it. To pick up a new value the container must be started again: replace the Pod (<code>kubectl rollout restart</code> for a Deployment).</p></div>
-    <div class="card"><h4>Does my app reload the new file?</h4><p>Only if it is written to. Kubernetes updates the <b>file</b>; whether NGINX re-reads it is NGINX's business. Many apps need a signal, a reload endpoint, a small sidecar that watches the file, or a restart.</p></div>
     <div class="card"><h4>Where should a ConfigMap live?</h4><p>In the same Namespace as the Pods that use it, and in version control next to the Deployment. One ConfigMap per app and environment is the usual shape; Kustomize (lesson <a href="../07-beyond-the-book/07-09-kustomize.html">07-09</a>) generates them per overlay.</p></div>
-    <div class="card"><h4>Why do teams put a hash in the name?</h4><p>So a config change is a <b>rollout</b>: a new ConfigMap <code>app-config-7f9c</code>, the Deployment's template names it, old Pods keep the old config, and a rollback brings the old config back too. Editing in place has no history and no undo.</p></div>
-    <div class="card"><h4>What if the ConfigMap is missing?</h4><p>Referenced by env: the container cannot be created (<code>CreateContainerConfigError</code>). Referenced by a volume: the Pod waits in <code>ContainerCreating</code>. Mark a reference <code>optional: true</code> to start without it.</p></div>
   </div>
   <div class="callout">
     <strong>What a ConfigMap is NOT</strong>
     Not a place for secrets: anyone who can read the Namespace's ConfigMaps reads them in plain text. Not a database or a file share: 1 MiB, and every kubelet that uses it keeps a copy.
     Not a live channel into your app: env values are frozen at start, files arrive after a delay and the app must re-read them. Not versioned: an edit overwrites. And not cross-Namespace.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="hands-on">6. Hands-on: the book's ConfigMaps, command by command</h2>
@@ -932,6 +956,85 @@ ${S("sys", "mount the folder elsewhere and point the app (or a symlink) at it")}
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "A team builds one image for each environment: <code>shop-dev</code>, <code>shop-test</code> and <code>shop-prod</code>. The tests pass, and production still fails. Which weakness of this way does that show?", options: [
+      { text: "The image that was tested isn't the image that runs in production", correct: true, explain: "Three builds are three different things. With the config outside, exactly the image that passed the tests goes on, and only the settings change." },
+      { text: "An image with a configuration inside it starts more slowly than others", explain: "A few lines of text don't change the start. The problem isn't speed, but that app and settings can't be changed apart from each other." },
+      { text: "Kubernetes can't run three images of the same app in a single cluster", explain: "It can, without any trouble. The cost lies with the people: three builds, three repositories, three versions to look after." },
+      { text: "A configuration inside the image can't be read by the app at run time", explain: "Of course it can; that is why it works at all. But a typo in it needs a new build of the image." },
+    ] },
+    { tag: "how", prompt: "A ConfigMap <code>multimap</code> has the keys <code>given</code> and <code>family</code>. You mount it as a volume at <code>/etc/name</code>. What does the container find there?", options: [
+      { text: "Two files, <code>given</code> and <code>family</code>, each with its value as the content", correct: true, explain: "One file per key: the name is the key, the content is the value. See <a href='#config-4'>step 4 of the scene</a>." },
+      { text: "One file, <code>multimap</code>, with a line for each of the two keys in it", explain: "The ConfigMap's own name doesn't show up in the folder. One file with several lines comes from <i>one</i> key with a value of several lines." },
+      { text: "Two folders, <code>given</code> and <code>family</code>, each with a file <code>value</code> in it", explain: "There is no such level in between. A key becomes a file directly." },
+      { text: "One file, <code>data</code>, with the YAML of the whole ConfigMap in it", explain: "The container gets the finished values, no YAML. Only an app that asks the API server sees the object itself." },
+    ] },
+    { tag: "how", prompt: "An old program takes its log level only as an argument, <code>--level=…</code>. The value should come from the key <code>level</code> of a ConfigMap. How do you do it, without changing the program?", options: [
+      { text: "Make a variable <code>LEVEL</code> from the key, and write <code>--level=$(LEVEL)</code> in <code>args</code>", correct: true, explain: "Kubernetes puts the value of the container's own variable in place of <code>$(LEVEL)</code> before the container starts. The way over the command always goes through a variable, and like a variable it never changes in a running container." },
+      { text: "Mount the map at <code>/etc/app</code>, and write <code>--level=/etc/app/level</code> in <code>args</code>", explain: "The program would get the file's path as its log level, not the content. This works for programs that take the name of a config <i>file</i>." },
+      { text: "Name the map under <code>envFrom</code>; the program then finds <code>level</code> by itself", explain: "Then there is a variable <code>level</code>, but this program only looks at its arguments." },
+      { text: "Write <code>--level=$(configmap.level)</code> in <code>args</code>; Kubernetes looks the key up", explain: "<code>$(…)</code> only knows the variables of this container. An unknown name stays as it is written." },
+    ] },
+    { tag: "how", prompt: "A ConfigMap is edited: <code>LEVEL: info</code> becomes <code>LEVEL: debug</code>. Pod A reads the key as an environment variable, Pod B from a mounted folder. What do the two see an hour later, without a restart?", options: [
+      { text: "A still sees <code>info</code>; the file in B says <code>debug</code>", correct: true, explain: "A process gets its environment once, when it starts, and nothing from outside can rewrite it. The folder is kept up to date by the kubelet, usually within about a minute (its sync period plus the delay of its cache)." },
+      { text: "A sees <code>debug</code>; the file in B still says <code>info</code>", explain: "Just the other way round. The kubelet can rewrite a file, but not the environment of a running process." },
+      { text: "Both see <code>debug</code>, since both name the same map", explain: "They name the same map, but A copied the value at its start. The reference is looked at again only when a new container starts." },
+      { text: "Both still see <code>info</code>, since no container restarted", explain: "That is right for A. A mounted folder changes without a restart: that is the strength of this way." },
+    ] },
+    { tag: "why", prompt: "The kubelet doesn't write into the mounted files one after the other. It fills a new hidden folder and then moves one symlink, <code>..data</code>. What is that good for?", options: [
+      { text: "All files change at the same instant, so the app never finds half an update", correct: true, explain: "Think of two settings that belong together, such as a host and its port: a new one with an old one would be wrong. After the swap both are new." },
+      { text: "The old files stay in the Pod, so that the app can go back to them any time", explain: "The swap leaves only the new version visible. Going back is up to you: with a ConfigMap under a new name for each version." },
+      { text: "The app is told about the change, since a symlink sends a signal when it moves", explain: "Nobody sends a signal. The app has to look for itself, or be told: with a reload call, a small helper container or a restart." },
+      { text: "The change is visible at once, since moving a symlink takes no time at all", explain: "The swap is quick, but before it comes the waiting: until the kubelet's next sync, a minute or more." },
+    ] },
+    { tag: "how", prompt: "Only the file <code>site.conf</code> should appear in a folder of the image that already has files. You mount it with <code>subPath: site.conf</code>, and it works. Later you edit the ConfigMap. What happens to the file in the running container?", options: [
+      { text: "It keeps its old content until the container is started again", correct: true, explain: "A <code>subPath</code> mount is tied to the file as it was at the start, not to the symlink <code>..data</code>. It looks like the volume way and behaves like a variable (<a href='#config-11'>step 11</a>). For updates, mount the whole folder at a path of its own." },
+      { text: "It gets the new content within about a minute, like every volume", explain: "That holds for a mounted folder. A single file with <code>subPath</code> goes past the symlink that the kubelet moves." },
+      { text: "It disappears, since the hidden folder it came from is replaced", explain: "The mounted file stays usable. It is only cut off from all later versions." },
+      { text: "It gets the new content, but the other files of the folder vanish", explain: "Hiding the image's other files is what mounting a whole folder over them does. That is why people reach for <code>subPath</code>." },
+    ] },
+    { tag: "scenario", prompt: "You fix a value in the ConfigMap of NGINX, which is mounted as a folder. Five minutes later <code>kubectl exec web -- cat /etc/nginx/conf.d/site.conf</code> prints the new text, but NGINX still behaves as before. What is the matter?", options: [
+      { text: "NGINX read the file at its start, and nobody told it to read it again", correct: true, explain: "Kubernetes changes the file; whether the app notices is the app's business. NGINX needs a reload signal, a small sidecar that watches the file, or a restart of the Pods." },
+      { text: "The kubelet has updated the file for <code>cat</code> only, but not for NGINX yet", explain: "Both read the same file in the same container. If <code>cat</code> shows the new text, it is there for every process." },
+      { text: "The kubelet needs more time, since every process has its own cache of it", explain: "The kubelet's part is done as soon as the file has the new text. Nothing further will arrive, however long you wait." },
+      { text: "The API server hasn't stored the change yet, so NGINX still gets the old", explain: "The way goes from the API server over the kubelet into the file. The new text at the end proves that every station before it has it." },
+    ] },
+    { tag: "how", prompt: "Both ConfigMaps contain the key <code>LOG_LEVEL</code>, and the image has a line <code>ENV LOG_LEVEL=debug</code>: <pre class='code'>envFrom:\n- configMapRef: { name: defaults }     # LOG_LEVEL: info\n- configMapRef: { name: overrides }    # LOG_LEVEL: warn</pre> Which value does the app see?", options: [
+      { text: "<code>warn</code>: of several <code>envFrom</code> sources the last one with that key wins", correct: true, explain: "So you can put layers on top of each other: the shared defaults first, the special values after them. An entry under <code>env</code> would beat both. Try it in <a href='#precedence'>the rule</a>." },
+      { text: "<code>info</code>: the first source sets the variable, and later ones can't change it", explain: "It is the other way round: a later source in the list replaces what an earlier one has set." },
+      { text: "<code>debug</code>: the value in the image is there first, so it stays the way it is", explain: "The image only has the default. Everything that stands in the Pod's spec beats it." },
+      { text: "None: with two values for a name the container isn't started at all", explain: "Overriding is allowed and happens without a warning. That is why a duplicate you didn't mean is hard to see. <code>kubectl exec … -- env</code> shows what arrived." },
+    ] },
+    { tag: "what", prompt: "A config file with five lines goes into a ConfigMap, but the author forgets the <code>|</code> after <code>test.conf:</code>. The YAML is accepted, but the app complains about a broken file. What does the file look like?", options: [
+      { text: "All five lines stand in one long line, joined with spaces", correct: true, explain: "Without the sign YAML folds the lines. The <code>|</code> says: this is one value, and the line breaks belong to it. Compare the signs <a href='#pipe'>here</a>." },
+      { text: "Only the first line is there, and the other four are lost", explain: "YAML doesn't cut off the text. The words are all there, only the line breaks are gone." },
+      { text: "Five files are there, each of them with one of the lines", explain: "Five files would need five keys. Here it is one key, with or without the sign." },
+      { text: "The five lines are there, but each still has its indentation", explain: "Indentation is taken away in both cases. It only shows which lines belong to the value." },
+    ] },
+    { tag: "scenario", prompt: "A node died last night, and a Pod that had run for weeks doesn't start on the new node: <pre class='code'>NAME        READY   STATUS                       RESTARTS   AGE\napi-7d4b…   0/1     CreateContainerConfigError   0          6h\n\nError: couldn't find key db_host in ConfigMap shop/api-config</pre> What has most likely happened?", options: [
+      { text: "Somebody removed or renamed the key weeks ago; only the new start notices it", correct: true, explain: "The running container had its copy of the value. An edit is accepted without a look at the Pods that depend on it, and the bill comes with the next start. Put the key back, and the kubelet starts the container by itself. (<code>optional: true</code> on the reference would start it without the variable.)" },
+      { text: "The new node hasn't received the ConfigMap yet, so the kubelet has to wait", explain: "The kubelet reads the map from the API server, on every node in the same way. And here it found the map: only the key is missing." },
+      { text: "The ConfigMap was stored on the dead node and is lost together with it", explain: "ConfigMaps are stored in the cluster (in etcd), not on a worker. The message names the map, so it exists." },
+      { text: "The Pod mounts the ConfigMap as a volume, and the mount fails on that node", explain: "A problem with a volume looks different: the Pod waits in <code>ContainerCreating</code>. This status belongs to environment variables." },
+    ] },
+    { tag: "notfor", prompt: "Which of these belongs into a ConfigMap?", options: [
+      { text: "An NGINX configuration of 200 lines that differs in test and production", correct: true, explain: "Settings that nobody has to hide, small, and different in each environment: this is what it was made for. The whole file is one entry." },
+      { text: "The password of the database that the app logs in to when it starts", explain: "Everybody who may read the ConfigMaps of the Namespace reads it in plain text. That is a job for a Secret, and even that needs more protection (<a href='04-04-secrets.html'>04-04</a>)." },
+      { text: "A product list of 8 MB that the app loads into its memory at its start", explain: "The limit is 1 MiB for the whole object, and every kubelet that uses it keeps a copy. Take a volume, an object store or a database." },
+      { text: "The counter of orders that three Pods of the app raise with every sale", explain: "Changing data belongs in a database. A ConfigMap in a volume is read-only for the app, and it reaches the Pods with a delay." },
+    ] },
+    { tag: "where", prompt: "Pods in the Namespaces <code>shop</code> and <code>billing</code> need the same ConfigMap <code>regions</code>. It exists in <code>shop</code>. What do you do for the Pods in <code>billing</code>?", options: [
+      { text: "Create the map in <code>billing</code> too, best from the same file in Git", correct: true, explain: "A Pod can only name ConfigMaps of its own Namespace. So each Namespace gets its own copy, and the file in version control keeps them equal." },
+      { text: "Write the reference as <code>shop/regions</code> in the Pods of <code>billing</code>", explain: "The field <code>name</code> takes a name, not a path. There is no field for another Namespace." },
+      { text: "Move the map to <code>default</code>, since every Namespace can read there", explain: "<code>default</code> is a Namespace like any other. Nothing is inherited from it." },
+      { text: "Create it without a Namespace, so that the whole cluster sees it", explain: "That doesn't exist for ConfigMaps. If you leave the Namespace out, the map lands in the current one of your kubectl." },
+    ] },
+    { tag: "scenario", prompt: "Your Deployment reads its settings from the ConfigMap <code>app-config</code> with <code>envFrom</code>. So far the team edits the map and then runs <code>kubectl rollout restart</code>. Last week an edit was wrong, and <code>kubectl rollout undo</code> didn't help. Why not? How would you change the way of working?",
+      hint: "What does a rollback bring back, and what does it not touch? Where does the content of the map stand?",
+      reveal: "<b>Why undo didn't help:</b> a rollback brings back the old Pod template. The template only contains the <i>name</i> <code>app-config</code>, and behind that name now stands the wrong content. A ConfigMap has no versions: an edit overwrites.<br><br><b>Better:</b> don't edit, create a new map for each version, such as <code>app-config-v2</code> or with a hash in its name (<code>app-config-7f9c</code>), and name it in the Deployment's template. Then a change of config is a change of the template, so it is a normal rolling update: old Pods keep the old map, new Pods get the new one.<br><br><b>What you gain:</b> <code>kubectl rollout undo</code> brings the old name back and with it the old settings. No separate restart is needed, and a removed key can't surprise an old Pod. <code>immutable: true</code> makes sure that nobody edits after all.<br><br><b>The price:</b> old maps stay behind and have to be cleaned up, but only when no old ReplicaSet needs them any more. <i>Looking ahead:</i> Kustomize puts the hash into the name for you (<a href='../07-beyond-the-book/07-09-kustomize.html'>07-09</a>)." },
+  ]);
 </script>
 </body>
 </html>

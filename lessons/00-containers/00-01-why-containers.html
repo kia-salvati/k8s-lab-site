@@ -44,6 +44,26 @@
     a container is an ordinary Linux process that brings its own files and <b>shares the host's kernel</b>. A virtual machine brings its own kernel.
     Everything else in this module follows from that one difference.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Count the kernels and the copies of the libraries in a server with plain apps, with VMs and with containers</li>
+      <li>Explain what dependency hell is, and how VMs and containers each end it</li>
+      <li>Calculate how many VMs or containers fit on a server</li>
+      <li>Name what a container shares with its host, and what it brings along</li>
+      <li>Decide between a container and a VM for a given app</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li>Nothing: the course starts here. You only need to know what a server, a process and a terminal are.</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-container">container</a>: a process with its own view of the system, on the host's kernel</li>
+      <li><a href="../glossary.html#term-virtual-machine">virtual machine (VM)</a>: a whole computer made of software, with its own kernel</li>
+      <li><a href="../glossary.html#term-hypervisor">hypervisor</a>: the software that shows each VM its fake hardware</li>
+      <li><b>kernel</b>: the core of an operating system, which starts processes and drives the hardware</li>
+      <li><b>dependency hell</b>: two apps need two versions of one shared library</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: apps, containers, images</span>
     <span class="chip c-plumbing">plumbing: kernel, hypervisor, guest OS, shared libraries</span>
@@ -203,13 +223,6 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How can an Alpine container run on a Fedora host?</h4><p>A Linux "distribution" is a kernel plus a pile of files. The container brings Alpine's <b>files</b>; the kernel stays Fedora's.
-      Linux keeps its system-call interface stable, so old and new userlands run on one kernel.</p></div>
-    <div class="card"><h4>Why are containers so fast to start?</h4><p>Nothing boots. The kernel is already running. Starting a container is: prepare a directory, create namespaces, start a process.</p></div>
-    <div class="card"><h4>Where is the catch?</h4><p>The shared kernel. A kernel bug that lets a process escape affects every container on the host. A container cannot run a Windows app on Linux,
-      or need kernel 6.x features on a 4.x host.</p></div>
-    <div class="card"><h4>So which one do I use?</h4><p>Both. New apps: containers first (the book's words). Under them: VMs, as the machines your containers run on, and wherever you need another OS or stronger walls.</p></div>
-    <div class="card"><h4>Is a container a "lightweight VM"?</h4><p>As a first picture, fine. As a mental model for debugging, no: there is no second kernel, no boot, no init system by default. <code>ps</code> on the host shows the container's processes.</p></div>
     <div class="card"><h4>Do containers need Docker?</h4><p>No. Docker made containers popular (2013); the kernel features are older. Today podman, containerd and CRI-O run the same OCI images. This course uses <b>podman</b>.</p></div>
   </div>
   <div class="callout">
@@ -218,6 +231,10 @@
     Not persistent: files written inside are gone when the container is removed (volumes fix that: <a href="00-04-run-and-build.html">lesson 00-04</a>).
     Not magic portability across CPU types or operating systems: an image is built for one OS and one architecture (<a href="#break-it">break-it A</a>).
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Eleven questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: prove that a container shares your kernel</h2>
@@ -506,6 +523,73 @@ docker.io/library/alpine   3.22    9234e8fb04c4  6 weeks ago   8.61 MB</span>
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "One server runs three VMs, and four containers run directly on the host beside them. How many kernels are running on it?", options: [
+      { text: "4: one for the host and one in each VM", correct: true, explain: "The host's kernel, plus three guest kernels. The four containers add none: they are processes on the host's kernel." },
+      { text: "7: one in each VM and one in each container", explain: "A container has no kernel of its own. And the host's kernel is missing in this count: somebody has to run the VMs." },
+      { text: "8: one for the host, and one for each box", explain: "This counts the containers like VMs. That is the central difference: a VM boots its own kernel, a container uses the one that already runs." },
+      { text: "1: they all share the kernel of the host", explain: "True for the four containers. But a VM boots a complete guest OS with a kernel of its own." },
+    ] },
+    { tag: "how", prompt: "An Alpine Linux container runs on a Fedora host. How is that possible?", options: [
+      { text: "The container brings Alpine's files, and the kernel below it stays Fedora's", correct: true, explain: "A Linux \"distribution\" is a kernel plus a pile of files, and only the files are in the container. Linux keeps its system-call interface stable, so old and new userlands run on one kernel." },
+      { text: "The container brings Alpine's kernel, which runs next to the one of Fedora", explain: "No second kernel starts. <code>uname -r</code> prints the host's version inside the container, too." },
+      { text: "Podman translates the system calls of Alpine into the ones that Fedora knows", explain: "Nothing is translated: the calls go straight to the kernel, and they are the same ones in every Linux distribution." },
+      { text: "Alpine is built from Fedora's packages, so their libraries can be exchanged", explain: "They are separate distributions, even with different C libraries. That does no harm, because the container uses its own files and none of Fedora's." },
+    ] },
+    { tag: "why", prompt: "What is the reason that a container typically starts in less than a second, and a VM doesn't?", options: [
+      { text: "Nothing has to boot: the kernel is already running, and only a process is started", correct: true, explain: "The engine prepares a directory, creates namespaces and starts your program. A VM goes through firmware, guest kernel, init system and services first." },
+      { text: "Its image is smaller: with a disk image of the same size, a VM would start as fast", explain: "Smaller images help with the download. But even a tiny VM has to boot a kernel and its services." },
+      { text: "It was started before: the engine keeps a paused copy of each container in memory", explain: "No copy is waiting. Each start creates a new process from the files of the image." },
+      { text: "It gets its hardware faster: fake devices for a container are simpler than for a VM", explain: "A container gets no fake devices at all. The hardware is only virtualized for a VM." },
+    ] },
+    { tag: "why", prompt: "In <a href='#ship-2'>step 2 of the scene</a>, app B needs OpenSSL 3 and app A stops working. How do containers solve that?", options: [
+      { text: "Each app brings its own copy of the library, so the two versions never meet", correct: true, explain: "Each container has its own files. One finds <code>libssl.so.1.1</code>, the other <code>libssl.so.3</code>, and the server's own copy doesn't matter to either." },
+      { text: "Each app gets its own kernel, and the library belongs to the kernel it runs on", explain: "OpenSSL is an ordinary file, not a part of the kernel. An own kernel per app is what VMs have, and they pay for it with a guest OS each." },
+      { text: "The engine picks a version that both of the apps can work with, and installs that", explain: "Often no such version exists, and that is the whole problem. Containers don't look for a compromise: they stop the sharing." },
+      { text: "The apps take turns: the library is exchanged whenever the other container is running", explain: "Both run at the same time, each with its own files. Nothing is exchanged on the host." },
+    ] },
+    { tag: "how", prompt: "A server has 24 GiB of RAM, and its host OS needs 2 GiB. One copy of the app needs 1.5 GiB, a guest OS 1 GiB, and a container adds 0.01 GiB. What fits, by <a href='#density'>the rule of section 4</a>?", options: [
+      { text: "8 VMs, or 14 containers", correct: true, explain: "22 GiB are left for apps. 22 ÷ (1.5 + 1) = 8.8, so 8 VMs. 22 ÷ (1.5 + 0.01) = 14.6, so 14 containers. Always round down: half a copy doesn't run." },
+      { text: "9 VMs, or 15 containers", explain: "This is 24 ÷ 2.5 and 24 ÷ 1.51: the 2 GiB of the host OS weren't subtracted. (Rounding up instead of down gives the same wrong numbers.)" },
+      { text: "14 VMs, or 14 containers", explain: "Here the guest OS is missing: 22 ÷ 1.5. It is the overhead that makes the difference between the two, 1 GiB for each VM." },
+      { text: "8 VMs, or 8 containers", explain: "This gives each container a guest OS of 1 GiB, too. A container has only about 0.01 GiB of bookkeeping." },
+    ] },
+    { tag: "how", prompt: "A colleague is looking for a problem in a container and says: \"It is a small VM, so I'll look for its machine on the host.\" What does he find there?", options: [
+      { text: "Ordinary processes, which <code>ps</code> on the host shows with a PID of their own", correct: true, explain: "As a first picture, \"lightweight VM\" is fine. For debugging it misleads: there is no second kernel, no boot, and by default no init system. A container is a process with a private view." },
+      { text: "One process of the hypervisor, with the container's processes hidden inside it", explain: "That is how a VM looks from its host: one helper program, and the guest's processes are invisible. No hypervisor is involved in a container." },
+      { text: "A disk image with a guest OS, and the processes only appear after logging in", explain: "A container has no disk image of an OS and needs no login. Its processes are in the host's own list." },
+      { text: "Nothing at all, because a container hides its processes even from the host itself", explain: "The wall works in the other direction: the container doesn't see the host's processes. The host sees everything." },
+    ] },
+    { tag: "where", prompt: "Containers need a Linux kernel. Where does it come from when you run a Linux container on a Mac?", options: [
+      { text: "From a small Linux VM that the container engine starts in the background", correct: true, explain: "On macOS and Windows the engine quietly runs such a VM first. The containers are processes in it and share <i>its</i> kernel." },
+      { text: "From the image, which carries a Linux kernel for systems without one", explain: "An image never carries a kernel that gets used. It holds the app and its libraries." },
+      { text: "From the kernel of macOS, which understands the system calls of Linux", explain: "macOS has another kernel with other system calls. That's why the detour through a VM is needed." },
+      { text: "From the container registry, which runs the container on a Linux server", explain: "A registry stores images and hands them out. The container runs on your own machine." },
+    ] },
+    { tag: "notfor", prompt: "You rent out computing time, and strangers may run <b>any code</b> they like on your server. What is the best wall between two customers?", options: [
+      { text: "A VM for each customer, because a guest would have to break the hypervisor", correct: true, explain: "The wall between containers is the shared kernel. One kernel bug that lets a process escape exposes every container on the host. The hypervisor is a much smaller target." },
+      { text: "A container for each customer, because they can't see each other's processes", explain: "They can't see them, but they all talk to the same kernel. That is good enough between your own apps, but not as the only wall against hostile code." },
+      { text: "A user account for each customer, because Linux protects the files of each user", explain: "This wall is even lower: they share the kernel and also process list, ports and libraries." },
+      { text: "An own image for each customer, because then no files are shared between them", explain: "Images separate files. The danger here is the kernel that all containers use, whatever image they come from." },
+    ] },
+    { tag: "notfor", prompt: "For which of these is a Linux container on a Linux server the <b>wrong</b> choice?", options: [
+      { text: "An old accounting program that was only ever released for Windows", correct: true, explain: "A container has the host's kernel, and a Windows program needs the one of Windows. This is a case for a VM. The same holds for an app that needs a newer kernel than the host has." },
+      { text: "A web shop that was written in Python 3.12, on a host with Python 3.9", explain: "Exactly what containers are for: the image brings its own Python." },
+      { text: "A service that is started and stopped many times every day by a scheduler", explain: "A good fit: a start is only the start of a process, so it takes a fraction of a second." },
+      { text: "A program that runs next to twenty others, with only a little RAM for each", explain: "The smaller the app, the more a guest OS for each one hurts. Here containers save the most." },
+    ] },
+    { tag: "scenario", prompt: "Yesterday somebody opened a shell in the running <code>shop</code> container and installed a fix there. This morning the container was removed and started again from its image, and the fix is gone. What is the right way?", options: [
+      { text: "Put the fix into the image, and start new containers from the new image", correct: true, explain: "A container's own files die with it. It isn't a machine that you patch and keep: what every container needs belongs in the image." },
+      { text: "Install it once more, and from now on never remove that container again", explain: "Then this one container is irreplaceable, and nobody knows what is in it. Orchestrators replace containers all day: they must be disposable." },
+      { text: "Install the fix on the host, because all containers get their files from there", explain: "They get only the <i>kernel</i> from the host. Libraries and programs come from the image." },
+      { text: "Run an SSH server in the container, so that the fix can be repeated faster", explain: "It would still be lost at every replacement. And an SSH server is one more program to patch and to protect." },
+    ] },
+    { tag: "scenario", prompt: "Your team moves a shop to the cloud: eight small services written by yourselves, one old program that needs Windows, and a tool from another company whose code you don't trust. What runs in containers, what in VMs, and why not all of it in the same?",
+      hint: "Ask two questions for each part: which kernel does it need? And how strong must the wall around it be?",
+      reveal: "<b>Both, side by side.</b><br><br><b>The eight services: containers.</b> For new apps they are the normal starting point. They are packed with their libraries, start fast, and don't pay for eight guest operating systems.<br><br><b>The Windows program: a VM</b>, because a container can only use the kernel of its host.<br><br><b>The tool you don't trust: a VM</b> too (or a sandboxed runtime such as Kata Containers or gVisor), because containers share one kernel, and a kernel bug would open the way to the other services.<br><br>And below the containers there is a VM again: the server that you rent in a cloud is one itself (<a href='#ship-8'>step 8</a>)." },
+  ]);
 
   /* ── One picture (data in 00-01-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "00-01");

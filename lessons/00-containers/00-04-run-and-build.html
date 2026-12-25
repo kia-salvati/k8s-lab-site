@@ -39,6 +39,30 @@
   <p class="lede">Now the daily work. You write a <b>Containerfile</b>, build an image from it, run it with a published port, an environment variable and a volume, look inside, and push it to a registry.
     Every flag here comes back in Kubernetes as a YAML field, so learn what each one does to the container, not just how to type it.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Read a Containerfile line by line, and say which lines make a layer</li>
+      <li>Put the lines into an order in which a code change is built in seconds</li>
+      <li>Work out which command a container starts, from ENTRYPOINT, CMD and the command line</li>
+      <li>Open a container to the outside with a port, an environment variable and a volume</li>
+      <li>Find out from the symptom whether the host port, the container port or the app is wrong</li>
+      <li>Say what survives when a container is replaced</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="00-02-images-registries.html#layers">00-02</a> layers, the writable layer, and why a deleted file still takes up space</li>
+      <li><a href="00-02-images-registries.html#names">00-02</a> image names, tags and registries</li>
+      <li><a href="00-03-namespaces-cgroups.html#namespaces">00-03</a> the net namespace: a container has its own ports. PID 1 is its first process.</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-containerfile">Containerfile (Dockerfile)</a>: the recipe from which an image is built</li>
+      <li><a href="../glossary.html#term-podman">podman</a>: a container engine without a daemon, with the same commands as Docker</li>
+      <li><a href="../glossary.html#term-build-context">build context</a>: the directory whose files <code>COPY</code> can read</li>
+      <li><a href="../glossary.html#term-entrypoint-cmd">ENTRYPOINT and CMD</a>: the program of the image, and the arguments it gets by default</li>
+      <li><b>port mapping</b>: a host port whose traffic is passed to a container port</li>
+      <li><a href="../glossary.html#term-named-volume">named volume</a>: a directory outside the container that outlives it</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">what you ask for: the Containerfile, your flags</span>
     <span class="chip c-workload">your workload: image layers, the container, its data</span>
@@ -173,13 +197,12 @@
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does <code>podman stop</code> stop a container?</h4><p>SIGTERM to PID 1, wait 10 seconds (<code>-t</code> changes it), then SIGKILL. An app that handles SIGTERM exits cleanly at once; one that ignores it costs you the full 10 seconds and loses unsaved work. Kubernetes does the same, with 30 seconds.</p></div>
-    <div class="card"><h4>Where do the logs come from?</h4><p>From the process's <b>stdout and stderr</b>. podman captures them; <code>podman logs</code> prints them. So a containerized app logs to the terminal, not to a file. <code>kubectl logs</code> works the same way.</p></div>
-    <div class="card"><h4>Why is my image 1 GB?</h4><p>A big base, build tools left in, package caches not cleaned in the same RUN, or <code>COPY . .</code> with a <code>node_modules</code> or <code>.git</code> directory. <code>podman history</code> shows which step added what.</p></div>
-    <div class="card"><h4>Why run as non-root if root is mapped to me anyway?</h4><p>Rootless mapping protects the <b>host</b>. Non-root inside protects the <b>container's own files</b> from the app, and the image will also run on clusters that forbid root containers.</p></div>
-    <div class="card"><h4>Where did my container go after a reboot?</h4><p>Nothing restarts it: podman has no daemon. <code>--restart</code> policies work while your session lives; for boot-time start you hand the container to systemd (a Quadlet <code>.container</code> file). On many hosts, that job belongs to an orchestrator: <a href="00-05-why-orchestration.html">lesson 00-05</a>.</p></div>
     <div class="card"><h4>What is podman NOT for?</h4><p>Running your production across several machines: it knows one host. It will not move a container when a server dies, spread replicas, or roll out a new version without a gap.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="hands-on">6. Hands-on: build it, run it, look inside</h2>
@@ -563,6 +586,85 @@ app.py: error: unrecognized arguments: --prot 8000</span>
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Which of these lines of a Containerfile adds a layer with files to the image?", options: [
+      { text: "<code>COPY app.py .</code>", correct: true, explain: "<code>FROM</code>, <code>RUN</code> and <code>COPY</code> bring or change files. The new or changed files become a layer." },
+      { text: "<code>ENV GREETING=\"hello\"</code>", explain: "It writes a default value into the config. No file changes, so there is no layer with files." },
+      { text: "<code>EXPOSE 8000</code>", explain: "It writes a note about the port into the config. It doesn't even open the port." },
+      { text: "<code>USER 10001</code>", explain: "It writes into the config which user the process runs as. The user itself was created before, by a <code>RUN</code> line." },
+    ] },
+    { tag: "why", prompt: "A Containerfile copies all the code first and installs the packages in the next line. What is the disadvantage?", options: [
+      { text: "Each change of the code also runs the installation of the packages again", correct: true, explain: "The changed file breaks the cache at <code>COPY</code>, and after that nothing is reused. Put what changes rarely at the top, and your code at the bottom (<a href='#build-10'>steps 10</a> and <a href='#build-11'>11</a>)." },
+      { text: "Each change of the code also downloads the base image from the registry again", explain: "<code>FROM</code> stands above the changed line, so it still comes from the cache. Only the steps below are lost." },
+      { text: "The packages overwrite the code, because the later layer hides the earlier one", explain: "A layer only hides files with the same path. Your code in <code>/app</code> and the system's packages don't meet." },
+      { text: "The packages aren't in the image, since only the files up to <code>COPY</code> are kept", explain: "All steps are in the image, in any order. The order matters for the time of the build." },
+    ] },
+    { tag: "how", prompt: "An image has <code>ENTRYPOINT [\"python3\", \"app.py\"]</code> and <code>CMD [\"--port\", \"8000\"]</code>. You type <code>podman run shop --port 9000</code> (<code>shop</code> is the image). What does the container start?", options: [
+      { text: "<code>python3 app.py --port 9000</code>", correct: true, explain: "Words after the image name replace <code>CMD</code>. The program from <code>ENTRYPOINT</code> stays, unless you change it with <code>--entrypoint</code>." },
+      { text: "<code>python3 app.py --port 8000 --port 9000</code>", explain: "Your words aren't added to <code>CMD</code>. They take its place." },
+      { text: "<code>--port 9000</code>", explain: "That would hold for an image <i>without</i> an <code>ENTRYPOINT</code>. There your words are the whole command: <code>podman run busybox echo hi</code>." },
+      { text: "<code>python3 app.py --port 8000</code>", explain: "That is what runs without any words after the image name. <code>CMD</code> is only a default." },
+    ] },
+    { tag: "where", prompt: "In Kubernetes you want to change only the arguments of an image's program, and keep the program itself. Where do you write them?", options: [
+      { text: "Into <code>args:</code>, which takes the place of the image's <code>CMD</code>", correct: true, explain: "And <code>command:</code> takes the place of <code>ENTRYPOINT</code>. Leave both out, and the values of the image are used." },
+      { text: "Into <code>command:</code>, which takes the place of the image's <code>CMD</code>", explain: "The names sound like it, and many people fall for it. But <code>command:</code> replaces the <code>ENTRYPOINT</code>, so your arguments would be started as a program." },
+      { text: "Into <code>env:</code>, which the image's program reads as its arguments", explain: "Environment variables are something else: the app has to look them up by name. Arguments come on the command line." },
+      { text: "Into <code>ports:</code>, if an argument is a port, else into the image", explain: "In a Pod, the port is only information, just like <code>EXPOSE</code>. It passes nothing to the program." },
+    ] },
+    { tag: "how", prompt: "The app listens on port 5000 in its container. On your machine, 5000 is already taken, but 9000 is free. Which flag is right?", options: [
+      { text: "<code>-p 9000:5000</code>", correct: true, explain: "Left of the colon is your machine, right of it the inside. The app in the container keeps its 5000: it has a network namespace of its own." },
+      { text: "<code>-p 5000:9000</code>", explain: "The two sides are swapped. Podman would try to open 5000 on your machine, and that one is taken." },
+      { text: "<code>-p 9000:9000</code>", explain: "Podman starts without a complaint, but the traffic goes to port 9000 in the container, and nobody listens there." },
+      { text: "<code>-p 5000:5000</code>", explain: "The right side is right. On the left stands the host port that is taken: <code>address already in use</code>." },
+    ] },
+    { tag: "notfor", prompt: "The Containerfile says <code>EXPOSE 8000</code>, and you start the container without <code>-p</code>. What is <code>EXPOSE</code> <b>not</b> able to do?", options: [
+      { text: "Make the port reachable from the host, because it is only a note in the config", correct: true, explain: "Without <code>-p</code> your <code>curl localhost:8000</code> gets <code>Connection refused</code>. People and tools read the note, and nothing more happens. A Pod's <code>containerPort</code> is the same kind of note." },
+      { text: "Tell others which port the app uses, because that is only visible in the code", explain: "That is exactly what it does: it is documentation. <code>podman inspect</code> shows it." },
+      { text: "Appear in the finished image, because it only counts while the image is built", explain: "It is written into the config, so it stays. It just has no effect on the network." },
+      { text: "Stand in the file without <code>-p</code>, because podman then refuses the start", explain: "The container starts normally and runs. It just can't be reached from outside." },
+    ] },
+    { tag: "how", prompt: "A container was started with <code>-e MODE=test -v shop-data:/data</code>. You remove it with <code>podman rm -f</code> and start a new one from the same image, only with <code>-v shop-data:/data</code>. What is still there?", options: [
+      { text: "The files under <code>/data</code>, but not the value of <code>MODE</code>", correct: true, explain: "The named volume lives outside the container. The variable belonged to the old container: now the image's own default counts again, if there is one." },
+      { text: "The value of <code>MODE</code>, but not the files under <code>/data</code>", explain: "It is the other way round. Settings have to be given at each start; the volume outlives the container." },
+      { text: "Both of them, since the new one was started from the same image", explain: "The image knows neither of them. The files are in the volume, and the variable was only given to the first container." },
+      { text: "Neither of them, since <code>rm -f</code> removes all that the container had", explain: "It removes the writable layer and stops the container before. Named volumes are kept on purpose." },
+    ] },
+    { tag: "where", prompt: "An app writes its log to <code>/var/log/shop.log</code> in the container, and <code>podman logs</code> stays empty. Where should the app write to?", options: [
+      { text: "To stdout and stderr, because that is what podman captures and shows", correct: true, explain: "A containerized app logs to the terminal and not to a file. <code>kubectl logs</code> works in the same way." },
+      { text: "To <code>/var/log/containers</code>, because podman reads this path in each container", explain: "Podman reads no log files inside containers. It keeps what the process prints." },
+      { text: "To a volume, because podman only shows files that outlive the container", explain: "A volume would keep the file, but <code>podman logs</code> would still be empty: it doesn't look into files." },
+      { text: "To the network, because a container can't hand anything directly to the host", explain: "It can: stdout and stderr of its process are captured by the engine. Nothing has to be sent." },
+    ] },
+    { tag: "how", prompt: "<code>podman stop</code> takes 10 seconds with one image, and ends at once with another one. What is the reason?", options: [
+      { text: "The first app doesn't react to SIGTERM, so podman waits and then sends SIGKILL", correct: true, explain: "Podman asks politely first, waits 10 seconds (<code>-t</code> changes that), then kills; unsaved work is lost. Often the cause is a shell as PID 1, from the plain-text form of <code>ENTRYPOINT</code>: it doesn't pass the signal on. Kubernetes does the same with 30 seconds." },
+      { text: "The first app has a larger image, and it has to be removed from the memory first", explain: "<code>stop</code> ends processes. The image stays on the disk as it is, whatever its size." },
+      { text: "The first app has a volume, and its data has to be copied to the host before the end", explain: "A volume <i>is</i> a directory of the host. Nothing is copied when the container stops." },
+      { text: "The first app runs as root, and podman has to ask before it may stop such a process", explain: "Podman sends the signal without asking anybody. With root or not, the app gets SIGTERM first." },
+    ] },
+    { tag: "why", prompt: "In rootless podman, root in the container is only your own user on the host. Why does the Containerfile have <code>USER 10001</code> all the same?", options: [
+      { text: "So the app can't change the files of its own container, and stricter clusters accept it", correct: true, explain: "The mapping protects the <i>host</i>. A non-root user inside protects the container's own files from the app. And there are Kubernetes clusters that forbid containers with root." },
+      { text: "So the app may open port 8000, which is only allowed for the users with a high number", explain: "Ports from 1024 up are open to every user. A number like 10001 gives no special rights." },
+      { text: "So the app's process is visible on the host, because root's processes are hidden there", explain: "The host sees all processes of all containers, whatever their user." },
+      { text: "So the image becomes smaller, because the files of root don't have to be stored in it", explain: "<code>USER</code> is a line in the config. The files and their size stay the same." },
+    ] },
+    { tag: "scenario", prompt: "A small web app has become an image of 1.1 GB. <code>podman history</code> shows: base 50 MB, <code>RUN install compiler</code> 600 MB, <code>COPY . .</code> 450 MB (with <code>.git</code> and old test data), and at the end <code>RUN remove compiler</code> 0 MB. What helps?", options: [
+      { text: "Remove the compiler in the RUN that installs it, and exclude files from the context", correct: true, explain: "A later layer can't shrink an earlier one. So clean up in the same <code>RUN</code> (or build in two stages and copy only the result). A <code>.containerignore</code> keeps <code>.git</code> and the test data out." },
+      { text: "Repeat the last line several times, until <code>podman history</code> shows less for the compiler", explain: "Each of these lines only hides files that are hidden already. The 600 MB are in a finished layer." },
+      { text: "Build with <code>--no-cache</code>, because the cache of the old builds is a part of the image", explain: "The cache is on your machine, not in the image. This flag makes the build slower, not the image smaller." },
+      { text: "Take a smaller base, because the layers above grow in proportion to the size of the base", explain: "The base has 50 MB of 1,100. And the other layers are as large as the files they add, on any base." },
+    ] },
+    { tag: "scenario", prompt: "The container is <code>Up</code>, <code>podman ps</code> shows <code>0.0.0.0:8080->80/tcp</code>, and still <code>curl localhost:8080</code> fails. The app's log says: <code>listening on 0.0.0.0:8000</code>. What is wrong?", options: [
+      { text: "The right side of the mapping: it has to be <code>-p 8080:8000</code>", correct: true, explain: "The traffic arrives in the container at port 80, and nobody listens there. Podman doesn't check this, so the start gives no error. This is the most common mistake with ports." },
+      { text: "The left side of the mapping: it has to be <code>-p 8000:80</code>", explain: "Then you would call another door on the host, but it would still lead to port 80 in the container." },
+      { text: "The image: a line <code>EXPOSE 8000</code> is missing in the Containerfile", explain: "<code>EXPOSE</code> only documents. The mapping counts, and it is wrong here." },
+      { text: "The host: another program is already listening on port 8080", explain: "Then the container wouldn't have started at all: <code>address already in use</code>, and its status would be <code>Created</code>." },
+    ] },
+    { tag: "scenario", prompt: "A shop runs with <code>podman run -d …</code> on a single server. After a power cut the server is back, but the shop isn't. A colleague says: \"Then we'll put the restart command into the wiki.\" What is the reason, what is the better way on this one server, and which problem is left even then?",
+      hint: "Who would have to start the container after a boot? And what does podman know about other servers?",
+      reveal: "<b>The reason:</b> podman has no daemon, so nobody restarts the container after a boot. <code>--restart</code> only works as long as your session lives.<br><br><b>Better on this server:</b> hand the container over to systemd, which starts it at every boot. (Looking ahead: podman's way is a Quadlet <code>.container</code> file, <a href='#docker'>section 7</a>.) Then the start is described in a file that can be reviewed, and nobody has to read a wiki at night.<br><br><b>What is left:</b> podman knows only <i>one</i> host. If the server doesn't come back, nobody moves the shop to another one. Nor does podman spread copies over servers, or bring in a new version without a gap. That is the work of an orchestrator, the subject of <a href='00-05-why-orchestration.html'>the next lesson</a>." },
+  ]);
 
   /* ── One picture (data in 00-04-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "00-04");

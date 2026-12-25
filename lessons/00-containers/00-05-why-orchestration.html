@@ -45,6 +45,27 @@
   <p class="lede">You can now build and run a container. Real applications are <b>many</b> containers on <b>several</b> machines, and they must stay up at 3 am.
     This lesson runs such an app by hand until it hurts, and names each pain. The list of pains is the job description of an <b>orchestrator</b>. The rest of the course is about one: Kubernetes.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the four things that go wrong when containers are run by hand, and the fix for each</li>
+      <li>Decide whether a restart policy is enough, or whether a watcher on another machine is needed</li>
+      <li>Weigh what microservices give you against what they cost</li>
+      <li>Calculate how much manual work a week of releases is</li>
+      <li>Say what an orchestrator does, and what it leaves to you</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="00-04-run-and-build.html#run">00-04</a> <code>podman run</code> with a name, a port and settings</li>
+      <li><a href="00-04-run-and-build.html#ports">00-04</a> host port and container port</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-microservices">microservices</a>: one app made of many small apps that talk over the network</li>
+      <li><b>monolith</b>: one app with all features in one program</li>
+      <li><a href="../glossary.html#term-orchestrator">orchestrator</a>: software that places, watches and replaces containers on many machines</li>
+      <li><b>rescheduling</b>: starting a lost container again on another machine</li>
+      <li><b>desired state</b>: what should run, written down</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the microservices, as containers</span>
     <span class="chip c-controller">the orchestrator: watches, and changes state to match what you asked for</span>
@@ -193,13 +214,12 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does an orchestrator know what I want?</h4><p>You write it down as <b>desired state</b> ("3 of this image, reachable under this name") and hand it over. It does not run your commands; it keeps your description true. That model is <a href="../01-big-picture/01-03-declarative-model.html">lesson 01-03</a>.</p></div>
-    <div class="card"><h4>Why not a shell script with a loop?</h4><p>That is how every home-made orchestrator starts. Then it needs to survive its own host dying, handle two admins at once, remember state, and roll back. Finished, it is a small Kubernetes.</p></div>
-    <div class="card"><h4>Where does the orchestrator run?</h4><p>Not on the machines it must be able to lose. Kubernetes splits itself: a <b>control plane</b> that decides, on its own nodes, and an agent on every worker (<a href="../01-big-picture/01-02-architecture.html">lesson 01-02</a>).</p></div>
-    <div class="card"><h4>Do I need microservices to use Kubernetes?</h4><p>No. A monolith in one container gains the same restarts, rollouts and scaling. Microservices just make doing without an orchestrator impossible sooner.</p></div>
-    <div class="card"><h4>Is one host with podman ever enough?</h4><p>Yes: a small internal tool, a home server, a CI job. podman with systemd units restarts containers and starts them at boot. The line is crossed when you need more than one host or zero-downtime changes.</p></div>
     <div class="card"><h4>What is an orchestrator NOT?</h4><p>Not a platform that knows your app: it needs health checks from you to tell "running" from "working". Not free: it is a distributed system you must run, or pay a cloud to run.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: three services by hand, and the four pains</h2>
@@ -620,6 +640,79 @@ web      Up 3 seconds   0.0.0.0:8080-&gt;8000/tcp</span>
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "In a shop made of six microservices, the cart needs a price from the catalog. How does it get it?", options: [
+      { text: "It sends a request over the network to the API of the catalog", correct: true, explain: "Each service is a small app of its own. What was a function call in one program is now a request to another service's name, and it can fail or be slow." },
+      { text: "It calls a function of the catalog, since both belong to one app", explain: "That is how it works in a <i>monolith</i>: all features in one process. Microservices are separate programs." },
+      { text: "It reads the price from the catalog's database, since they share one", explain: "Usually each service has its own data. If the cart read foreign tables, the catalog's team could no longer change them freely." },
+      { text: "It asks the orchestrator, which passes messages between the services", explain: "The orchestrator starts and watches containers. The conversation between the apps is their own." },
+    ] },
+    { tag: "why", prompt: "On a sale day the web front-end has ten times the traffic, the catalog has the usual amount. What is the advantage of microservices here?", options: [
+      { text: "You add containers of the front-end only, and leave the other parts alone", correct: true, explain: "Each part scales on its own. With a monolith you would copy the whole app, with all the features that have nothing to do." },
+      { text: "The other services take over some of the front-end's work when they are idle", explain: "Each service does its one job. A catalog container can't answer for the front-end." },
+      { text: "The front-end becomes faster, since a small app needs less time per request", explain: "Splitting makes nothing faster by itself. A page that calls several services over the network can even take longer." },
+      { text: "You need no more containers, since the load is shared among all six services", explain: "The load of the front-end stays with the front-end. More copies of exactly this part are needed." },
+    ] },
+    { tag: "how", prompt: "You run 8 services with 5 copies each. Every service is released 3 times a week. By hand, each container needs 2 steps (stop, start). How many manual steps is that per week, and how many changed lines with an orchestrator?", options: [
+      { text: "240 steps, or 24 changed lines", correct: true, explain: "8 · 5 · 3 · 2 = 240. With an orchestrator each release is one changed image line: 8 · 3 = 24. The number of copies doesn't matter any more." },
+      { text: "240 steps, or 120 changed lines", explain: "120 is 8 · 5 · 3: one line for each copy. But you write the version once, and the orchestrator replaces all the copies." },
+      { text: "120 steps, or 24 changed lines", explain: "Here a step is missing: each container has to be stopped <i>and</i> started, so 8 · 5 · 3 · 2." },
+      { text: "48 steps, or 24 changed lines", explain: "This is 8 · 3 · 2, without the 5 copies. By hand, each copy has to be replaced on its own." },
+    ] },
+    { tag: "how", prompt: "A container was started with <code>--restart on-failure</code>. In which case does it come back <b>without</b> help from outside?", options: [
+      { text: "Its process crashes with an error", correct: true, explain: "Podman's small watcher on the same host sees the exit and starts it again within seconds." },
+      { text: "Its host loses the power supply", explain: "The watcher lived on this host and is gone, too. A failed container only comes back if something that is still alive is watching it." },
+      { text: "Its host's disk is broken", explain: "Then the image and the container's files are gone with it. Something on another machine has to start it there." },
+      { text: "Its process hangs and answers nothing", explain: "The process still exists, so for the policy there is nothing to do. It looks at exits, not at answers." },
+    ] },
+    { tag: "where", prompt: "Kubernetes runs its deciding part, the control plane, on machines of its own. Why not on the hosts with the apps?", options: [
+      { text: "A watcher that dies together with a host can't replace what was running on it", correct: true, explain: "So Kubernetes splits itself: a control plane on its own nodes, and an agent on each worker. The agent handles crashes on the spot, the control plane handles lost machines." },
+      { text: "A host with containers can't run any other programs next to them at the same time", explain: "It can, and it does: the agent runs there, next to the containers." },
+      { text: "The control plane needs another operating system than the hosts with the containers", explain: "It runs on ordinary Linux machines, just like the workers." },
+      { text: "The control plane passes on all the traffic of the users, and needs a fast network", explain: "The users' requests don't go through it. It decides what runs where." },
+    ] },
+    { tag: "why", prompt: "The cart's container was moved to host 3 and is healthy. Still the store can't reach it. Why?", options: [
+      { text: "The store's config has the old address, and nobody told the store about the new one", correct: true, explain: "Each replacement gets a new address. The fix is a stable name (<code>http://cart</code>) with an up-to-date list of healthy containers behind it. In Kubernetes this is a Service." },
+      { text: "The new container needs time, until the network has copied the old address to it", explain: "No address moves along. The new container has a new one and keeps it as long as it lives." },
+      { text: "The cart was built for host 1, and its image doesn't work in the same way elsewhere", explain: "That is what images are for: they run the same way on every host with the same kind of CPU." },
+      { text: "The store has to be moved to host 3 as well, since services only talk within a host", explain: "Services talk over the network, also between hosts. They only need the right address." },
+    ] },
+    { tag: "notfor", prompt: "Your cart has a bug and crashes one minute after every start. Now an orchestrator runs it. What can it <b>not</b> do for you?", options: [
+      { text: "Repair the cart: it starts it again and again, and the bug stays in the image", correct: true, explain: "It restarts a crashing container forever. \"It runs\" isn't \"it works\" either: for that you have to give it health checks." },
+      { text: "Notice the crash: it only sees what happens to the machines, not the containers", explain: "An agent on each host sees each exit within a moment." },
+      { text: "Restart the cart: it only replaces containers that were lost with their host", explain: "It does both: restarts on the spot, and replacements on another machine." },
+      { text: "Keep the other services running: they wait until all six are healthy again", explain: "Services are looked after one by one. Whether the others can <i>work</i> without the cart is a question of their code." },
+    ] },
+    { tag: "why", prompt: "A colleague wants to replace the orchestrator by a shell script: every minute it checks all the hosts by SSH, and starts what is missing. Why does he end up with a small Kubernetes of his own?", options: [
+      { text: "The script has to survive its own host, remember the state, and roll back versions", correct: true, explain: "That's how every home-made orchestrator starts. Then come two admins at the same time, free ports, addresses that change. In the end it is a Kubernetes that only one person knows." },
+      { text: "The script needs a container of its own, and containers only run in Kubernetes", explain: "Containers run well without Kubernetes, as you have seen in this whole module." },
+      { text: "The script can only reach the hosts by SSH, and this is reserved for orchestrators", explain: "SSH is open for scripts, too. The commands aren't the hard part. The hard part is always being there and always knowing the state." },
+      { text: "The script is too slow, and only a control plane can check hosts within a minute", explain: "Once a minute would be fine for many apps. What is missing is everything around the check." },
+    ] },
+    { tag: "where", prompt: "Which of these setups does <b>not</b> need an orchestrator yet?", options: [
+      { text: "An internal tool on one server, which may be down for five minutes in an update", correct: true, explain: "One host with podman and systemd is enough: containers are restarted and start after a boot. The line is crossed with a second host, or when updates may have no gap." },
+      { text: "A shop on three servers, which has to stay open when one of the servers fails", explain: "Somebody outside that server has to notice it and start its containers elsewhere: the job of an orchestrator." },
+      { text: "An API with a new version every day, which may not lose any request meanwhile", explain: "Updates without a gap mean: start new, wait until healthy, stop old, for every copy. This is what an orchestrator does." },
+      { text: "A monolith in one container, which needs ten copies on several servers at noon", explain: "An app doesn't have to consist of microservices to profit: placing, restarts and scaling help a monolith, too." },
+    ] },
+    { tag: "how", prompt: "You tell an orchestrator: \"3 copies of <code>web</code>, version 1.5.\" A week later a host dies at night, with one of the copies on it. What has to happen so that three are running again?", options: [
+      { text: "Nothing from you: it compares your description with reality, and starts one copy", correct: true, explain: "You hand over the <i>desired state</i>, not a command. It keeps this description true, again and again. This is the declarative model of <a href='../01-big-picture/01-03-declarative-model.html'>01-03</a>." },
+      { text: "You repeat the order: it was carried out a week ago, so it is no longer valid", explain: "That is how a command works. A description stays in force until you change it." },
+      { text: "You name a new host for the copy: it only knows the one that you chose back then", explain: "You never named a host. Choosing one is its own job, the <i>scheduling</i>." },
+      { text: "You repair the host: until then the place of the copy stays reserved on this host", explain: "The missing copy is started on any host with room. When the old host returns, it is just more room." },
+    ] },
+    { tag: "scenario", prompt: "A release by hand: <code>podman rm -f web && podman run -d --name web … shop/web:1.5</code>. In a second terminal a loop calls the shop five times a second: <pre class='code'>200 200 200 000 000 000 000 200 200</pre> What do you change, so that the <code>000</code> disappear?", options: [
+      { text: "Start the new copy next to the old one, and stop the old one when the new one answers", correct: true, explain: "Between stop and start nobody was listening. This procedure for every copy, a few at a time, is a <i>rolling update</i>. The old copies are also the way back if 1.5 is broken (<a href='#byhand-10'>step 10</a>)." },
+      { text: "Use a faster server, so that the stop and the start take less than a fifth of a second", explain: "Then the loop may miss the gap, but it is still there. With thousands of users somebody always falls into it." },
+      { text: "Pull the new image before the release, so that no time is lost for its download", explain: "A good habit: the gap becomes shorter. But the old copy is still gone before the new one is listening." },
+      { text: "Give the container <code>--restart always</code>, so that it is back at once after the <code>rm</code>", explain: "A removed container has no policy any more. And a policy never starts another <i>version</i>." },
+    ] },
+    { tag: "scenario", prompt: "A team of four people has one web app in a single program, with about 200 users. The new boss wants to split it into twelve microservices on Kubernetes, \"because all the big companies do that\". What would you say to him? What would speak for a split later on?",
+      hint: "Go through both columns: what do microservices give, and what do they charge? Does Kubernetes need microservices?",
+      reveal: "<b>Not now.</b> Microservices trade one program for a distributed system: calls that can fail, APIs with versions, and twelve things to release, watch and patch instead of one. Their biggest advantage is that many teams can work and release independently. Here there is one team of four. A well-built monolith is a good place to start.<br><br><b>The two questions are separate.</b> A monolith can run in one container, and on Kubernetes too: restarts, more copies and updates without a gap work for it just as well. And as long as one host and a short break are enough, podman with systemd will do.<br><br><b>For a split later on</b> there would be: several teams that wait for each other at every release; one part that needs far more copies than the rest; or a part that needs another language or other libraries." },
+  ]);
 </script>
 </body>
 </html>

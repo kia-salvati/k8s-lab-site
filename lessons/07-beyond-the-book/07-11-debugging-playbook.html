@@ -48,6 +48,30 @@
   <p class="lede">"It doesn't work" is always one of a short list: the Pod has no node, the image cannot be pulled, the container crashes, it is killed for memory, it runs but is not Ready, the Service finds no Pods, the name does not resolve, or the node is gone.
     A Pod travels through these stations <b>in a fixed order</b>. So debugging is a fixed order of questions, each with one command that answers it.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name the station where a Pod is stuck, from its STATUS and READY columns</li>
+      <li>Choose the one command that shows the reason there</li>
+      <li>Read exit codes: 1, 127, 137, 143</li>
+      <li>Find out why a Service has no Pods behind it, although all are Ready</li>
+      <li>Choose between <code>exec</code>, <code>port-forward</code> and the three forms of <code>kubectl debug</code></li>
+      <li>Tell faults of the cluster from faults of the app</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-04-pod-lifecycle-exec.html">02-04</a> Pod states, restarts, the growing wait, <code>kubectl exec</code></li>
+      <li><a href="07-01-probes-lifecycle.html#three-probes">07-01</a> probes and READY</li>
+      <li><a href="07-02-resources-qos.html#throttle-oom">07-02</a> OOM kills and requests</li>
+      <li><a href="../03-networking/03-02-services-hands-on.html">03-02</a> Services: selector, <code>targetPort</code>, EndpointSlices</li>
+      <li><a href="07-10-observability.html#kubectl-logs">07-10</a> <code>kubectl logs</code> and events</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="#triage">station</a>: one step on a Pod's way from the API server to the traffic</li>
+      <li><a href="#kubectl-debug">ephemeral container</a>: a container added to a running Pod, for looking only</li>
+      <li><a href="../glossary.html#term-kubectl-debug">kubectl debug</a>: brings tools into a Pod, a copy of it, or a node</li>
+      <li><a href="../glossary.html#term-port-forward">port-forward</a>: a tunnel from your computer straight to one Pod</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the Pod and its container</span>
     <span class="chip c-spec">desired state: the fields you fix</span>
@@ -190,9 +214,7 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I debug a Pod that is already gone?</h4><p>You mostly cannot (<a href="07-10-observability.html#logs">07-10</a>). Look at its replacement: the same mistake usually repeats. Check the owner: <code>kubectl describe rs</code> / <code>job</code>. And ship logs and events off the node.</p></div>
     <div class="card"><h4>Why does <code>describe</code> show no events?</h4><p>They expired (1 hour), or the problem is one level up: a Deployment that created no Pods at all has its events on the ReplicaSet (quota, Pod Security, a bad template).</p></div>
-    <div class="card"><h4>Where is the problem if every Pod is 1/1?</h4><p>Follow the request instead of the Pod: DNS name → Service → EndpointSlice → Pod port → app. <code>port-forward</code> to the Pod tests the last hop; a debug Pod with <code>wget</code> tests the Service from inside.</p></div>
     <div class="card"><h4>Is it the cluster or my app?</h4><p>Run the same image locally (<code>podman run</code>, Module 00) with the same environment variables. Fails the same way: the app or the image. Works: the difference is configuration, permissions, network or resources in the cluster.</p></div>
     <div class="card"><h4>May I fix it with <code>kubectl edit</code>?</h4><p>To stop an outage, yes. Then put the same change into the YAML in Git at once, or the next deploy brings the bug back (and GitOps would revert you, <a href="07-12-gitops.html">07-12</a>).</p></div>
     <div class="card"><h4>What if the API server itself does not answer?</h4><p><code>kubectl</code> errors out before any of this. Check the kubeconfig context (<a href="../01-big-picture/01-06-kubectl-kubeconfig.html">01-06</a>), then the control plane's static Pods on its node (<a href="../01-big-picture/01-02-architecture.html#failures">01-02</a>).</p></div>
@@ -201,6 +223,10 @@
     <strong>What debugging tools are NOT</strong>
     <code>kubectl exec</code> and debug containers are for <b>looking</b>. A fix made inside a live container is lost at the next restart and exists nowhere else: the book calls changing live Pods an anti-pattern. <code>port-forward</code> is not a way to publish an app. A node debug Pod is not a replacement for node monitoring. And none of them work without a reachable API server and kubelet.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: the first three stations</h2>
@@ -634,6 +660,85 @@ ${S("sys", "# look, do not change. The fix goes into shop.yml.")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "<pre class='code'>NAME                   READY   STATUS             RESTARTS   AGE\npay-5d9c7b6f84-w8r2n   0/1     ImagePullBackOff   0          4m</pre> Which command shows you the cause?", options: [
+      { text: "<code>kubectl describe pod pay-5d9c7b6f84-w8r2n</code>, at the bottom under Events", correct: true, explain: "The event quotes the registry: wrong tag, no login, not reachable. No container has run yet, so there is no log." },
+      { text: "<code>kubectl logs pay-5d9c7b6f84-w8r2n --previous</code>, the lines before the end", explain: "<code>--previous</code> needs a container that has run and ended. RESTARTS is 0 here." },
+      { text: "<code>kubectl exec -it pay-5d9c7b6f84-w8r2n -- sh</code>, a look at the files inside", explain: "Without an image there is no container to go into." },
+      { text: "<code>kubectl get endpointslices</code>, to see whether the Service knows the Pod", explain: "That is a later station. It is the right one if the Pods are Ready and there is still no traffic." },
+    ] },
+    { tag: "why", prompt: "The playbook always asks in the same order: node, image, crash, Ready, endpoints, name. What is this order good for?", options: [
+      { text: "It is the way of each Pod, so whatever comes after the first fault can't work yet", correct: true, explain: "An empty Service is no wonder if the image is missing. Repair the first station, look again, then the next one. See <a href='#debug-flow'>the scene</a>: six faults, one after the other." },
+      { text: "It goes from the most frequent fault to the rarest, so you save time on average", explain: "How often something occurs differs from cluster to cluster. The order follows the way through the system." },
+      { text: "It goes from the outside in, since faults near the user weigh the most", explain: "It would begin with the name and the Service then. The playbook goes in the direction in which a Pod comes to life." },
+      { text: "It goes from cheap commands to expensive ones, to spare the API server", explain: "None of these commands is a burden. It is about cause and consequence." },
+    ] },
+    { tag: "scenario", prompt: "<code>Last State: Terminated, Reason: OOMKilled, Exit Code: 137</code>. The app's log ends in the middle of normal work, without an error. The developer says: \"So it isn't our app, there's no error.\" What do you answer?", options: [
+      { text: "The kernel killed it for its use of memory, and an app can't write anything then", correct: true, explain: "Either the limit is too low for what the app really needs, or it has a leak. <code>kubectl top pod --containers</code> shows the way there. Both have to do with the app." },
+      { text: "Right, 137 is a signal from the cluster: the node was rebooted under the Pod", explain: "A reboot of the node looks different. 137 is 128 + 9, the signal SIGKILL, and the reason stands next to it." },
+      { text: "The log is incomplete: <code>kubectl logs --previous</code> will show the error message", explain: "That is the log of the dead container, and there you find no last words either." },
+      { text: "The liveness probe killed it, since the app didn't answer in time", explain: "That can give a 137 too, but without the reason <code>OOMKilled</code>, and with <code>Liveness probe failed</code> in the events." },
+    ] },
+    { tag: "what", prompt: "A container ends again and again with exit code 127, right at the start, with an almost empty log. What do you check?", options: [
+      { text: "The <code>command</code> in the YAML: the program it names isn't found in the image", correct: true, explain: "A typo, a wrong path, or the image is a smaller one without this program. 126 would be: found, but it can't be executed." },
+      { text: "The memory limit: the process is ended before it can write a line", explain: "That would be 137, with <code>OOMKilled</code> as the reason." },
+      { text: "The environment variables: the app finds no value and gives up", explain: "Then the app itself has run and reported an error, mostly with 1 and with a line in the log." },
+      { text: "The time for ending: the container doesn't react to SIGTERM quickly enough", explain: "A normal stop with SIGTERM is 143, and a forced one 137. Both come at the end of a life, not at the start." },
+    ] },
+    { tag: "scenario", prompt: "You apply a Deployment. <code>kubectl get pods</code> shows nothing at all, not even a <code>Pending</code> one. <code>kubectl describe deploy</code> doesn't tell you much. Where do you look next?", options: [
+      { text: "At the ReplicaSet, with <code>kubectl describe rs</code>: it is the one that creates the Pods", correct: true, explain: "There you find <code>exceeded quota</code> or <code>violates PodSecurity</code>. The Pods were refused, so they don't exist, and what doesn't exist has no events. (The other reason for a list without events: they are gone after an hour.)" },
+      { text: "At the scheduler, with <code>kubectl logs</code> in <code>kube-system</code>: it hasn't found a node", explain: "Then there would be a Pod, with the status <code>Pending</code> and a <code>FailedScheduling</code> event." },
+      { text: "At the nodes, with <code>kubectl describe node</code>: they have no room for the Pods", explain: "Here too, the Pods would exist and wait." },
+      { text: "At the registry, with <code>podman pull</code>: the image can't be fetched", explain: "That comes later: Pod created, node found, then the image." },
+    ] },
+    { tag: "scenario", prompt: "All Pods of <code>shop</code> are <code>1/1 Running</code>, but clients of the Service get <code>connection refused</code>. What do you look at first?", options: [
+      { text: "The EndpointSlice of the Service: is it empty, because selector and labels differ?", correct: true, explain: "A selector that matches nothing is allowed and reports no error. Compare <code>spec.selector</code> with <code>kubectl get pods --show-labels</code>, then <code>targetPort</code> with the port of the app. See <a href='#debug-12'>step 12</a>." },
+      { text: "The logs of all Pods, because one of them must be refusing the connections", explain: "If the EndpointSlice is empty, no request ever reaches a Pod. So look there first." },
+      { text: "CoreDNS, because the clients obviously can't resolve the name of the Service", explain: "Then they would report <code>bad address</code>. \"Refused\" means the name has an address already." },
+      { text: "The readiness probe, because it is what takes Pods out of a Service", explain: "It does, but then READY would be <code>0/1</code>. Here all of them are Ready." },
+    ] },
+    { tag: "how", prompt: "An app image contains only the app: no shell, no <code>wget</code>. The Pod is running, and you want to see what it answers on <code>localhost:8080</code>. What do you do?", options: [
+      { text: "<code>kubectl debug -it POD --image=busybox --target=app</code>: tools in the same network", correct: true, explain: "The added container shares the Pod's IP and its <code>localhost</code>. With <code>--target</code> it also sees the app's processes. It stays in the Pod until that is replaced." },
+      { text: "<code>kubectl exec -it POD -- wget localhost:8080</code>: a command without a shell", explain: "<code>exec</code> starts a program from the app's image, and <code>wget</code> isn't in there." },
+      { text: "<code>kubectl debug node/NODE -it --image=busybox</code>: from there <code>localhost</code> answers", explain: "On the node, <code>localhost</code> is the node. The Pod has its own network." },
+      { text: "Build a new image with a shell and roll it out: then <code>exec</code> works", explain: "Then you're examining another Pod, not the one with the problem. And the tools stay in there for attackers as well." },
+    ] },
+    { tag: "where", prompt: "A container crashes two seconds after the start, again and again. You want to have a look round in its environment: files, variables, volumes. How?", options: [
+      { text: "With a copy: <code>kubectl debug POD -it --copy-to=pod-debug --container=app -- sh</code>", correct: true, explain: "The copy starts a shell in place of the app, with the same image, variables and volumes. It has no labels, so no Service sends it traffic. Delete it afterwards." },
+      { text: "With <code>kubectl exec -it POD -- sh</code>, and be quick enough: two seconds will do", explain: "Mostly there is no container at the moment, and if you get in, you're thrown out with it." },
+      { text: "With an ephemeral container and <code>--target=app</code>, as it lives longer than the app", explain: "It lives on, but the container it is to look at is gone almost all the time." },
+      { text: "With <code>kubectl port-forward</code>, since the tunnel holds the container open", explain: "It passes on data to a port. It keeps no container alive." },
+    ] },
+    { tag: "how", prompt: "From your computer, <code>kubectl port-forward pod/shop-1 8080:80</code> works, and the app answers. Inside the cluster, clients of the Service <code>shop</code> run into a timeout. What does that tell you?", options: [
+      { text: "The app is fine; the fault lies on the way: Service, ports or a NetworkPolicy", correct: true, explain: "The tunnel leads through the API server right to the Pod, past the Service and the peers of policies. So it splits the problem in two. Then follow the request: name, Service, EndpointSlice, port of the Pod. A debug Pod with <code>wget</code> tests the Service from inside." },
+      { text: "The app is fine; the fault lies in the clients, since the network works", explain: "Your way isn't theirs. The network between the clients and the Pod hasn't been tested yet." },
+      { text: "The Service is fine; the fault lies in the app, since it only answers locally", explain: "The tunnel didn't use the Service at all, so it says nothing about it." },
+      { text: "Nothing: a tunnel answers by itself, whether the app is running or not", explain: "The answer came from the app. If it weren't running, you'd get an error." },
+    ] },
+    { tag: "where", prompt: "A container ends with exit code 1 in the cluster. You start the same image on your computer with <code>podman run</code> and the same environment variables, and it works. Where do you go on looking?", options: [
+      { text: "At what the cluster adds: mounted files, rights, network and resources", correct: true, explain: "The same image with the same variables is fine, so the difference must be around it: a missing Secret file, a non-root user, a policy, a memory limit. If it failed on your computer too, it would be the app or the image." },
+      { text: "At the code of the app, since exit code 1 is reported by the app itself", explain: "It does report it, but the reason can lie outside: here the same code works in other surroundings." },
+      { text: "At the registry, since the node has perhaps fetched an incomplete image", explain: "Each layer is checked by its digest. A fault there would be an <code>ErrImagePull</code>, and nothing would have started." },
+      { text: "At the scheduler, since it has chosen a node that doesn't suit the app", explain: "The container has run, so the Pod has passed this station. If no node had suited it, the Pod would be <code>Pending</code>." },
+    ] },
+    { tag: "scenario", prompt: "During an outage you find a wrong variable and correct it with <code>kubectl edit deployment</code>. The shop works again. What is still missing?", options: [
+      { text: "The same change in the YAML in Git, or the next deploy brings the fault back", correct: true, explain: "An <code>edit</code> for first aid is fine. But the truth is in the repository, and with GitOps the change would even be reset by itself." },
+      { text: "A restart with <code>kubectl rollout restart</code>, since running Pods keep the old value", explain: "The <code>edit</code> changed the Pod template, so a rollout has already happened. Otherwise the shop wouldn't work." },
+      { text: "A <code>kubectl rollout undo</code>, so that the history of the Deployment is clean again", explain: "That would bring back the fault. The history doesn't need cleaning." },
+      { text: "The same <code>edit</code> on the ReplicaSet and the Pods, so that all of them agree", explain: "The Deployment passes it on. You never have to change its ReplicaSets by hand." },
+    ] },
+    { tag: "notfor", prompt: "The app is missing a certificate. A colleague copies it into the running container with <code>kubectl exec</code>, and it works. Why is this no repair?", options: [
+      { text: "With the next replacement of the container it is gone, and nobody knows about it", correct: true, explain: "<code>exec</code> and debug containers are for looking. The certificate belongs in a Secret that the Deployment mounts. Then each new Pod has it too." },
+      { text: "With <code>exec</code>, a process only sees the file until the shell has been closed", explain: "The file stays as long as the container lives. That is what makes it so treacherous." },
+      { text: "With several replicas, Kubernetes copies the file only after a few minutes", explain: "It is never copied. The other Pods don't have it at all." },
+      { text: "With a changed file system, the kubelet recognizes the Pod as damaged and ends it", explain: "The kubelet doesn't check files. Only with a read-only file system would the copying have failed." },
+    ] },
+    { tag: "scenario", prompt: "3 a.m., a call: \"The new version of <code>pay</code> isn't coming up, and customers get errors.\" You see: <pre class='code'>NAME                   READY   STATUS             RESTARTS      AGE\npay-6b8d5c9f7-4hj2x    0/1     CrashLoopBackOff   6 (90s ago)   9m\npay-6b8d5c9f7-m7qzt    0/1     CrashLoopBackOff   6 (80s ago)   9m</pre> What do you do, in which order? What do you look for, and what do you do in the morning?",
+      hint: "What comes first when customers are affected: understanding or helping? And what would the help destroy?",
+      reveal: "<b>1. Secure the evidence, one minute:</b> <code>kubectl logs POD --previous</code> and <code>kubectl describe pod POD</code> into a file. After the rollback these Pods are gone, and with them their logs. (If it is too late: look at a replacement, as the same fault mostly repeats, and at the owner with <code>kubectl describe rs</code> or <code>job</code>. A log agent would have kept the lines.)<br><br><b>2. Help:</b> <code>kubectl rollout undo deployment/pay</code>, then <code>kubectl rollout status</code>. Customers first, the cause later.<br><br><b>3. Read:</b> the last words in the log, and the exit code in describe. 1 with a message: the app says what it lacks (a variable, a file, a database). 127: a wrong <code>command</code>. 137 with <code>OOMKilled</code>: memory. 137 without it: perhaps a liveness probe that is too impatient, then the events tell you.<br><br><b>4. If that isn't enough:</b> a copy of a broken Pod with <code>kubectl debug … --copy-to … -- sh</code>, outside of the traffic, best in a test cluster with the same version. Or run the image locally with the same variables: if it fails there too, it is the app, otherwise the configuration or the cluster.<br><br><b>In the morning:</b> the correction into the YAML in Git, not only into the cluster. And ask why the old Pods were gone although the new ones never became Ready: a readiness probe and <code>maxUnavailable: 0</code> would have stopped the rollout with the old version still serving." },
+  ]);
 </script>
 </body>
 </html>

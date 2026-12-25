@@ -37,6 +37,29 @@
   <p class="lede">The book's whole Wasm workflow, command by command: write a small web app in Rust with <b>Spin</b>, compile it to Wasm, package it as an OCI image, build a cluster whose nodes have a Wasm shim, label a node, create the RuntimeClass <code>rc-spin</code>, deploy three replicas and <code>curl</code> them.
     Almost every tool in the chapter has moved since early 2024, so each step shows <b>the book's command</b> and <b>today's</b>. This is the last lesson of Module 06: the module's cheat sheet is near the end.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Follow a Wasm app from its source to the answer in <code>curl</code></li>
+      <li>Repair the book's commands where names and tools have changed</li>
+      <li>Say what a node needs before it can run a Spin app, and check it on the node</li>
+      <li>Read <code>app.yml</code> and find the line that everything depends on</li>
+      <li>Find the broken link of the chain when <code>curl</code> gets no answer</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="06-01-wasm-primer.html#what">06-01</a> module, runtime and WASI</li>
+      <li><a href="06-02-wasm-runtimes.html#runtimeclass">06-02</a> shim, handler and RuntimeClass</li>
+      <li><a href="../00-containers/00-04-run-and-build.html">00-04</a> building an image from a Dockerfile</li>
+      <li><a href="../03-networking/03-04-ingress-hands-on.html">03-04</a> Ingress on kind with cloud-provider-kind</li>
+      <li><a href="../01-big-picture/01-04-cluster-kind.html">01-04</a> the kind cluster and its configuration</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-spin">Spin</a>: a framework that builds, packs and runs Wasm apps</li>
+      <li><a href="#dockerfile">spin.toml</a>: the app's manifest: routes, components, permissions</li>
+      <li><a href="#rust-target">compiler target</a>: the kind of machine a program is compiled for</li>
+      <li><a href="../glossary.html#term-spinapp">SpinApp</a>: a short object from which SpinKube makes a Deployment and a Service</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your app: source, binary, image, Pods</span>
     <span class="chip c-spec">desired state: Deployment, RuntimeClass</span>
@@ -508,12 +531,14 @@ ingress.networking.k8s.io "ing-wasm" deleted</span>
   <h2 id="questions">8. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How does the shim know what to run?</h4><p>containerd unpacks the image; the shim finds <code>spin.toml</code> in it (or the layers of a Spin OCI artifact), loads the component the manifest names, and listens on port 80 in the Pod's network namespace.</p></div>
-    <div class="card"><h4>Why label a node when all nodes have the shim?</h4><p>To practice the real situation: a few Wasm-capable nodes in a bigger cluster. It also shows the RuntimeClass doing two jobs at once: choosing the handler and choosing the nodes.</p></div>
     <div class="card"><h4>Where would the Pods go without <code>scheduling</code>?</h4><p>On any worker. In this cluster that works, because every node has the shim. In a mixed cluster some Pods would get stuck in <code>ContainerCreating</code>.</p></div>
     <div class="card"><h4>Do <code>kubectl logs</code> and <code>exec</code> work?</h4><p><code>kubectl logs</code> shows what the app prints (the handler's <code>println!</code>). <code>kubectl exec</code> has nothing to start: there is no shell and no file system with programs inside a <code>FROM scratch</code> Wasm image.</p></div>
-    <div class="card"><h4>What does this fix compared to a container?</h4><p>One image for every CPU architecture, a few hundred kilobytes to pull, a fast start, and an app that can reach only what its manifest allows. The Kubernetes objects around it stay the same.</p></div>
     <div class="card"><h4>What is it not for?</h4><p>The same list as lesson <a href="06-01-wasm-primer.html">06-01</a>: long-running stateful services, heavy I/O, anything that needs a Linux userland. And this exact setup is a learning cluster: for production, a supported node pool or SpinKube with runtime-class-manager.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── cheat sheet -->
   <h2 id="cheat-sheet">Cheat sheet</h2>
@@ -903,6 +928,79 @@ ${S("sys", "# the book: curl http://localhost:5005/tkb")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "scenario", prompt: "You follow the book, and the very first command fails: <code>rustup target add wasm32-wasi</code> knows no such target. What do you do?", options: [
+      { text: "Take today's name, and change the paths with the old name to match", correct: true, explain: "<code>wasm32-wasip1</code> is the same target with a new name, <code>wasm32-wasip2</code> the newer one that Spin 4 uses. The folder under <code>target/</code> has this name too, so it also stands in the Dockerfile and in <code>spin.toml</code>." },
+      { text: "Take today's name; nothing else in the book's steps depends on it", explain: "<code>spin build</code> then writes into another folder. The <code>COPY</code> line would look for a file that isn't there." },
+      { text: "Compile for <code>linux/amd64</code> in place of it; the shim converts it at the start", explain: "The result would be a Linux program. The Spin shim needs a <code>.wasm</code>, and converts nothing." },
+      { text: "Install an old version of Rust, since Wasm is no longer supported today", explain: "It is supported, just under names that state the version of WASI." },
+    ] },
+    { tag: "how", prompt: "In the image, the Wasm file lies in the root folder. In <code>spin.toml</code> it still says <code>source = \"target/wasm32-wasip2/release/tkb_wasm.wasm\"</code>. What happens?", options: [
+      { text: "The image is built and pushed, but the app can't be loaded in the cluster", correct: true, explain: "<code>source</code> is where the runtime looks, seen from <code>spin.toml</code>. In the image the file is right next to it, so: <code>source = \"tkb_wasm.wasm\"</code>. Afterwards <code>spin up</code> no longer finds it on your own machine." },
+      { text: "The build of the image stops, since the path in it doesn't exist", explain: "The build only copies files. It doesn't read <code>spin.toml</code>." },
+      { text: "The app starts, since the runtime looks for the file in all folders", explain: "It looks exactly where the manifest says." },
+      { text: "The registry refuses the image, since manifest and content don't match", explain: "A registry stores bytes, whatever they mean." },
+    ] },
+    { tag: "why", prompt: "A Wasm app needs no container. Why do you still put it into an OCI image?", options: [
+      { text: "Because everything around it can only deal with images: registry, kubelet, containerd", correct: true, explain: "The image is just the envelope: <code>FROM scratch</code>, the <code>.wasm</code> and <code>spin.toml</code>, 620 kB. In return you get names, tags, digests and pulling for free." },
+      { text: "Because the image brings along the Wasm runtime that the module needs", explain: "The runtime sits in the shim on the node. The image contains none." },
+      { text: "Because only an image can be started on different processors", explain: "It is the module in it that can do this. A normal image is just what can't." },
+      { text: "Because the sandbox comes from the image, and the module alone would be open", explain: "The sandbox is the work of the runtime, with or without an image." },
+    ] },
+    { tag: "what", prompt: "Which two things must be there on a node so that it can run Spin apps in Pods?", options: [
+      { text: "The shim's file, and an entry for it in containerd's configuration", correct: true, explain: "Check both on the node: <code>ls /usr/local/bin | grep shim</code> and <code>containerd config dump | grep spin</code>. One without the other is no use. In the kind cluster the image brings the file, and the patch the entry." },
+      { text: "The shim's file, and the <code>spin</code> command for building and starting", explain: "<code>spin</code> is a tool for your computer. A node doesn't need it." },
+      { text: "The entry in containerd's configuration, and the label <code>wasm=yes</code>", explain: "The label helps the scheduler to find the node. Without the file, nothing would start there." },
+      { text: "The label <code>wasm=yes</code>, and the RuntimeClass that belongs to it", explain: "The class is an object in the API, not a thing on the node. Both only point to what has to be there." },
+    ] },
+    { tag: "how", prompt: "All three nodes have the shim, only <code>worker2</code> has the label <code>wasm=yes</code>, and the RuntimeClass selects this label. Where do the three Pods run?", options: [
+      { text: "All on <code>worker2</code>: the class writes its selector into each of the Pods", correct: true, explain: "The others could do it, but the scheduler goes by labels. Here it is for practice. In a mixed cluster it is necessary, since some Pods would otherwise get stuck on nodes without a shim." },
+      { text: "One on each node: three Pods are divided evenly among three nodes", explain: "The control-plane node is tainted anyway. And the selector leaves just one." },
+      { text: "On both workers: the shim decides, and the label is only for your overview", explain: "The scheduler doesn't know about shims." },
+      { text: "All on <code>worker2</code>, but only until the others are needed under load", explain: "The selector is a hard rule. If <code>worker2</code> is full, further Pods stay <code>Pending</code>." },
+    ] },
+    { tag: "why", prompt: "In <code>app.yml</code> there is <code>command: [\"/\"]</code>. Nobody can execute a folder. What is this line good for?", options: [
+      { text: "containerd demands a command, and the image has none; the shim ignores the value", correct: true, explain: "An image from <code>scratch</code> with two copied files names no program to start. The Spin shim reads <code>/spin.toml</code> in its place." },
+      { text: "The shim starts the app that serves the route <code>/</code> in <code>spin.toml</code>", explain: "The route of the app is <code>/tkb</code>. It is set in the manifest and has nothing to do with this line." },
+      { text: "The Ingress needs it, so that all paths are passed on to the app", explain: "The Ingress has a <code>path</code> of its own. It doesn't look into the Pod." },
+      { text: "The kubelet uses it to make the root folder of the image writable", explain: "A command says what is started. Rights are in the <code>securityContext</code>." },
+    ] },
+    { tag: "scenario", prompt: "The Pods are <code>Running</code>, and the Service has three endpoints. <code>kubectl get ingress</code> shows: <pre class='code'>NAME       CLASS     HOSTS   ADDRESS   PORTS   AGE\ning-wasm   traefik   *                 80      6m</pre> What is wrong?", options: [
+      { text: "No controller in this cluster looks after the class <code>traefik</code>", correct: true, explain: "The book uses k3s, which brings Traefik along. On kind it is <code>cloud-provider-kind</code>. An Ingress without a controller is only a note. The Wasm part is fine. See <a href='#ship-10'>steps 10 and 11</a>." },
+      { text: "An Ingress can't reach Wasm Pods, since they don't have a real container", explain: "They have an IP and a port like all the others. The way there is the same." },
+      { text: "The host is missing: with <code>*</code>, the Ingress doesn't know for which name it stands", explain: "Without a host it holds for every name. That is allowed and wanted here." },
+      { text: "The annotation for Traefik is wrong, so the controller refuses the Ingress", explain: "There is no controller that could refuse it. The annotation is ignored on kind." },
+    ] },
+    { tag: "how", prompt: "<code>curl http://localhost:$PORT/</code> answers with <code>404 Not Found</code>. How far has the request come?", options: [
+      { text: "As far as the app: it only knows the route <code>/tkb</code>, and everything before works", correct: true, explain: "An HTTP status is good news here. If Service or Pods were missing, there'd be another error or no answer at all." },
+      { text: "As far as the Ingress: it only knows the path <code>/tkb</code> and turns away the rest", explain: "It passes on all paths that begin with <code>/</code>. The route is in the app's <code>spin.toml</code>." },
+      { text: "As far as the Service: it has no endpoint that it could pass the request to", explain: "Then the answer would be a 503, or none. A Service itself knows no paths." },
+      { text: "Nowhere: the port on your computer isn't connected with the cluster", explain: "Then <code>curl</code> would report <code>connection refused</code>, and no HTTP status." },
+    ] },
+    { tag: "scenario", prompt: "<code>curl</code> gets no answer at all, and you have several suspicions: label, class, Ingress, image. You want the first check that fails to be the cause itself, not a consequence of it. In which order do you check?", options: [
+      { text: "From the node outwards: shim, class, label, Pods, endpoints, Ingress, path", correct: true, explain: "Each link needs the ones before it. The first that fails is the one to repair, then check again: a second fault can be hidden behind it. Try it in <a href='#diagnose'>the chain</a>." },
+      { text: "From the user inwards: path, Ingress, endpoints, Pods, label, class, shim", explain: "The first check that fails is then mostly a consequence: the links in front fail because of one behind them, and you have to go on to the end. Only an HTTP status is a good first hint: with one, the way as far as the proxy works." },
+      { text: "By frequency: first the image, as it is to blame in most of the cases", explain: "Guessing costs time. If the shim is missing, the best image is no help." },
+      { text: "All at once: set everything right in one go and create the cluster anew", explain: "Perhaps it works then, but nobody knows why. And the next time you're at the same point." },
+    ] },
+    { tag: "what", prompt: "With SpinKube you write a <code>SpinApp</code> with the image and <code>replicas: 2</code>. What is in the cluster afterwards?", options: [
+      { text: "A normal Deployment with <code>runtimeClassName</code> and a Service, made by the operator", correct: true, explain: "You've written both by hand in this lesson. So you can examine a stuck SpinApp with the same means." },
+      { text: "A single Pod that starts two instances of the app inside itself", explain: "<code>replicas</code> means Pods, as in a Deployment." },
+      { text: "Two Pods without a Deployment, which the operator looks after directly", explain: "It leaves that to the controllers that exist already." },
+      { text: "Two processes on the nodes, outside of Pods, as Wasm needs no Pod", explain: "On Kubernetes everything runs in Pods, with IPs, limits and labels." },
+    ] },
+    { tag: "notfor", prompt: "An app is running as a Wasm Pod. Somebody wants to look around in it with <code>kubectl exec -it … -- sh</code>. What do you say?", options: [
+      { text: "This doesn't work: there is no shell and no program in the image; use the logs", correct: true, explain: "<code>kubectl logs</code> shows what the handler prints. The image has two files. For an attacker, too, there is nothing in it that he could start." },
+      { text: "This works, if the Pod is restarted with the default runtime beforehand", explain: "Then runc would look for a Linux program and find none, neither the app nor a shell." },
+      { text: "This works, as <code>exec</code> brings a small shell along into the container", explain: "<code>exec</code> only starts what is in the image already." },
+      { text: "This doesn't work: <code>exec</code> and <code>logs</code> are both closed for a RuntimeClass", explain: "<code>logs</code> does work. The class doesn't forbid anything." },
+    ] },
+    { tag: "scenario", prompt: "A colleague wants to repeat the book's chapter this afternoon: k3d with the node image from the book, <code>wasm32-wasi</code>, Docker, Traefik. Which steps will fail or lead astray today, what does he take in place of them, and what has remained the same, so that the chapter is still worth reading?",
+      hint: "Go along the chain: compiler, packing, cluster, class, Ingress. Where have only names changed, and where the idea?",
+      reveal: "<b>Compiler:</b> <code>wasm32-wasi</code> is gone. <code>wasm32-wasip1</code> or <code>wasip2</code>, and correct the paths in the Dockerfile.<br><br><b>Packing:</b> <code>FROM scratch</code> with <code>.wasm</code> and <code>spin.toml</code> still works, with <code>docker build</code> as well as <code>podman build</code>. Shorter today: <code>spin registry push</code>.<br><br><b>Cluster:</b> the book's node image comes from an archived project and has an old Kubernetes (1.27). Better: kind with SpinKube's node image and a patch that registers the handler. The shim's name now ends in <code>-v2</code>.<br><br><b>Ingress:</b> on kind there is no Traefik, so <code>ingressClassName: cloud-provider-kind</code>.<br><br><b>What has remained:</b> the whole idea. Compile, pack, a shim on the node, a label, a RuntimeClass with <code>handler: spin</code>, the line <code>runtimeClassName</code> in the Pod. Even SpinKube makes exactly these objects.<br><br><b>And why bother with Wasm at all?</b> One image for all processors, a few hundred kilobytes, a quick start, and an app that only reaches what its manifest allows. What doesn't suit it stays in containers." },
+  ]);
 </script>
 </body>
 </html>

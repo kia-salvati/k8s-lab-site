@@ -59,6 +59,30 @@
   <p class="lede">Every Pod has its own IP address, and every Pod can reach every other Pod. But Pods die and come back with <b>new</b> addresses.
     A <b>Service</b> is the fixed front door: one name, one IP, one port that never change, in front of whatever Pods are healthy right now.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Explain why nobody should connect to the IP of a Pod</li>
+      <li>Tell <code>port</code>, <code>targetPort</code> and <code>nodePort</code> apart, and follow a request through all three</li>
+      <li>Decide which Pods a selector takes in</li>
+      <li>Choose between ClusterIP, NodePort, LoadBalancer and headless</li>
+      <li>Find out from the EndpointSlice whether the selector or the port is wrong</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-01-pod-theory.html#mortal">02-01</a> Pods are replaced and get a new IP</li>
+      <li><a href="../02-workloads/02-06-deployment-theory.html#selectors">02-06</a> labels and selectors</li>
+      <li><a href="../01-big-picture/01-02-architecture.html#kube-proxy">01-02</a> kube-proxy, the network plugin and the cloud controller manager</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-service">Service</a>: a fixed name and address in front of changing Pods</li>
+      <li><a href="../glossary.html#term-clusterip">ClusterIP</a>: the virtual address of a Service, valid inside the cluster</li>
+      <li><a href="../glossary.html#term-endpointslice">EndpointSlice</a>: the list of the Pods behind a Service</li>
+      <li><a href="../glossary.html#term-nodeport">NodePort</a>: the same port on every node, as a way in from outside</li>
+      <li><a href="../glossary.html#term-loadbalancer-service">LoadBalancer</a>: a Service with a cloud load balancer in front</li>
+      <li><a href="../glossary.html#term-pod-network">Pod network</a>: the one network in which every Pod can reach every other</li>
+      <li><a href="../glossary.html#term-headless-service">headless Service</a>: a Service without an address of its own; its name leads to the Pods directly</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-podnet">Pod IPs, the Pod network</span>
     <span class="chip c-svcnet">the Service: its name, ClusterIP, EndpointSlice</span>
@@ -330,18 +354,19 @@
   <div class="grid">
     <div class="card"><h4>How does the client find the Service?</h4><p>By name, through the cluster DNS: <code>tkb</code> from the same Namespace, <code>tkb.default.svc.cluster.local</code> from anywhere. Lessons <a href="03-06-service-discovery.html">03-06</a> and <a href="03-07-dns-troubleshooting.html">03-07</a>.
       (Pods also get environment variables such as <code>TKB_SERVICE_HOST</code> for every Service that existed when they started; DNS is what people use.)</p></div>
-    <div class="card"><h4>Why not just give Pods fixed IPs?</h4><p>Then scaling, rollouts and self-healing would all need address bookkeeping, and a client would still have to choose between ten addresses. One stable address in front, free churn behind, is simpler for both sides.</p></div>
-    <div class="card"><h4>Where does the load balancing happen?</h4><p>In the kernel of the node where the packet <b>enters</b> the Service: the client Pod's own node for ClusterIP traffic, the node that was hit for NodePort traffic. The chosen Pod is often on a different node.</p></div>
     <div class="card"><h4>Does the Pod see who called?</h4><p>For ClusterIP traffic: yes, the client Pod's IP. For NodePort and load balancer traffic with the default settings: no, it sees a node's IP, because the node rewrites the source so the answer comes back through it.
       <code>externalTrafficPolicy: Local</code> changes that (lesson <a href="03-02-services-hands-on.html">03-02</a>).</p></div>
     <div class="card"><h4>One Service, several ports?</h4><p>Yes: several entries under <code>ports</code>, each with a <code>name</code> (<code>http</code>, <code>metrics</code>). <code>kube-dns</code> has three: 53/UDP, 53/TCP, 9153/TCP.</p></div>
-    <div class="card"><h4>What happens to open connections when a Pod goes?</h4><p>New connections stop going to it as soon as it leaves the EndpointSlice. Connections already open to it break when it exits; the client must reconnect, and then lands on another Pod. Graceful shutdown is lesson <a href="../07-beyond-the-book/07-01-probes-lifecycle.html#shutdown">07-01</a>.</p></div>
   </div>
   <div class="callout">
     <strong>What a Service is NOT</strong>
     Not a process, a Pod or a machine. Not an HTTP router: it works at the TCP/UDP level and cannot look at hostnames or paths (that is Ingress and Gateway API). Not a health checker of your app's logic: it trusts "Ready".
     Not encryption or access control: anything on the Pod network may call it. Not a way to reach one particular Pod (use a headless Service). And a ClusterIP is not reachable from outside the cluster.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="hands-on">9. Hands-on: watch the pieces on your cluster</h2>
@@ -783,6 +808,85 @@ ${S("sys", "web $ wget -qO- tkb:8080")}   ${S("ok", "200 OK")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "A program has the IPs of three Pods in its configuration. Why will that go wrong sooner or later?", options: [
+      { text: "Pods are replaced all the time, and each new one gets another IP", correct: true, explain: "Scaling, updates, rollbacks, failures: any of these is enough. A Service gives one address that stays, and the changes behind it don't matter." },
+      { text: "Pods can only be reached by their IP from the same node", explain: "In the Pod network every Pod reaches every other one, also across nodes, and without address translation." },
+      { text: "Pods share their IP with others as soon as there are many", explain: "Each Pod has an IP of its own. Only the <i>containers</i> of a Pod share one." },
+      { text: "Pods refuse connections that don't come through a Service", explain: "They accept them. It works, until the first replacement, and that's why the mistake is often noticed late." },
+    ] },
+    { tag: "what", prompt: "A Service has the selector <code>app: shop, tier: web</code>. Which Pod gets traffic?", options: [
+      { text: "The Pod with <code>app=shop, tier=web, version=v2</code>", correct: true, explain: "All labels of the selector must be there. One more doesn't matter." },
+      { text: "The Pod with <code>app=shop, version=v2</code>", explain: "<code>tier=web</code> is missing. The labels are joined with AND." },
+      { text: "The Pod with <code>app=shop, tier=db, version=v2</code>", explain: "<code>tier</code> is there, but with another value." },
+      { text: "The Pod with <code>app=Shop, tier=web</code>", explain: "Upper and lower case count: <code>Shop</code> isn't <code>shop</code>." },
+    ] },
+    { tag: "how", prompt: "A Service has <code>port: 80</code>, <code>targetPort: 3000</code>, <code>nodePort: 31000</code>. A Pod in the same Namespace wants to call it by its name <code>shop</code>. Which address is right?", options: [
+      { text: "<code>shop:80</code>", correct: true, explain: "Inside the cluster you use <code>port</code>, the port of the Service. It passes the traffic on to 3000 in the Pod." },
+      { text: "<code>shop:3000</code>", explain: "This is the port of the <i>app</i>. Callers don't have to know it, and it may change without anybody noticing." },
+      { text: "<code>shop:31000</code>", explain: "This port is open on the <i>nodes</i>, for calls from outside." },
+      { text: "<code>shop:80:3000</code>", explain: "This is how podman writes a port mapping. Here the Service knows the mapping." },
+    ] },
+    { tag: "how", prompt: "A client outside calls <code>node-1:31000</code>. The Service has three Pods, all of them on node 2. What happens?", options: [
+      { text: "Node 1 accepts the request and passes it on to one of the Pods on node 2", correct: true, explain: "The port is open on every node, whether a Pod runs there or not. The choice is made in the kernel of the node on which the request arrives. (For calls from inside it is the node of the calling Pod.)" },
+      { text: "Node 1 refuses the request, because none of the three Pods is running there", explain: "That would be so with <code>externalTrafficPolicy: Local</code> (03-02). By default any node will do." },
+      { text: "Node 1 tells the client the address of node 2, and it calls again", explain: "Nobody sends the client away. The forwarding is invisible to it." },
+      { text: "Node 1 starts a Pod of its own first, so that it can answer the request", explain: "A Service never starts Pods." },
+    ] },
+    { tag: "where", prompt: "<code>10.96.11.23</code> is the ClusterIP of a Service. Which machine or which Pod has this address?", options: [
+      { text: "None: it only exists as a rule in the kernel of every node", correct: true, explain: "kube-proxy writes the rule: \"packets to this address get the address of one of these Pods\". That's also why a ping doesn't work by default." },
+      { text: "The Pod that Kubernetes starts for each Service", explain: "No Service has a process. Packets don't pass through any program of its own." },
+      { text: "The control plane, which passes on the traffic", explain: "It isn't in the path of the traffic. If it fails, the Services go on working." },
+      { text: "The first Pod in the EndpointSlice, as long as it is ready", explain: "The Pods keep their own IPs. The virtual one belongs to nobody." },
+    ] },
+    { tag: "how", prompt: "A Pod behind a Service is <code>Running</code>, but its readiness check fails. What does the Service do?", options: [
+      { text: "It sends it no new requests until it is ready again", correct: true, explain: "In the EndpointSlice it is marked <code>ready: false</code>, and kube-proxy takes it out of the rules. It comes back by itself." },
+      { text: "It sends it requests as before, because it is running", explain: "Running isn't enough. What counts for a Service is Ready." },
+      { text: "It deletes it, so that the Deployment creates a new one", explain: "A Service never deletes Pods. The Pod stays and may recover." },
+      { text: "It sends it fewer requests, until it is answering well again", explain: "There is no in-between: in the list, or not." },
+    ] },
+    { tag: "where", prompt: "An app with one open connection to a Service talks to a Pod that is just being deleted. What does the app have to be able to do?", options: [
+      { text: "Connect again, and then it lands on another Pod", correct: true, explain: "New connections no longer go to the leaving Pod. Those that are open end when it exits, and nobody moves them. How a Pod says goodbye in an orderly way: <a href='../07-beyond-the-book/07-01-probes-lifecycle.html#shutdown'>07-01</a>." },
+      { text: "Nothing, because the connection is moved to another Pod", explain: "A TCP connection lives in both programs. No other Pod could go on with it." },
+      { text: "Look up the new Pod's IP, and connect to it directly", explain: "Precisely this is taken care of by the Service. Its name and address have stayed the same." },
+      { text: "Wait until the same Pod with the same IP is there again", explain: "It isn't coming back. The replacement is another one with another IP." },
+    ] },
+    { tag: "how", prompt: "A client keeps one connection to a Service open and sends 1,000 requests over it. There are four Pods. Where do the requests go?", options: [
+      { text: "All of them to one Pod, because the choice is made per connection", correct: true, explain: "kube-proxy works with TCP connections and sees no single HTTP requests. Many clients with many connections are spread evenly." },
+      { text: "250 to each Pod, because the Service takes them in turns", explain: "That would be true for an HTTP load balancer. Here only new <i>connections</i> are distributed, and at random by default." },
+      { text: "To the Pod with the least load, because the Service measures this", explain: "It measures nothing. The default is a random choice." },
+      { text: "To all four Pods, because each request is copied", explain: "A request always goes to exactly one Pod." },
+    ] },
+    { tag: "why", prompt: "You ask for a Service of type <code>LoadBalancer</code>. In the output there are also a ClusterIP and a node port, which you never asked for. Why?", options: [
+      { text: "Each type builds on the one before and brings it along", correct: true, explain: "The load balancer sends to the node port on a healthy node, and from there it goes on as with every Service. Inside the cluster, name and ClusterIP work as usual." },
+      { text: "The load balancer failed, and the two are the substitute", explain: "Then <code>EXTERNAL-IP</code> would stay at <code>&lt;pending&gt;</code>. The two are always there." },
+      { text: "The cluster is using an old version, in which all types are created", explain: "It is the same today, and it's intended. (There is an option to leave out the node ports.)" },
+      { text: "The Service has three ports, and each type gets one of them", explain: "The type determines how far the Service reaches. How many ports it has is something else." },
+    ] },
+    { tag: "notfor", prompt: "Requests to <code>shop.example.com/api</code> and <code>shop.example.com/img</code> are to go to different apps. Why can't a Service do that?", options: [
+      { text: "It only knows addresses and ports, and never looks at hostname or path", correct: true, explain: "It works at the level of TCP and UDP. Hostnames and paths are in the HTTP request: that is the work of Ingress and Gateway API, which send on to Services." },
+      { text: "It can only have a single port, so that a second app has no room", explain: "It may have several ports, each with a name. Paths don't become visible by that." },
+      { text: "It can only be reached from inside, so that no hostname leads to it", explain: "A LoadBalancer Service can be reached from outside. It would still send both paths to the same Pods." },
+      { text: "It can only have one Pod behind it, so that the apps would exclude each other", explain: "It may have as many Pods as match, but they should all do the same thing." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl exec web -- wget -qO- shop:8080</code> says <code>Connection refused</code>. The Pods are <code>1/1 Running</code>. You look at the list behind the Service: <pre class='code'>$ kubectl get endpointslices -l kubernetes.io/service-name=shop\nNAME         ADDRESSTYPE   PORTS     ENDPOINTS   AGE\nshop-x7k2p   IPv4          &lt;unset&gt;   &lt;unset&gt;     9m</pre> What do you compare next?", options: [
+      { text: "The Service's selector with the labels of the Pods", correct: true, explain: "The list is empty although the Pods are ready: so none has all the labels that are wanted. Often it's a typo, or the Service is in another Namespace (<a href='#path-10'>step 10</a>)." },
+      { text: "The <code>targetPort</code> with the port on which the app listens", explain: "With a wrong port the Pods <i>would</i> be in the list, with just this wrong number." },
+      { text: "The version of kube-proxy with the version of the cluster", explain: "kube-proxy can only write down what is in the list. The gap is before it." },
+      { text: "The name in the command with the names that the DNS knows", explain: "The name was found, otherwise the message would be <code>bad address</code>." },
+    ] },
+    { tag: "scenario", prompt: "The same error, <code>Connection refused</code>, but this time the list shows: <code>PORTS 9000</code>, <code>ENDPOINTS 10.244.1.9,10.244.2.7</code>. In the Pod's log: <code>listening on 0.0.0.0:8080</code>. What do you change?", options: [
+      { text: "<code>targetPort</code> to 8080, because the Service delivers to the wrong port", correct: true, explain: "The selector is right, the list is full. In the Pod, nobody listens on 9000. The Service doesn't check that: it trusts \"ready\"." },
+      { text: "<code>port</code> to 9000, because it must be equal to <code>targetPort</code>", explain: "They may differ; that's what the two fields are for. The traffic would still go to 9000 in the Pod." },
+      { text: "<code>containerPort</code> in the Deployment to 9000, because the list says so", explain: "This is only information. The app would go on listening on 8080." },
+      { text: "The selector, because it has probably found the wrong Pods", explain: "It could be, but these are the ones: their log shows the app, just on another port." },
+    ] },
+    { tag: "scenario", prompt: "Four apps need a door: (1) a database that only other apps in the cluster use, (2) a shop for customers on the internet, (3) a cluster of database copies, in which a client has to reach <b>one particular</b> copy, (4) a quick test in your own data center without any load balancer. Which kind of Service does each get, and why?",
+      hint: "Who calls: a Pod or somebody outside? Does it matter which Pod answers?",
+      reveal: "<b>(1) ClusterIP</b>, the default. It is only reachable from inside, and that's just right for a database.<br><br><b>(2) LoadBalancer.</b> The customers get one stable address with a normal port and needn't know any nodes. With many such apps, each has its own load balancer that costs money: for that there is Ingress (<a href='03-03-ingress-theory.html'>03-03</a>).<br><br><b>(3) Headless</b> (<code>clusterIP: None</code>): the name leads to the IPs of the Pods themselves, and nobody chooses for the client. An ordinary Service would pick any copy.<br><br><b>(4) NodePort:</b> a port from 30000 to 32767 on each node. For a test that's fine. For customers it isn't, because they would have to know the nodes, and which of them are healthy.<br><br>Common to all: the Pods are found by their labels, and only those that are ready get requests." },
+  ]);
 </script>
 </body>
 </html>

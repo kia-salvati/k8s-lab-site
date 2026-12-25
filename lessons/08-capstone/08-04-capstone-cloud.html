@@ -56,6 +56,30 @@
     </ul>
   </div>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Name what has to change when an app moves from kind to a cloud, and what doesn't</li>
+      <li>Find the cause when a load balancer reports 503 although all Pods are Ready</li>
+      <li>Estimate what a sitting, a weekend and a forgotten leftover cost</li>
+      <li>Say for each billed thing which object created it and who can delete it</li>
+      <li>Take everything down in the right order, and prove that nothing is left</li>
+      <li>Give a Pod access to a cloud service without a key file</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="08-03-capstone-ingress-tls-scale.html">08-03</a> the app with Gateway, TLS, HPA and budgets</li>
+      <li><a href="../01-big-picture/01-05-cluster-cloud.html#cost-warning">01-05</a> a first cloud cluster and its costs</li>
+      <li><a href="../04-state-and-config/04-02-storage-hands-on.html#reclaim-chain">04-02</a> StorageClass and reclaim policy</li>
+      <li><a href="../07-beyond-the-book/07-07-networkpolicy.html#enforcement">07-07</a> who enforces NetworkPolicies</li>
+      <li><a href="../05-api-and-security/05-10-isolation-iam-audit.html#iam">05-10</a> cloud IAM and RBAC</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="#budget">budget alert</a>: an email when the cost passes an amount; it stops nothing</li>
+      <li><a href="#differences">load balancer's health check</a>: the cloud's own question to your Pods, besides the readiness probe</li>
+      <li><a href="#identity">Workload Identity</a>: a Pod acts as its ServiceAccount in the cloud too, without a key</li>
+      <li><a href="../glossary.html#term-teardown">teardown</a>: removing everything that costs money, in the right order, with a proof</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the same manifests, a budget</span>
     <span class="chip c-workload">your workload: the app's Pods</span>
@@ -239,17 +263,18 @@ standard-rwo (default)   pd.csi.storage.gke.io   Delete          WaitForFirstCon
   <!-- ─────────────────────────────── 8 -->
   <h2 id="questions">8. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How can the load balancer say 503 when all Pods are Ready?</h4><p>Two different judges. The kubelet's readiness probe asks <code>/rest/health</code>. The cloud load balancer has its own probers and its own path. If they disagree, the one in front wins. Always ask: who decides that this backend is healthy?</p></div>
-    <div class="card"><h4>Why delete the Gateway before the cluster?</h4><p>The load balancer was built by a controller that watches Gateway objects. Deleting the object is the only instruction to take it down. A deleted cluster sends no such instruction.</p></div>
     <div class="card"><h4>Where does my data live now?</h4><p>On a Persistent Disk in one zone. If the node dies, the Pod is rescheduled in that zone and the disk follows. If the zone is down, so is the database: one more reason the design says "not highly available".</p></div>
     <div class="card"><h4>What about a real domain?</h4><p>Point a DNS record at the Gateway's address, change <code>dnsNames</code>, the route host names and <code>DEFAULT_DOMAIN</code>, and use an ACME issuer. The Gateway's address changes when you recreate it: reserve a static address if the name must stay (and add it to the teardown list).</p></div>
-    <div class="card"><h4>Is Autopilot easier?</h4><p>Yes: no node pool to size, and Dataplane V2, Gateway API and Workload Identity are on. You pay per Pod request, so the requests of <a href="08-01-capstone-design.html#resources">08-01</a> become the bill directly.</p></div>
     <div class="card"><h4>Can I keep it running?</h4><p>It is your money. Then add what the design left out before real users arrive: backups, a real domain with a public certificate, monitoring, and somebody who gets the alerts.</p></div>
   </div>
   <div class="callout">
     <strong>What a managed cluster is NOT</strong>
     Not managed apps: Google runs the control plane and patches the nodes; your Pods, your data and your bill are yours. Not automatically secure: three of the settings this app relies on are off by default on a Standard cluster. Not free of lock-in at the seams: the GatewayClass, the health check policy and the IAM binding are GKE's. The Kubernetes part moved without a change; that is the part the standard covers.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 8; the teardown is in steps 7 and 8 of the scene. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="hands-on">9. Hands-on (optional): ship it</h2>
@@ -612,6 +637,79 @@ ${S("ok", "teardown-receipt.yaml: 0 0 0 0 0")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "The app runs on kind, and now the same files are to go to GKE. What do you have to change in the manifests?", options: [
+      { text: "The GatewayClass, and add a health check policy; the rest stays the same", correct: true, explain: "Deployments, Services, StatefulSet, policies and HPA are the same everywhere. Changes are needed only at the seams where Kubernetes meets the cloud." },
+      { text: "The Services to <code>type: LoadBalancer</code>, so that each tier has an address", explain: "Only the Gateway has an address. More of them would cost more, and expose the database." },
+      { text: "The StatefulSet, so that its claim names the storage class of the cloud", explain: "It names none and takes the default of the cluster, on kind as in the cloud. That was planned that way." },
+      { text: "The images, since a cloud only starts those from its own registry", explain: "The nodes pull from public registries too." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get pods</code> shows both API Pods as <code>1/1 Running</code>. The front end loads. All calls to the API answer with 503. On kind the same files worked. What is the reason?", options: [
+      { text: "The load balancer has its own check, <code>GET /</code>, and there the API answers 404", correct: true, explain: "Two judges with two questions, and the one in front wins. A <code>HealthCheckPolicy</code> with the path <code>/rest/health</code> gives both the same question. <code>web</code> answers on <code>/</code> with 200 and needs nothing. See <a href='#ship-4'>steps 4 and 5</a>." },
+      { text: "The load balancer only reaches Pods in its own zone, and the API is in another", explain: "The cluster has one zone. And <code>web</code> can be reached in the same way." },
+      { text: "The readiness probe is wrong, as it reports Pods as Ready that aren't", explain: "It asks the right path, and inside the cluster the API answers." },
+      { text: "The NetworkPolicies are really enforced here, and they block the API", explain: "<code>api-in</code> allows port 8080 from anywhere. Something blocked would run into a timeout." },
+    ] },
+    { tag: "how", prompt: "In the command for the cluster you replace <code>--zone=europe-west1-b</code> by <code>--region=europe-west1</code> and leave <code>--num-nodes=2</code>. How many VMs do you pay for (<a href='#gke'>section 5</a>)?", options: [
+      { text: "6, since the number holds for each zone, and the region uses three", correct: true, explain: "Three times the nodes, on the bill as well. In addition, the free tier covers one zonal cluster, not a regional one." },
+      { text: "2, since the region divides the two nodes among its zones", explain: "This is what most people expect. But the number is meant per zone." },
+      { text: "2, since only the control plane is spread over the zones", explain: "The control plane is spread too, but the node pool gets its nodes in each of the zones." },
+      { text: "3, since a region needs at least one node in each zone", explain: "Your number isn't a least number for the whole. It is taken as it is, for each zone." },
+    ] },
+    { tag: "how", prompt: "In the panel's assumptions, one hour costs US$0.271 (fee 0.10, two nodes 0.14, load balancer 0.03, disk 0.001). You work for 3 hours on Friday and then forget the cluster until Monday: 65 hours in all. What does it cost?", options: [
+      { text: "About US$17.60, although you only used it for 3 hours", correct: true, explain: "0.271 × 65. What counts is that it exists, not that it works. Try it in <a href='#estimate'>the panel</a>, and put in the prices of your region." },
+      { text: "About US$0.80, since an idle cluster isn't billed", explain: "That would be 0.271 × 3. VMs, fee and load balancer cost the same whether busy or idle." },
+      { text: "About US$6.50, since only the control plane goes on costing at the weekend", explain: "0.10 × 65 is only the fee. The two nodes are the largest item." },
+      { text: "About US$8.90, as the nodes are removed when there is no traffic any more", explain: "That would be 3 full hours and 62 hours of 0.131 without the nodes. But nothing in this setup removes them. With Autopilot there is no node pool to size: you pay for what the Pods request, so the requests from 08-01 become the bill." },
+    ] },
+    { tag: "where", prompt: "You've set a budget alert at US$10. On Monday there's an email: 90% is reached. What has the alert already done?", options: [
+      { text: "Nothing but send the email; everything goes on running and costing", correct: true, explain: "It is an alarm, not a brake. In addition, cost data arrive hours late, so in fact it may be more by now. The brake is your teardown." },
+      { text: "It has stopped the nodes; the disk remains so that no data are lost", explain: "No budget stops anything by itself." },
+      { text: "It has locked the project against new resources; the old ones keep running", explain: "Such a lock would have to be built by you." },
+      { text: "It has scaled the cluster down to the smallest size until you confirm", explain: "It doesn't know your cluster at all, only your bill." },
+    ] },
+    { tag: "why", prompt: "Why does the app have to be deleted <b>before</b> the cluster?", options: [
+      { text: "The controllers in the cluster made the load balancer and disk, and only they remove them", correct: true, explain: "They act when the Gateway and the claim are deleted. If the cluster goes first, nobody is left to do it, and both keep costing. See <a href='#ship-7'>steps 7 and 8</a>." },
+      { text: "The cloud refuses to delete a cluster as long as Pods are running in it", explain: "It deletes it without a question about your Pods. That is just the danger." },
+      { text: "The Pods hold on to the nodes, so the VMs wouldn't be stopped", explain: "The VMs belong to the cluster and go with it. What remains is what lies outside of it." },
+      { text: "The database would otherwise not have enough time to save its data", explain: "With this teardown the data go in any case. If you want to keep them, take a dump beforehand." },
+    ] },
+    { tag: "how", prompt: "<code>kubectl delete -k .</code> has finished. What do you do before you delete the cluster?", options: [
+      { text: "Wait until the lists of Gateways, volumes and the cloud's forwarding rules are empty", correct: true, explain: "The object goes quickly, the load balancer behind it takes minutes. If a volume stays in <code>Released</code>, its policy is <code>Retain</code>: delete it and its disk by hand." },
+      { text: "Nothing: the command only comes back when all resources in the cloud are gone too", explain: "It waits for the objects in the cluster. In the cloud it may take longer." },
+      { text: "Delete the context from the kubeconfig, so that no command hits the cluster any more", explain: "Not yet: you still need it to check. This comes at the end." },
+      { text: "Set the nodes to zero, so that nothing more is billed while you are waiting", explain: "The controllers run on the nodes. Without them, the cleaning up stops." },
+    ] },
+    { tag: "scenario", prompt: "On LKE you leave the claim of the database on the default class, <code>linode-block-storage-retain</code>. You delete the app and its claim, wait, and then delete the cluster. What about the disk?", options: [
+      { text: "It is still there and costs money, until you delete it by hand", correct: true, explain: "<code>Retain</code> means: keep the disk, even if the claim is gone. The right order doesn't help here. Name a class with <code>Delete</code>, or put the volume on your list for the teardown." },
+      { text: "It is gone, since the claim was deleted while the cluster existed", explain: "That is so with the policy <code>Delete</code>, as on GKE. Here the driver isn't told to remove the disk." },
+      { text: "It is gone, since its volumes are deleted together with a cluster", explain: "Disks lie outside the cluster, in your account. That is why they turn up on bills without a cluster." },
+      { text: "It is still there but free, since only attached disks are billed", explain: "A disk is billed by its size and time, attached or not." },
+    ] },
+    { tag: "scenario", prompt: "On a cluster created without <code>--enable-dataplane-v2</code>, <code>kubectl get networkpolicy</code> shows all seven policies. Which test tells you the truth, and what does it show?", options: [
+      { text: "<code>nc</code> from <code>web</code> to the database's port: <code>open</code>, so nobody enforces them", correct: true, explain: "GKE Standard stores policies but doesn't enforce them without this data plane. It can't be added later: create the cluster again. (Autopilot has it on by default, as well as the Gateway API and Workload Identity.) On kind it worked, and that is just what lulls you." },
+      { text: "<code>kubectl describe networkpolicy</code>: its status says that no enforcer was found", explain: "There is no such status. The API server doesn't know whether anybody reads them." },
+      { text: "<code>kubectl auth can-i</code> as <code>web</code>: <code>yes</code>, so the rights are too wide", explain: "This asks about rights on the API, not about connections between Pods." },
+      { text: "<code>kubectl get pods</code> in <code>kube-system</code>: <code>Pending</code>, so the enforcer has no room", explain: "There is none that could be waiting. It was never asked for." },
+    ] },
+    { tag: "how", prompt: "A nightly backup Pod has to write to a bucket. How does it get the right to do so?", options: [
+      { text: "Its own ServiceAccount gets a role on this one bucket, by an IAM binding", correct: true, explain: "With Workload Identity the Pod exchanges its token for a cloud token. No key file that could be stolen, and it can do nothing else." },
+      { text: "A key file of a cloud account is put into a Secret and mounted", explain: "It works, but the key is valid for a long time, and whoever may read the Secret has it. On a cloud without identities for Pods it is what remains." },
+      { text: "The nodes' account gets the right, since the Pods run on the nodes", explain: "Then every Pod on these nodes would have it, the web front end too." },
+      { text: "A Role in the Namespace allows it to write to <code>buckets</code>", explain: "RBAC rules the Kubernetes API. The bucket belongs to the cloud, and its IAM decides." },
+    ] },
+    { tag: "notfor", prompt: "\"With a managed cluster, Google takes care of operations.\" What does <b>not</b> belong to that?", options: [
+      { text: "A backup of your database, and somebody who reacts when the app fails", correct: true, explain: "The provider runs the control plane and looks after the nodes. Apps, data and the bill are yours. Three of the settings this app needs aren't even on by default." },
+      { text: "The API server, and that it has enough room as the cluster grows", explain: "That is what the fee is for." },
+      { text: "The store with the cluster's objects, and its availability", explain: "etcd belongs to the control plane, which you don't even see." },
+      { text: "New Kubernetes versions for the control plane and the nodes", explain: "They come along the release channel. Just your budgets have to allow the drains." },
+    ] },
+    { tag: "scenario", prompt: "A colleague left the company, and on the bill there are US$25 a month for \"networking\" and \"disks\". In the console there isn't a single cluster. How did this come about, how do you find the parts, what do you check before you delete anything, and how do you prevent a repetition?",
+      hint: "What did the controllers of the cluster create, and what do these things look like without a cluster?",
+      reveal: "<b>How it came about:</b> the cluster was deleted first. The load balancer (from a Gateway or Service) and the disk (from a claim) lie outside the cluster, and the controllers that would have removed them went with it.<br><br><b>Finding them:</b> list everything that can cost money: <code>gcloud compute forwarding-rules list</code>, <code>backend-services list</code>, <code>network-endpoint-groups list</code>, <code>disks list</code>, <code>addresses list</code>. The names give it away: <code>gkegw1-…-links-prod-…</code> contains the Namespace, <code>pvc-…</code> is a former claim.<br><br><b>Before deleting:</b> is there anything on the disk that is still needed? It may be the only copy of a database. If in doubt, take a snapshot. Then make sure that nobody uses the address any more.<br><br><b>Deleting:</b> the forwarding rule first, then what it pointed to, then the disk. If the project was only made for this: delete the whole project, then nothing can be overlooked.<br><br><b>So that it doesn't happen again:</b> a project of its own for each trial; a teardown in a fixed order, app first, then wait, then the cluster; the proof with empty lists; a budget alert as an alarm; and a look at the bill on the day after." },
+  ]);
 </script>
 </body>
 </html>

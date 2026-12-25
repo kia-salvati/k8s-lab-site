@@ -47,6 +47,28 @@
   <p class="lede"><b>WebAssembly (Wasm)</b> is a binary format for a virtual CPU. You compile your app <b>once</b>, and any machine with a Wasm runtime can run it, inside a sandbox that allows nothing until it is told to.
     The book calls it the third wave of cloud computing: virtual machines, then containers, then Wasm. This lesson is what it is and what it is not; the next two run it on Kubernetes.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Explain why one image doesn't run on every machine, and one Wasm module does</li>
+      <li>Read what a node can execute and what an image was built for</li>
+      <li>Say what a module may do at the start, and how it gets more</li>
+      <li>Compare containers and Wasm by size, start, isolation and abilities</li>
+      <li>Decide for a given app whether Wasm or a container suits it</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../00-containers/00-01-why-containers.html">00-01</a> virtual machines and containers</li>
+      <li><a href="../00-containers/00-02-images-registries.html">00-02</a> images, registries, several architectures under one name</li>
+      <li><a href="../00-containers/00-03-namespaces-cgroups.html">00-03</a> namespaces and cgroups: a container is a process on a shared kernel</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-wasm">Wasm (WebAssembly)</a>: a binary format for a virtual CPU</li>
+      <li><a href="../glossary.html#term-wasm-runtime">Wasm runtime</a>: loads a module, translates it for the real CPU and guards it</li>
+      <li><a href="#what">sandbox</a>: the module's own small world; all else is denied until it is granted</li>
+      <li><a href="../glossary.html#term-wasi">WASI</a>: the standard doors out of the sandbox, to files, network and clocks</li>
+      <li><a href="#waves-10">scale to zero</a>: no copy runs while there is nothing to do</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your app: source, images, the Wasm module</span>
     <span class="chip c-plumbing">plumbing: compiler, Wasm runtime</span>
@@ -133,12 +155,9 @@
   <!-- ─────────────────────────────── 5 -->
   <h2 id="questions">5. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does one file run on every CPU?</h4><p>The runtime compiles the bytecode to the host's instructions, either while loading (just in time) or ahead of time. The module never contains x86 or ARM code, so there is nothing to mismatch.</p></div>
     <div class="card"><h4>Why is the start so fast?</h4><p>Nothing to boot and almost nothing to set up: no file system layers to mount, no network namespace, no process tree. The runtime maps the module's memory and calls a function. That is why a fresh instance <b>per request</b> is practical.</p></div>
     <div class="card" id="scale-to-zero"><h4>What is "true scale-to-zero"?</h4><p>Zero running copies while nothing happens, and a new one when a request arrives, without the user noticing. With slow starts you keep warm copies and pay for idle. A Wasm cold start is so short that nobody notices it.</p></div>
     <div class="card" id="use-cases"><h4>Where is it a good fit?</h4><p>The book's list: event-driven architectures such as serverless functions, anything needing super-fast startup, IoT and edge computing (small devices, odd CPUs), and extensions and plugins.</p></div>
-    <div class="card"><h4>Is it faster than a container when running?</h4><p>Not as a rule. The claims are about size, start time, portability and the security default. Steady-state speed depends on the runtime and the workload; native code in a container is often as fast or faster.</p></div>
-    <div class="card"><h4>Does Wasm replace containers?</h4><p>No. Wasm is young: its standards and tools are still changing. For many cloud apps, a Linux container is still the best choice. On Kubernetes both run next to each other.</p></div>
   </div>
   <div class="callout" id="not-for">
     <strong>What Wasm is NOT for</strong>
@@ -146,6 +165,10 @@
     In practice: long-running stateful servers (databases, message brokers), heavy multi-threaded computing, GPU work, software that needs a full POSIX system (processes, signals, arbitrary system calls), and existing apps you do not want to recompile.
     Language support also differs: Rust, C/C++ and Go compile to Wasm well; languages with big runtimes carry their interpreter along.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 6 -->
   <h2 id="hands-on">6. Hands-on: see "built for" with real tools</h2>
@@ -518,6 +541,79 @@ start: around 10 ms or less  ${S("sys", "(the book's rule of thumb)")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "You compile a program for Wasm. What is in the file that comes out?", options: [
+      { text: "Instructions for a CPU that exists only as a definition", correct: true, explain: "A runtime on each host translates them into the instructions of its real CPU, while loading or beforehand. The file never contains x86 or ARM code, so nothing can fail to match." },
+      { text: "Instructions for x86 and ARM, and the host picks the right ones", explain: "That is the idea of a multi-arch image: several builds under one name. A Wasm module is a single build." },
+      { text: "The source text of the program, which the host then compiles", explain: "The source text stays with you. The file is binary and has been compiled already." },
+      { text: "The program with a small Linux, so that it runs on every kernel", explain: "There is no system in it: no shell, no libraries, no file system. That is why it is so small." },
+    ] },
+    { tag: "scenario", prompt: "A Pod on a new ARM node ends at once with <code>Error</code>. The image was pulled without a problem. The log shows: <pre class='code'>exec /bin/app: exec format error</pre> What is the cause, and what helps?", options: [
+      { text: "The image was built for another CPU; build one for <code>arm64</code> as well", correct: true, explain: "A registry stores any bytes, so pulling works. Only the kernel refuses to execute them. With both builds under one name, each node pulls its own. See <a href='#waves-3'>steps 3 and 4</a>." },
+      { text: "The file is damaged; delete the image on the node and pull it again", explain: "The runtime checks each layer by its digest. A damaged one wouldn't get as far as the start." },
+      { text: "The file isn't executable; set the rights for it in the Containerfile", explain: "Then the message would speak of <code>permission denied</code>." },
+      { text: "The node has too old a kernel; update it before you start the Pod", explain: "The format isn't about the version. ARM can't read x86 instructions with any kernel." },
+    ] },
+    { tag: "why", prompt: "Why was Wasm interesting for servers, although it was invented for browsers?", options: [
+      { text: "A browser runs strangers' code, so it had to be small, quick, portable and locked in", correct: true, explain: "Those are just the qualities one would like for functions, plugins and small devices. What was missing was a standard way to files and network: WASI." },
+      { text: "A browser runs on every computer, so servers can use its windows and menus", explain: "Servers use a runtime without a browser. Of the interface, nothing is needed." },
+      { text: "A browser runs JavaScript, so all of the existing web apps run on servers too", explain: "Wasm isn't JavaScript. It is a target that many languages can be compiled to." },
+      { text: "A browser needs much computing power, so Wasm is faster than native code", explain: "Native code is often as fast or faster. The advantages lie in size, start, portability and the closed door." },
+    ] },
+    { tag: "how", prompt: "A module wants to fetch data from <code>api.example.com</code>, and the call fails. The same program in a container could do it. Nothing is wrong with the network. What is missing?", options: [
+      { text: "A grant for this host: the sandbox denies all that isn't allowed", correct: true, explain: "In Spin, one line in the manifest names the host. All others stay closed. See <a href='#waves-8'>steps 8 and 9</a>." },
+      { text: "A library for HTTP in the module, since it is so much smaller", explain: "The program has been compiled and gets as far as the call. The runtime is what says no." },
+      { text: "An IP of its own for the module, since it has no network namespace", explain: "It needs none. The runtime makes the connection on its behalf, if it may." },
+      { text: "The right to make system calls, as a container gets it by default", explain: "A module never makes system calls. It gets single doors, each for one purpose." },
+    ] },
+    { tag: "why", prompt: "Both a container and a Wasm module can be made safe. What is the difference in the starting point?", options: [
+      { text: "A container starts open and you take rights away; a module starts closed and you add some", correct: true, explain: "Whoever forgets something has a hole with a container, and with a module an app that doesn't work yet. In addition, containers share one kernel. The sandbox is only as good as its runtime, though." },
+      { text: "A container starts closed and you add rights; a module starts open, as it is so small", explain: "The other way round. Size has nothing to do with rights." },
+      { text: "A container has its own kernel, and a module shares the one of the host with others", explain: "Its own kernel is what a VM has. Containers share the host's." },
+      { text: "A container is checked by the registry, and a module is checked by the CPU itself", explain: "A registry only stores. And the runtime checks the module, not the CPU." },
+    ] },
+    { tag: "what", prompt: "What is WASI, and what is it <b>not</b>?", options: [
+      { text: "Standard doors to files, clocks and network, but not a complete Linux", correct: true, explain: "There is no <code>fork</code>, there are no signals and no raw devices. Programs that expect all this have to be changed, or stay in a container." },
+      { text: "A runtime that executes modules, but not a compiler", explain: "Runtimes are Wasmtime or WasmEdge. WASI describes what they offer to the modules." },
+      { text: "A complete Linux for modules, but without a graphical interface", explain: "Then it would have the size and the openness that Wasm wants to avoid." },
+      { text: "A format for images with modules, but not for normal images", explain: "Modules are packed into the same OCI images. WASI is about what happens at run time." },
+    ] },
+    { tag: "how", prompt: "A team has a library in Rust and an app in Go, both compiled to Wasm. The app is to hand the library a text and get back a list. What does this need (<a href='#components'>section 3</a>)?", options: [
+      { text: "Both as components, with an interface in WIT that describes text and list", correct: true, explain: "The functions of a core module only pass numbers. A component declares typed interfaces, so parts from different languages fit together without sharing memory." },
+      { text: "Both as core modules, since these can pass texts and lists by themselves", explain: "They only pass numbers. Everything else would have to be agreed on by hand, byte by byte." },
+      { text: "Both in one language, since the types of two compilers never fit together", explain: "That used to be the practical way. The component model was made so that the language no longer matters." },
+      { text: "Both in one container, since the app then finds the library as a file", explain: "A module doesn't load the libraries of a Linux system. And a container doesn't change what its functions can pass." },
+    ] },
+    { tag: "how", prompt: "A service gets a request every few minutes. As a container it takes 4 seconds to start, so somebody keeps two copies running all the time. What would change with Wasm?", options: [
+      { text: "Nobody would have to wait: a new instance per request starts in milliseconds", correct: true, explain: "So nothing needs to run in between: true scale to zero. This works because there's hardly anything to set up, no layers, no network, no process tree." },
+      { text: "Little: a module has to be translated first, and that takes a few seconds too", explain: "Around 10 milliseconds or less are usual. The translation can also be done beforehand." },
+      { text: "The two copies would stay, but each needs only a hundredth of the memory", explain: "They'd be smaller. But the real gain is that they aren't needed at all." },
+      { text: "The requests would be answered faster, since Wasm calculates faster", explain: "Not as a rule. The start gets shorter, not the calculating." },
+    ] },
+    { tag: "where", prompt: "Which of these is the best first use for Wasm in a company?", options: [
+      { text: "Customers may upload small rules that your server runs for each order", correct: true, explain: "Strangers' code that has to be locked in, tiny, started thousands of times: a plugin. Envoy filters and policy engines work like this. Other good places: functions that react to events, everything that has to start at once, and small devices with unusual processors." },
+      { text: "The central PostgreSQL that has been running for five years without a break", explain: "Long-running, much disk, many connections, several processes: that belongs in a container or a VM." },
+      { text: "The training of a model on four GPUs that runs through the weekend", explain: "GPUs and many threads are weak points of Wasm." },
+      { text: "An old Java server that starts further processes for each user", explain: "No <code>fork</code>, and the whole runtime of the language would have to come along. Leave it as it is." },
+    ] },
+    { tag: "scenario", prompt: "A colleague wants to pack a program that watches files and starts other programs. He says: \"As Wasm it is safer, and later we'll convert everything anyway.\" What do you answer?", options: [
+      { text: "For this one a container is right; both can run in the same cluster", correct: true, explain: "Starting processes is just what the sandbox doesn't offer. Harden the container: no root, few rights. Even Docker's founder expects both side by side. And Wasm is young: its standards and tools are still changing." },
+      { text: "It works if WASI grants it the right to start processes", explain: "There is no such door to grant. WASI isn't POSIX." },
+      { text: "It works as soon as the program is compiled for the right CPU", explain: "The CPU isn't the obstacle, but what the program wants from the system." },
+      { text: "For this one Wasm is right, since the container would share the kernel", explain: "It does share it, and that is a point. But a safe program that can't do its job helps nobody." },
+    ] },
+    { tag: "notfor", prompt: "Which reason for Wasm does <b>not</b> hold in general?", options: [
+      { text: "\"Our calculations take hours, and with Wasm they'll be done sooner\"", correct: true, explain: "The start gets faster, not the long calculating. Native code in a container is often as fast or faster, and it can use threads and GPUs." },
+      { text: "\"We deliver to devices with four different processors, with one build\"", explain: "That is exactly the promise: one file, and a runtime on each device." },
+      { text: "\"We want to run plugins from strangers without giving them the server\"", explain: "The sandbox was made for this. They only get what you grant." },
+      { text: "\"Our function should cost nothing at night and still answer at once\"", explain: "No copy runs, and the first request doesn't notice the start." },
+    ] },
+    { tag: "scenario", prompt: "Your company has sensors at 300 places (some with ARM, some with x86), each with a small Linux computer. A program checks each measurement and reports deviations to one address. At present you build two images of 80 MB, and an update over the mobile network takes hours. Would you try Wasm? What gets better, what do you have to clear up first, and what remains with containers?",
+      hint: "Size, processors, rights: what does the program need? And what does each of the 300 computers need before a module runs there?",
+      reveal: "<b>Yes, it is worth a try.</b> The program is small, reacts to events and needs little from the system: a typical case for the edge.<br><br><b>What gets better:</b> one build in place of two, and never again the wrong one. A module has kilobytes up to a few megabytes, since there is no system in it, so updates get much shorter. And it may only talk to the one address that you grant: a stolen program can do little.<br><br><b>To clear up first:</b> Can your language be compiled to Wasm well (Rust, C, Go: yes; others bring their interpreter along)? Is there a runtime for all your processors, and how does it get onto 300 computers? Does the program get at the sensors, or does it need a raw device? WASI doesn't offer that. Then a small native program could read the sensor and hand the values on.<br><br><b>What stays in containers:</b> the database for the measurements and all that runs for long and moves much data.<br><br><b>And how to begin:</b> with one place of each kind, and measure. \"Kilobytes\" and \"milliseconds\" are rules of thumb, not promises for your app." },
+  ]);
 </script>
 </body>
 </html>

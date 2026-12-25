@@ -41,6 +41,29 @@
   <p class="lede">You never tell Kubernetes <b>how</b> to run your app. You write down <b>what you want</b>, hand it over, and a loop inside the cluster
     keeps making reality match. Healing, scaling and updating are not three features: they are this one idea.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Tell desired state and observed state apart, and find both in an object</li>
+      <li>Calculate what a controller will do from two numbers</li>
+      <li>Follow a change of the YAML through the loop</li>
+      <li>Decide between changing the file and typing a command, and find the drift between the two</li>
+      <li>Say what the loop does when the wish can't be fulfilled</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="01-02-architecture.html#apply-flow">01-02</a> who does what after a <code>kubectl apply</code></li>
+      <li><a href="01-02-architecture.html#controller-manager">01-02</a> controllers, the scheduler and etcd</li>
+      <li><a href="../00-containers/00-05-why-orchestration.html#jobs">00-05</a> the jobs of an orchestrator</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-desired-state">desired state</a>: what you want, the object's <code>spec</code></li>
+      <li><a href="../glossary.html#term-observed-state">observed state</a>: what is really there, the object's <code>status</code></li>
+      <li><a href="../glossary.html#term-reconciliation-loop">reconciliation</a>: making observed match desired, again and again</li>
+      <li><a href="../glossary.html#term-controller">controller</a>: the program that runs this loop for one kind of object</li>
+      <li><a href="../glossary.html#term-declarative-model">declarative model</a>: describe the end, not the steps</li>
+      <li><a href="../glossary.html#term-drift">drift</a>: the cluster and your file no longer say the same</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the YAML you write (spec)</span>
     <span class="chip c-actual">observed state: what is really there (status)</span>
@@ -265,21 +288,16 @@ metadata:
       </dl>
     </div>
   </div>
-  <div class="grid">
-    <div class="card"><h4>How fast is "reconcile"?</h4><p>A deleted Pod: replaced within about a second, because the controller is told by a watch event. A dead <b>node</b>: much slower, on purpose.
-      The control plane waits 50 s before it calls the node NotReady, then 5 minutes before it evicts the Pods (<a href="#break-it">break-it C</a>).</p></div>
-    <div class="card"><h4>Is it ever "finished"?</h4><p>No. Desired state is not reached once; it is <b>held</b>. Kubernetes is "eventually consistent": after any change, give the loops a moment and the two states meet again.</p></div>
-    <div class="card"><h4>Is <code>kubectl scale</code> imperative?</h4><p>The <b>command</b> is: you say "do this now". But all it does is change <code>spec.replicas</code>. The controller still does the work, declaratively.
-      What you lose is the file: Git no longer knows what the cluster wants.</p></div>
-    <div class="card"><h4>What if the desired state is impossible?</h4><p>The loop keeps trying. Ask for 10 replicas on nodes with room for 8: you get 8 Running and 2 Pending, forever, until something changes
-      (<a href="01-02-architecture.html#apply-10">the previous lesson's step 10</a>). Observed state tells you; nothing "fails" loudly.</p></div>
-  </div>
   <div class="callout">
     <strong>What the declarative model is NOT</strong>
     Not instant: "created" means recorded, not running. Not a transaction: a file with five objects can end up half-applied if the third is invalid. Not a backup: delete the object and the loop deletes your Pods just as loyally.
     Not magic drift protection: any <code>kubectl edit</code> or <code>scale</code> rewrites the desired state, and the controller follows it.
     And not a ban on imperative commands: they are fine for learning and emergencies. Just put the result back into the file.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: declare it, then watch the loop</h2>
@@ -738,6 +756,79 @@ hello-deploy   ${S("ok", "10")}/${S("spec", "10")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "<code>kubectl get deployment shop</code> shows <code>READY 4/6</code>. What does it mean?", options: [
+      { text: "6 are wanted, and 4 of them are ready at the moment", correct: true, explain: "Observed over desired: <code>status.readyReplicas</code> / <code>spec.replicas</code>. The loop is working on the other two." },
+      { text: "4 are wanted, and 6 of them exist at the moment", explain: "The two numbers are swapped. The desired state is on the right." },
+      { text: "4 are running on this node, and 6 in the cluster", explain: "The column knows no nodes. It counts all the Pods of the Deployment." },
+      { text: "4 have the new version, and 6 are there in total", explain: "That is the column <code>UP-TO-DATE</code>, the Pods made from the newest template." },
+    ] },
+    { tag: "how", prompt: "A Deployment wants 6 Pods. Somebody starts 2 more by hand with exactly the same labels, and the controller counts them as its own. What does it do?", options: [
+      { text: "It deletes 2 Pods, because 6 − 8 = −2", correct: true, explain: "Below zero means: too many. The controller holds the number in <i>both</i> directions." },
+      { text: "It creates 2 Pods, because 8 − 6 = 2", explain: "The subtraction goes the other way: desired − observed. It only creates when there are too few." },
+      { text: "It does nothing, because at least 6 are running", explain: "\"At least\" would be another rule. This one wants a difference of 0." },
+      { text: "It sets the wish to 8, because that is what is running", explain: "A controller never adapts the wish to reality. It changes reality." },
+    ] },
+    { tag: "why", prompt: "A script started 5 containers last week. A Deployment did the same. Tonight one of them dies. Why does only the Deployment recover?", options: [
+      { text: "It has a stored wish that somebody still compares with reality tonight", correct: true, explain: "The script ran, and the script is gone. A controller is a standing order: it runs forever, so desired state isn't reached once, it is <i>held</i>. After each change give the loops a moment, and the two states meet again (\"eventually consistent\")." },
+      { text: "It started its containers more carefully, so that they can be repaired", explain: "The containers are the same. And a dead one isn't repaired but replaced." },
+      { text: "It repeats the commands of last week, starting with the one that failed", explain: "It knows no commands. It sees 4 where 5 are wanted, whatever the reason." },
+      { text: "It keeps a sixth container in reserve, which takes over when one dies", explain: "No reserve is kept. A new one is created after the loss." },
+    ] },
+    { tag: "where", prompt: "You post a Deployment with <code>kubectl apply -f shop.yml</code>. Later somebody deletes the file on your computer. What does the controller compare with from now on?", options: [
+      { text: "With the <code>spec</code> of the object in etcd, just as it did before", correct: true, explain: "The copy that counts is in the cluster. Your file matters for you: for history, review, and the next change." },
+      { text: "With the last file that kubectl has kept in its own cache", explain: "kubectl keeps no such file, and it isn't running any more. It only sent the request." },
+      { text: "With the <code>status</code> of the object, because the wish is gone", explain: "Status is the other half: what <i>is</i>. Comparing it with itself would never show a gap." },
+      { text: "With nothing, so that dead Pods are no longer replaced", explain: "The healing goes on. The controller has never read your file." },
+    ] },
+    { tag: "how", prompt: "A node fails without warning, and two Pods were on it. Why does it take more than five minutes until replacements start, when a <b>deleted</b> Pod is replaced within about a second?", options: [
+      { text: "A silent node may come back, so the cluster waits before it gives up its Pods", correct: true, explain: "About 50 s until the node counts as <code>NotReady</code>, then 5 minutes until its Pods are evicted. Only then does the controller's count fall. A deletion is reported at once by a watch event." },
+      { text: "The controller looks at nodes only every five minutes, and at Pods every second", explain: "It doesn't look at fixed times: changes are pushed to it. What takes long here is the decision that the Pods are lost." },
+      { text: "The two Pods have to be copied from the dead node before they can start again", explain: "Nothing can be copied from a machine without power. New Pods are started from the image." },
+      { text: "The scheduler tries to reach the dead node for five minutes before it picks another", explain: "The scheduler gets work only when there are new Pods. They are created at the end of the waiting time." },
+    ] },
+    { tag: "what", prompt: "An apply prints <code>configured</code>. Right after it you read <code>generation: 7</code> and <code>observedGeneration: 6</code>. What does that tell you?", options: [
+      { text: "The controller hasn't acted on the newest version of the <code>spec</code> yet", correct: true, explain: "Usually that's over in a moment. If it stays like this, the controller isn't running, or it hangs." },
+      { text: "One of 7 Pods isn't ready yet, so that the update hasn't finished", explain: "These numbers count changes of the <code>spec</code>, not Pods. For Pods there are <code>replicas</code> and <code>readyReplicas</code>." },
+      { text: "The apply was refused, so that the cluster still works with version 6", explain: "Refused changes don't get a number at all. <code>configured</code> says: it is stored." },
+      { text: "Somebody changed the object by hand after you, so there are two versions", explain: "That would raise <code>generation</code>, too, but the controller would follow just as well. The gap only shows who has seen what." },
+    ] },
+    { tag: "how", prompt: "You ask for 10 replicas, but the nodes only have room for 8. What do you see an hour later?", options: [
+      { text: "8 Pods are running and 2 are <code>Pending</code>, until something changes", correct: true, explain: "The loop goes on trying, and nothing fails loudly. If a node is added or somebody makes room, the two start without your help." },
+      { text: "8 Pods are running, and the wish has been lowered to 8 in the meantime", explain: "Nobody touches your number. The gap stays visible: <code>READY 8/10</code>." },
+      { text: "No Pod is running, because the order could only be fulfilled in part", explain: "Desired state isn't all or nothing. What fits is started." },
+      { text: "10 Pods are running, because the scheduler divides the room among them", explain: "It never shrinks a request. A Pod fits, or it waits." },
+    ] },
+    { tag: "where", prompt: "An app consists of a program in a container image. What do you hand to Kubernetes, so that dead copies are replaced?", options: [
+      { text: "A Deployment, which contains the description of a Pod with the container", correct: true, explain: "Kubernetes runs an app only in a Pod, and the wish for a <i>number</i> of them is held by the controller above." },
+      { text: "A Pod with the container, because each Pod is watched by a controller", explain: "A bare Pod does run, but nobody holds a number for it. When it is gone, it stays gone." },
+      { text: "The container's image, because Kubernetes builds a Deployment around it", explain: "Kubernetes doesn't guess. Either you write it, or a command like <code>kubectl create deployment</code> does it for you." },
+      { text: "A Deployment with a list of finished Pods, one entry for each of the copies", explain: "It holds one template and a number. The Pods are stamped out from it." },
+    ] },
+    { tag: "notfor", prompt: "Which of these wishes can <b>not</b> be written down as desired state in a Deployment?", options: [
+      { text: "\"First start the cache, wait ten seconds, and then start the shop\"", correct: true, explain: "Steps, order and waiting times aren't a state. For that there are other means, such as readiness checks and init containers (Modules 02 and 07)." },
+      { text: "\"Four copies of the shop, each of them listening on port 8080\"", explain: "That is just what desired state usually says: image, number, ports." },
+      { text: "\"The shop runs with image 2.4, whichever version was there before\"", explain: "A wish for an end. How the old Pods get replaced is the controller's business." },
+      { text: "\"Seven copies of the shop, although only five of them are running now\"", explain: "The normal case: the wish may differ from what is there. The controller sees 7 − 5 = 2, and creates two Pods." },
+    ] },
+    { tag: "scenario", prompt: "<code>shop.yml</code> says <code>replicas: 5</code>. In the night, a colleague typed <code>kubectl scale deployment shop --replicas=12</code> to save the evening's sale. Today you change only the image in the file and apply it. What happens?", options: [
+      { text: "The new image is rolled out, and the app falls back to 5 replicas", correct: true, explain: "<code>kubectl scale</code> did change <code>spec.replicas</code> in the cluster, but Git knows nothing of it. <code>kubectl diff -f shop.yml</code> shows such drift <i>before</i> the apply. Then put the 12 into the file." },
+      { text: "The new image is rolled out, and the 12 replicas stay as they are", explain: "apply makes the cluster look like the file, also in the lines you didn't touch today. The file says 5." },
+      { text: "The apply is refused, because the cluster was changed after the file", explain: "It isn't: both changes are valid wishes, and the later one wins. No line turns red, and that is the danger." },
+      { text: "The new image is only used for 5 Pods, and 7 keep the old image", explain: "A Deployment has one template and one number. In the end, all of its Pods are the same." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl apply -f all.yml</code> with a Deployment, a second Deployment and a third one prints: two times <code>created</code>, then an error, because the third has a wrong selector. What is in the cluster now?", options: [
+      { text: "The first two Deployments, and they run normally", correct: true, explain: "A file isn't a transaction. Each object is sent and checked on its own. Correct the third and apply the file again: the first two will be <code>unchanged</code>." },
+      { text: "Nothing, since kubectl takes back the whole file", explain: "No rollback takes place. <code>created</code> means that these objects are stored." },
+      { text: "All three, but the third one stays <code>Pending</code>", explain: "The API server refuses an invalid object at the door. It is never stored, so it can't wait either." },
+      { text: "The first two, but paused until the third is valid", explain: "The objects know nothing about each other. Each controller starts at once." },
+    ] },
+    { tag: "scenario", prompt: "A new colleague says: \"Declarative, imperative, that's hair-splitting. I just type <code>kubectl scale</code> and <code>kubectl set image</code>, the same controller does the work, and it's faster.\" Where is he right? What does the team lose, and what rule would you agree on?",
+      hint: "What do both ways change in the cluster? And who knows afterwards why it is like this?",
+      reveal: "<b>He is right</b> that both ways end at the same place: <code>kubectl scale</code> only changes <code>spec.replicas</code>, and the controller does the rest declaratively. Healing works afterwards, too. For learning and in an emergency these commands are fine.<br><br><b>What gets lost is the file.</b> It still has the old numbers. Nobody can review the change, see who made it and why, or take it back with Git. And the next <code>apply</code> silently restores the old state: this is drift (<a href='#reconcile-10'>step 10</a>).<br><br><b>A rule:</b> first change the file, then apply it. After an emergency command, put the result into the file on the same day. <code>kubectl diff -f</code> shows whether the two still agree. Tools for GitOps enforce the rule by applying the files from Git again and again." },
+  ]);
 
   /* ── One picture (data in 01-03-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "01-03");

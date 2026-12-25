@@ -40,6 +40,28 @@
   <p class="lede">You need a cluster to practice on. The free way is to run one on your own computer. This course uses <b>kind</b>: every Kubernetes node is a <b>container</b>,
     so a real three-node cluster fits in about 2 GiB of RAM and is created or deleted with one command.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say what is real in a kind cluster, and what is only pretended</li>
+      <li>Name the steps that <code>kind create cluster</code> goes through, and what each one leaves behind</li>
+      <li>Read a cluster file and predict the nodes, their names and the context</li>
+      <li>Calculate how many nodes and Pods an address range is enough for</li>
+      <li>Find out why kind doesn't see a cluster, or why kubectl doesn't reach it</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="01-02-architecture.html#map">01-02</a> control plane node, worker, kubelet and runtime</li>
+      <li><a href="01-03-declarative-model.html#three-words">01-03</a> desired state in a file</li>
+      <li><a href="../00-containers/00-04-run-and-build.html#ports">00-04</a> containers with podman, and a published port</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-kind">kind</a>: "Kubernetes IN Docker", clusters whose nodes are containers</li>
+      <li><a href="../glossary.html#term-kubeadm">kubeadm</a>: the standard installer, which builds a control plane and lets nodes join</li>
+      <li><a href="../glossary.html#term-cni">CNI plugin</a>: the part that gives Pods their addresses and connects the nodes (here kindnet)</li>
+      <li><b>node image</b>: the image from which kind starts each node; it decides the Kubernetes version</li>
+      <li><b>StorageClass</b>: a source for new volumes, more in Module 04</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">what you ask for: the cluster config file</span>
     <span class="chip c-plumbing">plumbing: kind, podman, kubeconfig, node parts</span>
@@ -259,17 +281,13 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How can a container be a node?</h4><p>A node needs an init system, a container runtime and a kubelet. The node image has all three. The container is started with extra privileges so that containerd inside it can create
-      its own containers. From the API server's side it is just a machine that registered itself.</p></div>
-    <div class="card"><h4>How does kubectl reach the API server?</h4><p>The control plane container publishes its port 6443 on a random port of your machine's loopback address (<code>127.0.0.1:&lt;port&gt;</code>). kind writes that address into your kubeconfig.
-      Nothing is reachable from other computers.</p></div>
-    <div class="card"><h4>Does it survive a reboot?</h4><p>The containers stop with your session. <code>podman start</code> on the three of them usually brings the cluster back, but kind does not promise it. The safe habit: treat the cluster as disposable, keep your YAML files.</p></div>
     <div class="card"><h4>How much does it cost me?</h4><p>No money. About 1.2 to 1.8 GiB of RAM for the three idle nodes plus your Pods, and about 2 GiB of disk (estimates: measure with <code>podman stats --no-stream</code> and <code>podman system df</code>).
       Stop or delete it when you are not using it.</p></div>
-    <div class="card"><h4>Why three nodes and not one?</h4><p>With one node you cannot see the scheduler choose, a node fail, or Pods move. Two workers is the smallest cluster where those lessons work. A second or third control plane node would only cost RAM here.</p></div>
-    <div class="card"><h4>Which Kubernetes version do I get?</h4><p>The one in the node image. Each kind release has a default (kind v0.33.0: Kubernetes 1.37.0) and lists a few older images you can pin with <code>image:</code>.
-      Keep kubectl within one minor version of it (<a href="01-06-kubectl-kubeconfig.html#skew">lesson 01-06</a>).</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: create it, look at it, delete it</h2>
@@ -403,7 +421,7 @@ Command Output: Cannot connect to the Docker daemon at unix:///var/run/docker.so
 <span class="out">warning: this removed your active context, use "kubectl config use-context" to select a different one
 deleted context kind-k8s-lab from …/.kube/config</span>
 <span class="pr">$ </span>kubectl get nodes
-<span class="out">error: context was not found for specified context: kind-k8s-lab</span>
+<span class="out">Error in configuration: context was not found for specified context: kind-k8s-lab</span>
 <span class="pr">$ </span>kind export kubeconfig --name k8s-lab
 <span class="out">Set kubectl context to "kind-k8s-lab"</span></pre>
     The cluster never stopped; only kubectl forgot how to reach it. <b>Fix:</b> <code>kind export kubeconfig</code> writes the entry again. <code>delete-context</code> removes the entry but leaves <code>current-context: kind-k8s-lab</code> in the file: a name that points at nothing. <span class="muted small">Example output, path shortened. With an empty kubeconfig file kubectl instead tries <code>localhost:8080</code> and prints <code>The connection to the server localhost:8080 was refused</code>.</span>
@@ -693,6 +711,85 @@ kindest/node   v1.37.0                ${S("sys", "# still cached")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A Pod runs on the kind node <code>k8s-lab-worker</code>. Where is its container?", options: [
+      { text: "Inside the node's container, started by the containerd that runs in there", correct: true, explain: "A container in a container. The node image brings everything that a node needs: an init system, a runtime and a kubelet. It runs with extra privileges, so that containerd can start containers in it. For the API server it is just a machine that has registered." },
+      { text: "Next to the node's container, started by the podman of your computer", explain: "Podman only knows the three nodes: <code>podman ps</code> doesn't show your Pods. <code>podman exec k8s-lab-worker crictl ps</code> does." },
+      { text: "In a virtual machine, which kind starts for each of the workers", explain: "kind starts no VMs. All the nodes share the one kernel of your computer." },
+      { text: "In the control plane's container, since the workers only pass on the traffic", explain: "The workers do the work: each has its own kubelet and its own runtime." },
+    ] },
+    { tag: "what", prompt: "Which part of a kind cluster is <b>not</b> as it would be in production?", options: [
+      { text: "The machines: the nodes share one kernel, the same CPUs and the same RAM", correct: true, explain: "Each of them even reports the full number of CPUs of your computer as its own. For learning how Kubernetes behaves this is fine, for measuring speed it isn't." },
+      { text: "The API server: kind has a simplified one that knows only the usual objects", explain: "It is the real program, built up by kubeadm as in many production clusters." },
+      { text: "The scheduler: kind distributes the Pods over the workers in a fixed order", explain: "The real scheduler decides here as well, with the same filters and points." },
+      { text: "The kubelet: on kind nodes podman does its work of starting containers", explain: "Each node has a real kubelet, and it talks to the containerd in its node." },
+    ] },
+    { tag: "how", prompt: "In <a href='#create-6'>step 6 of the scene</a>, kind installs a network plugin. With <code>disableDefaultCNI: true</code> it wouldn't. What would you see?", options: [
+      { text: "Nodes that stay <code>NotReady</code> until you install a plugin yourself", correct: true, explain: "kubeadm brings no Pod network. People who want to try out Calico or Cilium use this setting on purpose." },
+      { text: "Nodes that are <code>Ready</code>, but only the control plane runs your Pods", explain: "The workers aren't disabled. All the nodes are missing the same thing." },
+      { text: "An error from kind, which refuses to create a cluster without a plugin", explain: "It does what the file says. The cluster exists, it is just not usable yet." },
+      { text: "A cluster as usual, since kube-proxy gives the Pods their addresses then", explain: "kube-proxy takes care of the addresses of <i>Services</i>. Pods get theirs from the CNI plugin." },
+    ] },
+    { tag: "how", prompt: "A cluster file says <code>name: demo</code> and has one <code>control-plane</code> and three <code>worker</code> nodes. What do you get?", options: [
+      { text: "4 containers, one of them <code>demo-worker3</code>, and the context <code>kind-demo</code>", correct: true, explain: "One container per entry. The name becomes the prefix of the nodes, and the context gets <code>kind-</code> in front." },
+      { text: "4 containers, one of them <code>kind-worker3</code>, and the context <code>demo</code>", explain: "Just the other way round: <code>kind-</code> stands in front of the context, not of the nodes." },
+      { text: "3 containers, one of them <code>demo-worker3</code>, and the context <code>kind-demo</code>", explain: "The control plane node is a container too, <code>demo-control-plane</code>." },
+      { text: "1 container named <code>demo</code> with 4 nodes, and the context <code>kind-demo</code>", explain: "Each node is a container of its own. That's why you can switch off a single one with <code>podman stop</code>." },
+    ] },
+    { tag: "how", prompt: "<code>podSubnet: \"10.244.0.0/22\"</code>, and each node gets a <code>/24</code> slice. How many nodes can get a slice?", options: [
+      { text: "4", correct: true, explain: "2<sup>24 − 22</sup> = 2<sup>2</sup> = 4 slices of 256 addresses each. For the course's three nodes that would be enough." },
+      { text: "2", explain: "This is 24 − 22. The two free bits can count 2 · 2 different slices." },
+      { text: "256", explain: "This is 2<sup>32 − 24</sup>: the <i>addresses</i> in one slice. It is also the number of slices, but for a <code>/16</code>." },
+      { text: "1,024", explain: "This is 2<sup>32 − 22</sup>: all the addresses of the range, not the nodes." },
+    ] },
+    { tag: "where", prompt: "kubectl runs on your computer, the API server runs in a container. How does kubectl reach it?", options: [
+      { text: "Over a port of 127.0.0.1 that is passed on to port 6443 in the container", correct: true, explain: "kind lets the engine choose a random port and writes the address into your kubeconfig. Other computers can't reach it." },
+      { text: "Over the name <code>k8s-lab-control-plane</code>, which your computer can look up", explain: "Only the node containers find each other by name, in their own network named <code>kind</code>." },
+      { text: "Over a daemon of kind, which runs in the background and passes on requests", explain: "kind has no daemon. The command ends as soon as the cluster is ready." },
+      { text: "Over <code>podman exec</code>, with which kubectl is started inside of the node", explain: "That is a way to look into a node. kubectl speaks HTTPS to the API server, here as in every other cluster." },
+    ] },
+    { tag: "where", prompt: "You want to test your YAML on Kubernetes 1.36 instead of the default 1.37. Where do you set that?", options: [
+      { text: "In the cluster file, as <code>image:</code> of the nodes with a node image for 1.36", correct: true, explain: "The node image <i>is</i> the version. Each kind release lists the older images that fit. The version of kubectl may differ by one." },
+      { text: "In your kubeconfig, as <code>version:</code> of the context, then <code>kubectl apply</code>", explain: "The kubeconfig only says where the cluster is and who you are. It changes nothing in the cluster." },
+      { text: "In the cluster file, as <code>apiVersion:</code> with 1.36 instead of <code>v1alpha4</code>", explain: "That is the version of the <i>file format</i> of kind. With 1.36, kind would refuse the file." },
+      { text: "In podman, by updating containerd on your own computer to the older version", explain: "The runtime of the nodes is in the node image. What is installed on your computer doesn't matter." },
+    ] },
+    { tag: "why", prompt: "A cluster with one node would need less memory. Why does this course use three?", options: [
+      { text: "With one node you can't see the scheduler choose, or Pods move when a node fails", correct: true, explain: "Two workers is the smallest cluster that shows both. More control plane nodes would only cost RAM here." },
+      { text: "With one node there would be no control plane, since it needs a node of its own", explain: "In a cluster with one node, it does both: control plane and your Pods. That's how the book's Docker Desktop works." },
+      { text: "With one node the Pods would have no network, since a CNI plugin needs two", explain: "Pods get addresses on a single node as well. The plugin just has no other nodes to connect." },
+      { text: "With one node only a single replica of each app could run at any one time", explain: "Ten replicas can be on one node. What's missing is somewhere for them to go when it fails." },
+    ] },
+    { tag: "why", prompt: "In a tutorial written for a cloud, an app gets a load balancer with a public address. On your kind cluster the same YAML is accepted, but the address stays <code>&lt;pending&gt;</code>. Why?", options: [
+      { text: "Around kind there is no cloud that could hand out a load balancer", correct: true, explain: "Kubernetes only asks for one; a cloud has to deliver it. On kind, a helper program next to the cluster can play this part: <code>cloud-provider-kind</code>." },
+      { text: "In kind the API server doesn't know the object from the tutorial", explain: "It is the real API server with all the usual objects. If it didn't know this one, the apply would have failed." },
+      { text: "On a kind cluster load balancers need three control plane nodes", explain: "The number of nodes doesn't matter for this. Several control plane nodes are about the failure of one of them." },
+      { text: "On a kind cluster the taint keeps the load balancer off the nodes", explain: "The taint keeps your Pods away from the control plane node. The load balancer that is missing here would be a device of the cloud, outside the cluster." },
+    ] },
+    { tag: "notfor", prompt: "For which purpose is a kind cluster the <b>wrong</b> choice?", options: [
+      { text: "Finding out how many requests per second your shop will handle in production", correct: true, explain: "All nodes share the CPUs of one computer, so the numbers say little. The same goes for real disk failures or a cut network between machines." },
+      { text: "Trying your YAML in a CI pipeline, and throwing the cluster away afterwards", explain: "kind was built for this. A cluster in a minute, and nothing is left over." },
+      { text: "Watching what Kubernetes does when a worker suddenly loses its power", explain: "<code>podman stop</code> on the worker shows it. The behavior is real, although the machine isn't." },
+      { text: "Comparing how your app's objects behave on two versions of Kubernetes", explain: "Two clusters with two node images do that nicely." },
+    ] },
+    { tag: "scenario", prompt: "You wanted to create the course's cluster. <code>kubectl get nodes</code> shows only this: <pre class='code'>NAME                 STATUS   ROLES           AGE   VERSION\nkind-control-plane   Ready    control-plane   40s   v1.37.0</pre> What happened?", options: [
+      { text: "The option <code>--config</code> was missing, so kind used its own defaults", correct: true, explain: "One node, name <code>kind</code>. It is a healthy cluster, just not the right one. <code>kind delete cluster</code>, then create it again with the file." },
+      { text: "The two workers haven't joined yet, so they will appear in a moment", explain: "The name gives it away: with the course's file the node would be called <code>k8s-lab-control-plane</code>." },
+      { text: "The file was used, but the memory was only enough for a single node", explain: "kind doesn't leave out nodes silently. And the file's name would be in the node's name." },
+      { text: "The context is wrong, and shows only a part of the course's cluster", explain: "A context can show another cluster, but no part of one. And <code>get nodes</code> always shows all the nodes of a cluster." },
+    ] },
+    { tag: "scenario", prompt: "Yesterday the cluster ran. Today, in a new terminal, <code>kind get clusters</code> says: <code>Cannot connect to the Docker daemon … Is the docker daemon running?</code> You have never used Docker, only podman. What do you do?", options: [
+      { text: "Set <code>KIND_EXPERIMENTAL_PROVIDER=podman</code> again, and put it into the shell's startup file", correct: true, explain: "The variable was only valid in yesterday's terminal. Somewhere a <code>docker</code> command is installed, and kind tries Docker first. Your cluster is fine." },
+      { text: "Install and start the Docker daemon, and then create the cluster once more with it", explain: "It would work, but you would have two engines, and two clusters with the same name in them." },
+      { text: "Run <code>kind export kubeconfig</code>, because the entry for the cluster has been lost", explain: "That helps when <i>kubectl</i> can't find the cluster. Here kind itself is asking the wrong engine." },
+      { text: "Delete the cluster and create it once more, because it hasn't survived the night", explain: "Delete is asked of the wrong engine, too. The cluster may have stopped, but this message is about something else." },
+    ] },
+    { tag: "scenario", prompt: "You restart your computer. After that <code>kubectl get nodes</code> answers: <code>connection refused</code>. A friend says: \"A cluster must survive a reboot, so your installation is broken.\" Is he right? What do you try, and which habit makes the question unimportant?",
+      hint: "What is a node in kind, and what happens to it in a reboot? Where is your work stored?",
+      reveal: "<b>No.</b> The nodes are containers, and they stop together with your session. kind doesn't promise that a cluster survives a reboot.<br><br><b>Try:</b> <code>podman ps -a</code> shows the three containers as stopped. <code>podman start k8s-lab-control-plane k8s-lab-worker k8s-lab-worker2</code> usually brings the cluster back in under a minute, with its old state, since that is on the disk.<br><br><b>If not:</b> delete the cluster and create it again. The node image is already there, so it only takes a short time.<br><br><b>The habit:</b> treat the cluster as disposable. Your work is in your YAML files, not in the cluster. Then losing one is no worse than typing <code>kubectl apply -f</code> once more." },
+  ]);
 
   /* ── One picture (data in 01-04-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "01-04");

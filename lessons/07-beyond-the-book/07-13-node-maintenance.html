@@ -54,6 +54,32 @@
   <p class="lede">Nodes need kernel patches, new kubelets, reboots, replacement. Each time, every Pod on the node has to go somewhere else, without your users noticing.
     Three tools make that safe: <b>cordon and drain</b> (empty a node politely), a <b>PodDisruptionBudget</b> (how many Pods of an app may be down at once), and the <b>upgrade order</b> (which component may be newer than which).</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Empty a node and bring it back, and say what each step does to the Pods</li>
+      <li>Calculate how many evictions a PodDisruptionBudget allows at the moment</li>
+      <li>Find out why a drain hangs, and repair the cause</li>
+      <li>Tell which disruptions a budget limits and which it doesn't</li>
+      <li>Put the steps of a cluster upgrade in order, and check which versions go together</li>
+      <li>Decide what an etcd snapshot saves and what it doesn't</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="07-06-scheduling.html#builtin-taints">07-06</a> taints and topology spread</li>
+      <li><a href="07-05-daemonsets.html">07-05</a> DaemonSets, whose Pods stay on the node</li>
+      <li><a href="07-01-probes-lifecycle.html#shutdown">07-01</a> graceful shutdown</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html#math">02-08</a> <code>maxUnavailable</code> in a rolling update</li>
+      <li><a href="../04-state-and-config/04-05-statefulset-theory.html#volumes">04-05</a> volumes of a StatefulSet on a dead node</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-cordon">cordon</a>: no new Pods on this node</li>
+      <li><a href="../glossary.html#term-drain">drain</a>: cordon, then evict all Pods and wait</li>
+      <li><a href="../glossary.html#term-eviction">eviction</a>: a delete that asks the app's budget first</li>
+      <li><a href="../glossary.html#term-pdb">PodDisruptionBudget</a>: how many Pods of an app may be missing at once</li>
+      <li><a href="../glossary.html#term-version-skew">version skew</a>: how far apart the versions of the components may be</li>
+      <li><a href="../glossary.html#term-etcd-backup">etcd snapshot</a>: all objects of the cluster in one file</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods</span>
     <span class="chip c-spec">desired state: the PodDisruptionBudget</span>
@@ -282,9 +308,6 @@ web-pdb   2               N/A               1                     40s</span></pr
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How many replicas and what budget?</h4><p>At least 2 replicas for anything that must survive a drain; 3 if it must also survive a failure during the drain. <code>maxUnavailable: 1</code> fits most stateless apps. Quorum systems (etcd, databases with 3 members): <code>maxUnavailable: 1</code> as well, never more.</p></div>
-    <div class="card"><h4>Why did all my Pods end up on one node?</h4><p>After a drain and uncordon nothing moves back: the scheduler only places new Pods. Use <code>topologySpreadConstraints</code> (<a href="07-06-scheduling.html#spread">07-06</a>) so replacements spread, or restart the Deployment (<code>kubectl rollout restart</code>) once all nodes are back.</p></div>
-    <div class="card"><h4>Where does a drain hang?</h4><p>Read its output: it names the Pod and says "Cannot evict pod as it would violate the pod's disruption budget". Then <code>kubectl get pdb -A</code>. Other causes: a Pod that ignores SIGTERM (waits for its whole grace period), a finalizer.</p></div>
-    <div class="card"><h4>Does a PDB help when a node dies?</h4><p>No. It cannot stop a crash. What helps is spreading replicas over nodes and zones, so that one node never holds too many of them.</p></div>
     <div class="card"><h4>Do single Pods get any protection?</h4><p>A bare Pod is simply deleted by <code>drain --force</code>. Run everything that matters under a controller.</p></div>
     <div class="card"><h4>How often should I upgrade?</h4><p>A minor version gets patches for about a year. Staying within the three maintained versions means at least one minor upgrade every few months. Small, regular steps are far less painful than a jump of four versions.</p></div>
   </div>
@@ -292,6 +315,10 @@ web-pdb   2               N/A               1                     40s</span></pr
     <strong>What these tools are NOT</strong>
     A PDB is not high availability: it limits how many Pods <i>you</i> take away at once; it does not add replicas and does not stop failures. <code>kubectl cordon</code> does not move anything. <code>kubectl drain</code> is not a shutdown: it empties the node and leaves it running. An etcd snapshot is not a backup of your application data. And a node's <code>NotReady</code> is not proof that its containers stopped.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="hands-on">10. Hands-on: drain a kind worker</h2>
@@ -776,6 +803,91 @@ ${S("sys", "a PDB cannot stop a crash; spread and replicas limit what one crash 
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "You run <code>kubectl cordon worker-1</code> and nothing else. An hour later, what does the node look like?", options: [
+      { text: "Its Pods are still running there, but no new ones have been added", correct: true, explain: "Cordon only says \"nothing new, please\". <code>kubectl drain</code> empties a node, and it cordons as its first step." },
+      { text: "It is empty, since its Pods have moved to the other nodes", explain: "No Pod moves, ever. They'd have to be evicted, and that is what <code>drain</code> does." },
+      { text: "It is <code>NotReady</code>, since the kubelet has stopped its work", explain: "It shows <code>Ready,SchedulingDisabled</code>. The kubelet goes on looking after its Pods." },
+      { text: "It is empty except for the Pods that belong to DaemonSets", explain: "That is how a node looks after a <code>drain</code>." },
+    ] },
+    { tag: "how", prompt: "A Deployment has 5 replicas, and its budget says <code>minAvailable: 3</code>. One Pod has just crashed and isn't Ready. How many evictions are allowed right now?", options: [
+      { text: "One: 4 are healthy, and 3 of them have to stay", correct: true, explain: "Pods that are missing for another reason count as well. When the fifth is Ready again, it will be two. Try it in <a href='#pdb'>the rule</a>." },
+      { text: "Two: 5 replicas minus the 3 that have to stay", explain: "The calculation uses the healthy Pods, not the wanted ones. That would be right without the crash." },
+      { text: "None: as long as a Pod is broken, no further one may be evicted", explain: "Only if the number of healthy ones has reached the limit. There is still room for one here." },
+      { text: "Three: <code>minAvailable</code> says how many may go at the same time", explain: "It says how many must <i>stay</i>. What may be missing is <code>maxUnavailable</code>." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl drain worker-2 --ignore-daemonsets</code> has been repeating the same message for an hour: <pre class='code'>error when evicting pods/\"cache-0\" -n \"shop\" (will retry after 5s): Cannot evict\npod as it would violate the pod's disruption budget.</pre> <code>kubectl get pdb -n shop</code> shows <code>MIN AVAILABLE 1, ALLOWED DISRUPTIONS 0</code>. There is one replica of <code>cache</code>. What is the real problem?", options: [
+      { text: "With one replica and <code>minAvailable: 1</code>, no eviction can ever be allowed", correct: true, explain: "Either run a second replica, or accept a short gap and do without the budget. A budget creates no availability; it can only refuse. (Without this message, a drain hangs for other reasons: a Pod that ignores SIGTERM and uses up its grace period, or a finalizer.)" },
+      { text: "The node is overloaded, so the Pod can't be stopped within its time", explain: "Then the eviction would have been allowed and the Pod would show <code>Terminating</code>. Here the permission is missing." },
+      { text: "The other nodes are full, so the replacement for the Pod can't start", explain: "The replacement only comes after the eviction, and that isn't even allowed." },
+      { text: "The drain is too impatient, so it needs a longer <code>--timeout</code> than an hour", explain: "By default it waits without a limit. More time changes nothing about this budget." },
+    ] },
+    { tag: "scenario", prompt: "All 3 Pods of an app have been in <code>CrashLoopBackOff</code> since yesterday. Its budget says <code>minAvailable: 2</code>, and now the drain of a node hangs on it. Which setting would have prevented this and still protects healthy Pods?", options: [
+      { text: "<code>unhealthyPodEvictionPolicy: AlwaysAllow</code> in the budget", correct: true, explain: "Pods that aren't Ready serve nobody, so they may go at any time. For healthy ones the budget counts as before. Without the field, a broken app blocks each drain until somebody repairs it." },
+      { text: "<code>maxUnavailable: 1</code> in the budget, in place of <code>minAvailable</code>", explain: "It gives the same result: 3 − 1 = 2 have to be healthy, 0 are. So no eviction is allowed." },
+      { text: "<code>--force</code> for the drain, so that it goes past broken Pods", explain: "This flag is for Pods without a controller. It doesn't go past a budget; <code>--disable-eviction</code> does, but then no Pod is protected any more." },
+      { text: "<code>--timeout=2h</code> for the drain, so that the budget gives way", explain: "A budget never gives way with time. The drain would only give up later." },
+    ] },
+    { tag: "why", prompt: "Drain could simply delete the Pods. Why does it use the Eviction API instead?", options: [
+      { text: "So that the app's owner has a say: the API server refuses if too few would be left", correct: true, explain: "Whoever looks after nodes needn't know the apps. The answer 429 means \"not now\", and drain tries again every 5 seconds." },
+      { text: "So that the Pods move to another node together with their local data", explain: "An eviction is a delete too, just with a question before it. Data in an <code>emptyDir</code> is lost." },
+      { text: "So that the Pods get time for a clean end, which a delete doesn't give", explain: "Both keep to the grace period of the Pod, with preStop and SIGTERM." },
+      { text: "So that the replacement is started first, and the old Pod is removed afterwards", explain: "The order stays \"remove, then replace\". The budget only makes sure that enough others are left." },
+    ] },
+    { tag: "scenario", prompt: "Despite a budget with <code>maxUnavailable: 1</code>, two of three Pods were suddenly gone. Which event could have done that?", options: [
+      { text: "Somebody ran <code>kubectl delete pod</code> on both, or their node lost its power", correct: true, explain: "Neither asks the budget. Against failures it helps to spread the replicas, so that no node has most of them. See <a href='#drain-10'>steps 10 and 11</a>." },
+      { text: "Two administrators drained two nodes at the same time, and each took one", explain: "Both drains ask the same budget. The second one has to wait." },
+      { text: "The cluster autoscaler removed a node on which two of the Pods were running", explain: "It evicts as well, so it asks first and takes one after the other." },
+      { text: "The budget only counts per node, and the two Pods were on different nodes", explain: "It counts over the whole Namespace, whatever node the Pods are on." },
+    ] },
+    { tag: "how", prompt: "Before a drain you see that a Pod on the node uses an <code>emptyDir</code>, and another one was started by hand, without a controller. Drain refuses. What do <code>--delete-emptydir-data</code> and <code>--force</code> mean here?", options: [
+      { text: "You accept that the volume's data is lost, and that the bare Pod never comes back", correct: true, explain: "They are confirmations, not better tools. So first check whether anybody still needs the data or the Pod." },
+      { text: "The data is copied to the new node, and the bare Pod is created again there", explain: "Nobody copies an <code>emptyDir</code>, and without a controller nobody creates a new Pod." },
+      { text: "The data is lost, but the bare Pod gets a controller, so that it comes back", explain: "Drain creates no controllers. If the Pod is to survive, it needs a Deployment beforehand." },
+      { text: "The two flags only make the drain ignore the budgets, so that it gets faster", explain: "That is <code>--disable-eviction</code>: an emergency switch that goes past all budgets." },
+    ] },
+    { tag: "scenario", prompt: "The maintenance is over, all three workers are <code>uncordon</code>ed again. <code>kubectl get pods -o wide</code> shows all replicas of the shop on <code>worker-3</code>. What is going on, and what do you do?", options: [
+      { text: "Pods don't move back; <code>kubectl rollout restart</code> places them anew, spread rules help", correct: true, explain: "The scheduler only decides for new Pods. As long as they stay like this, the whole shop hangs on one node." },
+      { text: "The other two are still cordoned; wait until the scheduler has noticed the change", explain: "<code>uncordon</code> counts at once. But for the Pods that are already running, nothing is decided anew." },
+      { text: "<code>worker-3</code> has the most room, so this is right; leave it as it is", explain: "It has come about because the others were closed. If this node fails, everything is gone." },
+      { text: "The budget holds them there; delete it, and they'll divide themselves up", explain: "A budget only slows down evictions. It holds no Pod in a place." },
+    ] },
+    { tag: "how", prompt: "The cluster runs 1.35 everywhere, and you want to get to 1.37. Which plan is right?", options: [
+      { text: "Control plane to 1.36, then the nodes; then the same again for 1.37", correct: true, explain: "One minor version per step, and the API server always goes ahead. Within each step, drain one node after the other." },
+      { text: "Control plane straight to 1.37, then the nodes one by one to 1.37 as well", explain: "Nodes two versions older would be allowed. But the API server itself mustn't skip a version." },
+      { text: "Nodes to 1.36 and 1.37 first, since they do the work, then the control plane", explain: "No kubelet may be newer than the API server: it could ask for something that the server doesn't know." },
+      { text: "Everything to 1.36 at once, then everything to 1.37 at once, during the night", explain: "The steps are right, but not \"at once\": then all apps are gone at the same time. The versions may differ for a while, on purpose." },
+    ] },
+    { tag: "what", prompt: "The API server runs 1.37. Which of these combinations is <b>not</b> supported?", options: [
+      { text: "A <code>kubectl</code> 1.35 on your machine", correct: true, explain: "It may be one minor version older or newer: 1.36 to 1.38. Mostly it still works, but newer fields and outputs are missing. Check with <a href='#upgrades'>the version rule</a>." },
+      { text: "A kubelet 1.34 on an old node", explain: "Up to three versions older is allowed. It is the edge, though: before the next upgrade of the control plane this node has to follow." },
+      { text: "A scheduler 1.36 during the upgrade", explain: "Controller manager and scheduler may be one version older, so that you can go one after the other." },
+      { text: "A kube-proxy 1.35 on one of the nodes", explain: "The same range counts for it as for the kubelet: up to three versions older." },
+    ] },
+    { tag: "where", prompt: "Somebody has deleted the Namespace <code>prod</code> by mistake. The cluster has three etcd members in three zones. Where does help come from?", options: [
+      { text: "From an etcd snapshot or from Git: the three members have deleted it as well", correct: true, explain: "Three copies protect against the loss of a machine, not against a wrong command. It is carried out on all of them within moments." },
+      { text: "From the other two members: one of them still has the old state for a while", explain: "They only accept a change together. There is no older state left with any of them." },
+      { text: "From the PersistentVolumes: they hold the objects of the Namespace as well", explain: "They hold the data of the apps. The objects are in etcd." },
+      { text: "From the nodes: the kubelets keep the YAML of their Pods and send it back", explain: "They stop the Pods as soon as the API server no longer knows them." },
+    ] },
+    { tag: "notfor", prompt: "What does an etcd snapshot <b>not</b> contain, even though many people count on it?", options: [
+      { text: "The rows in your PostgreSQL that runs in a StatefulSet", correct: true, explain: "They lie on a PersistentVolume, outside of etcd. You need volume snapshots or a dump of the database." },
+      { text: "The Secrets with the passwords of the databases", explain: "They are in it, like all objects. So store the file encrypted and off the cluster." },
+      { text: "The PersistentVolumeClaims of the StatefulSets", explain: "The claim is an object and is saved. Just not what is on the disk behind it." },
+      { text: "The Roles and RoleBindings of all Namespaces", explain: "These are objects too, and they come back with a restore." },
+    ] },
+    { tag: "scenario", prompt: "A server with a Pod of a StatefulSet has lost its power supply and won't come back today. The Pod has been <code>Terminating</code> for ten minutes, and no replacement starts. What is right?", options: [
+      { text: "Make sure that the machine is off, then set the taint <code>out-of-service</code> on the node", correct: true, explain: "Nobody in the cluster can know whether the Pod is still writing. You confirm it, and only then is the Pod removed and its volume released. When the node is back, take the taint off." },
+      { text: "Wait: after the 300 seconds the StatefulSet starts a replacement by itself", explain: "That is so for a Deployment. The Pods of a StatefulSet have a fixed name and mostly a volume, so it doesn't risk two of them." },
+      { text: "Run <code>kubectl drain</code> on the node, so that the Pod is evicted in the normal way", explain: "The eviction would only mark it for deletion, and that has happened already. The kubelet that should confirm the end is gone." },
+      { text: "Set the taint <code>out-of-service</code> at once, on every node that is <code>NotReady</code>", explain: "<code>NotReady</code> doesn't prove that the containers have stopped. If the node is only cut off, two Pods would write to the same volume." },
+    ] },
+    { tag: "scenario", prompt: "Tomorrow night you are to upgrade a kubeadm cluster with 3 control plane nodes and 6 workers from 1.36 to 1.37. There are 20 apps from several teams on it. What do you check and prepare during the day, in which order do you go at night, and what would make you stop?",
+      hint: "What can block a drain? What disappears with a new version? What do you need if everything goes wrong? And who goes first?",
+      reveal: "<b>During the day:</b> read the release notes for removed APIs, and look for them in the teams' YAML. <code>kubectl get pdb -A</code>: wherever <code>ALLOWED DISRUPTIONS</code> is 0, a drain will hang, so talk to that team now. Look for apps with one replica: they will have a gap. Do the same upgrade in a test cluster. Check whether the add-ons, above all the network plugin, support 1.37.<br><br><b>Just before:</b> take an etcd snapshot, and store it off the cluster. It doesn't replace the backups of the databases.<br><br><b>At night:</b> <code>kubeadm upgrade plan</code>, then <code>kubeadm upgrade apply</code> on the first control plane node, then <code>kubeadm upgrade node</code> on the two others. That covers the API server, controller manager and scheduler. Then each node by itself: <code>drain</code> (with <code>--ignore-daemonsets</code> and a <code>--timeout</code>), <code>kubeadm upgrade node</code>, the new kubelet, <code>uncordon</code>, and wait until it is <code>Ready</code>.<br><br><b>Why this order:</b> nothing may be newer than the API server, but kubelets may be older. So you can stop after any node and go on tomorrow.<br><br><b>Reasons to stop:</b> a drain that hangs (find the cause, don't use <code>--disable-eviction</code>), a node that doesn't get <code>Ready</code>, error rates that rise in the dashboards.<br><br><b>Afterwards:</b> no <code>SchedulingDisabled</code> left, all versions the same, and spread the Pods again with a rollout restart." },
+  ]);
 </script>
 </body>
 </html>

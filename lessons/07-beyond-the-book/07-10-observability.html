@@ -48,6 +48,32 @@
   <p class="lede">Something broke last night. Can you still find out what? Kubernetes gives you three signals out of the box: <b>logs</b> (what the app said), <b>events</b> (what the cluster did) and <b>metrics</b> (how much it used). All three are short-lived by default.
     This lesson shows where each one lives, how long it survives, how to read it with <code>kubectl</code>, and what you add to keep it: a log pipeline, Prometheus, and traces.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Choose the right signal for a question: logs, events, metrics or traces</li>
+      <li>Find the last words of a container that has crashed</li>
+      <li>Say what is lost when a Pod goes, and what after an hour</li>
+      <li>Calculate how far back <code>kubectl logs</code> reaches for a given log rate</li>
+      <li>Tell metrics-server and Prometheus apart by what each can answer</li>
+      <li>Plan what a new cluster needs, so that last night can still be examined tomorrow</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-04-pod-lifecycle-exec.html">02-04</a> container restarts and <code>CrashLoopBackOff</code></li>
+      <li><a href="07-05-daemonsets.html">07-05</a> DaemonSet: one agent per node</li>
+      <li><a href="07-03-autoscaling.html#metrics-server">07-03</a> metrics-server and <code>kubectl top</code></li>
+      <li><a href="07-02-resources-qos.html#throttle-oom">07-02</a> OOM kills and throttling</li>
+      <li><a href="../05-api-and-security/05-10-isolation-iam-audit.html#read-log">05-10</a> the audit log</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-observability">observability</a>: signals rich enough to answer questions nobody prepared for</li>
+      <li><a href="../glossary.html#term-kubectl-logs">kubectl logs</a>: shows what a container has written to stdout and stderr</li>
+      <li><a href="../glossary.html#term-event">event</a>: a note of the cluster about an object, kept for an hour</li>
+      <li><a href="../glossary.html#term-prometheus">Prometheus</a>: fetches numbers from its targets regularly and stores them</li>
+      <li><a href="#traces">trace</a>: the way of one request through all services</li>
+      <li><a href="../glossary.html#term-opentelemetry">OpenTelemetry</a>: the common standard for the three signals</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the app</span>
     <span class="chip c-actual">observed state: logs, events, metric samples</span>
@@ -277,15 +303,16 @@ container_memory_working_set_bytes / on (namespace, pod, container) kube_pod_con
   <div class="grid">
     <div class="card"><h4>How much of this do I need on day one?</h4><p>metrics-server (for <code>kubectl top</code> and autoscaling) and a way to keep logs. Then Prometheus with the default dashboards and a handful of alerts. Traces when you have several services calling each other.</p></div>
     <div class="card"><h4>Why does <code>kubectl logs</code> say nothing?</h4><p>The app logs to a file, not stdout. Or the container has just restarted: add <code>--previous</code>. Or it buffers output (Python without <code>-u</code>). Or you are reading the wrong container: <code>-c</code>.</p></div>
-    <div class="card"><h4>Where do OOM kills show up?</h4><p>Not in the app's log: the kernel kills it without warning. In <code>kubectl describe pod</code> (<code>Last State: Terminated, Reason: OOMKilled</code>), and in kube-state-metrics (<a href="07-02-resources-qos.html#throttle-oom">07-02</a>, <a href="07-11-debugging-playbook.html">07-11</a>).</p></div>
     <div class="card"><h4>What does all this cost?</h4><p>RAM and disk. A Prometheus stack needs 1 to 2 GiB even on a small cluster; a log store more. On a 15 GiB machine with kind, install them only to learn, and delete them after.</p></div>
-    <div class="card"><h4>Monitoring or observability?</h4><p>Monitoring answers questions you prepared for (a dashboard, an alert). Observability means the signals are rich enough to answer a question nobody prepared for.</p></div>
-    <div class="card"><h4>Can I see logs of a Pod on a NotReady node?</h4><p>No: <code>kubectl logs</code> needs that node's kubelet to answer. Another reason to ship logs off the node.</p></div>
   </div>
   <div class="callout">
     <strong>What these tools are NOT</strong>
     <code>kubectl logs</code> is not a log archive. Events are not an audit trail (they say what the cluster did, not who asked). metrics-server is not monitoring. Prometheus is not a log store and not highly durable by itself. Probes (<a href="07-01-probes-lifecycle.html">07-01</a>) are not monitoring either: they act, they do not record.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="hands-on">9. Hands-on: read all three signals</h2>
@@ -672,6 +699,85 @@ ${S("sys", "each service's OpenTelemetry SDK sends its span over OTLP (port 4317
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "Which signal answers which question? A: \"Why is this new Pod still <code>Pending</code>?\" B: \"Since when has memory been rising?\" C: \"Which of five services makes the order slow?\"", options: [
+      { text: "A: events; B: metrics with a history; C: traces", correct: true, explain: "The scheduler writes its reason as an event. A rise needs stored values, as in Prometheus. And only a trace follows one request through all the services." },
+      { text: "A: logs; B: <code>kubectl top</code>; C: metrics with a history", explain: "A <code>Pending</code> Pod has no running container, so it has no log either. And <code>top</code> only knows the current value." },
+      { text: "A: events; B: <code>kubectl top</code>; C: the logs of all five", explain: "<code>top</code> shows how much, but not since when. Logs of five services could be put together by hand, if a common number stands in each line. Just that is what traces do." },
+      { text: "A: metrics with a history; B: events; C: traces", explain: "Numbers say <i>that</i> a Pod is waiting, not why. And events report single things that happen, no curves." },
+    ] },
+    { tag: "scenario", prompt: "A Pod is in <code>CrashLoopBackOff</code>. <code>kubectl logs web-1</code> shows nothing, or only the first line of the start. What do you type?", options: [
+      { text: "<code>kubectl logs web-1 --previous</code>, to read the container that has died", correct: true, explain: "The current one has only just started or is still waiting. The reason was written by the one before. Only one generation back is kept." },
+      { text: "<code>kubectl logs web-1 -f</code>, and wait until the error comes the next time", explain: "This can work if you are lucky, but it stops when the container ends. The answer is there already." },
+      { text: "<code>kubectl logs web-1 --tail=1000</code>, since the reason stands further up", explain: "Further up in the same file there is nothing of the previous container. Each one has its own file." },
+      { text: "<code>kubectl delete pod web-1</code>, so that the new one starts with a clean log", explain: "With this you delete the evidence: the logs go with the Pod. And the new one crashes as well." },
+    ] },
+    { tag: "scenario", prompt: "At 3:12 a Pod reported errors, and somebody deleted it. It is 9:00 now, and the Deployment's new Pod is running on another node. In a cluster without add-ons, what can you still find out about the old one?", options: [
+      { text: "Hardly anything: its logs were deleted with it, and its events after an hour", correct: true, explain: "That is the reason for a log agent and an event exporter. Both send everything to a store <i>before</i> it goes. (After an eviction a little more is left: the entry <code>Evicted</code> with a message, but no logs either.) See <a href='#obs-3'>steps 3 to 7</a>." },
+      { text: "Its logs, with <code>kubectl logs --previous</code> on the new Pod, but no longer its events", explain: "<code>--previous</code> means the container before in the <i>same</i> Pod. The new Pod knows nothing of the old one." },
+      { text: "Its events, with <code>kubectl events --types=Warning</code>, but no longer its logs", explain: "Events are kept for one hour by default. Almost six have passed." },
+      { text: "Its memory use, with <code>kubectl top pod</code>, but neither its logs nor events", explain: "metrics-server isn't there in a cluster without add-ons, and it would only have the current values." },
+    ] },
+    { tag: "how", prompt: "An app writes 30 MiB of logs per hour. The kubelet has its default values (10 Mi per file, 5 files). How far back does <code>kubectl logs</code> reach at most, and how much is on the node?", options: [
+      { text: "20 minutes, and 100 minutes on the node", correct: true, explain: "<code>kubectl logs</code> reads only the newest file: 10 ÷ 30 of an hour. All five hold 50 MiB. An error from two hours ago is gone from the node too. Try other values in <a href='#kubectl-logs'>the rule</a>." },
+      { text: "100 minutes, and just as much on the node", explain: "That would be so if <code>kubectl logs</code> read all five files. It reads one." },
+      { text: "3 hours, and 15 hours on the node", explain: "Here 30 was divided by 10. The more an app writes, the <i>shorter</i> the time gets." },
+      { text: "20 minutes, and everything since the start on the node", explain: "Rotation also deletes: the kubelet keeps five files and no more." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl logs shop-7f9c…</code> stays empty, although the app is working and \"logs a lot\", says its developer. <code>--previous</code> finds nothing either; the Pod has never restarted. What is the most likely reason?", options: [
+      { text: "The app writes into a file in the container, not to stdout", correct: true, explain: "Only stdout and stderr are caught. Ways out: change the app's setting, link the file to <code>/dev/stdout</code>, or a sidecar that reads it. Other possible reasons: a wrong container (<code>-c</code>) or an app that holds back its output (Python without <code>-u</code>)." },
+      { text: "The log has been rotated, so the newest file has just begun", explain: "Then lines would appear at once in an app that logs a lot." },
+      { text: "The kubelet only passes on lines that have the level <code>error</code>", explain: "It knows no levels. It takes every line as it comes." },
+      { text: "The events have pushed the log lines out, since both share the room", explain: "Events lie in etcd, logs in files on the node. They have nothing to do with each other." },
+    ] },
+    { tag: "why", prompt: "Why does nearly every cluster run its log collector as a DaemonSet, and not as one large Deployment?", options: [
+      { text: "The log files lie on each single node, so somebody has to read them there", correct: true, explain: "The agent mounts <code>/var/log/pods</code> read-only, adds Pod and Namespace to each line and sends it away. A new node gets its agent by itself." },
+      { text: "A Deployment can't mount a directory of the node, but a DaemonSet can", explain: "Both can, but a Deployment has no promise of one Pod per node." },
+      { text: "A DaemonSet starts before all other Pods, so it doesn't miss a line", explain: "There is no such order. That isn't needed either: the files are there, and the agent reads them later." },
+      { text: "A Deployment would need the right to read Secrets for each app", explain: "Reading log files doesn't need that. Rights in the API are a different matter from files on the node." },
+    ] },
+    { tag: "how", prompt: "You get a noisy Namespace and want to know as fast as possible what is going wrong in it. Which command do you begin with?", options: [
+      { text: "<code>kubectl events --types=Warning</code>, since it shows only what has gone wrong", correct: true, explain: "Pulling, scheduling, probes, restarts: everything the cluster found worth a warning, for all objects. Then look at the one Pod, with <code>describe</code> and <code>logs</code>." },
+      { text: "<code>kubectl logs -l app</code>, since it puts the logs of all apps next to each other", explain: "It shows only Pods with the label <code>app</code>, 10 lines of each, and by default without the name. As a start this is too much and too little." },
+      { text: "<code>kubectl top pod</code>, since the one with the most use causes the trouble", explain: "High use isn't a fault. And a Pod that doesn't even start uses nothing." },
+      { text: "<code>kubectl get pods -o yaml</code>, since everything there is to know stands in it", explain: "It does hold a great deal, but no events, and you'd have to search thousands of lines." },
+    ] },
+    { tag: "what", prompt: "metrics-server is installed, and <code>kubectl top</code> works. Why do teams install Prometheus in addition?", options: [
+      { text: "metrics-server only has the latest value of CPU and memory: no history, no alerts", correct: true, explain: "It is made for autoscaling. Prometheus also stores what other targets tell: restarts, error rates, disk space, and numbers of your own app." },
+      { text: "metrics-server only measures the nodes; for single Pods you need Prometheus", explain: "<code>kubectl top pod --containers</code> even shows single containers." },
+      { text: "metrics-server keeps the values for only an hour; Prometheus keeps 15 days", explain: "The hour belongs to the events. metrics-server keeps no history at all. 15 days for Prometheus is right." },
+      { text: "metrics-server gets its values from Prometheus, so without it they're empty", explain: "Both ask the kubelets, independently of each other." },
+    ] },
+    { tag: "how", prompt: "An app no longer answers on <code>/metrics</code>. It hasn't signed off anywhere. How does Prometheus notice (<a href='#prometheus'>section 5</a>)?", options: [
+      { text: "It fetches the numbers itself; the fetch fails, and <code>up</code> becomes 0", correct: true, explain: "That is the advantage of pulling: \"no answer\" is a result too, with a time, and an alert can be set on it." },
+      { text: "It waits for the app to send its numbers; if they don't come, it asks", explain: "Nothing is sent. Prometheus goes to each target every 15 to 60 seconds." },
+      { text: "It hears it from the kubelet, whose readiness probe checks this path", explain: "A probe checks the path that is written in the Pod, and it only acts on traffic. Prometheus does its own asking." },
+      { text: "It hears it from metrics-server, where the app's values are missing", explain: "metrics-server only knows CPU and memory, from the kubelets. It never asks an app." },
+    ] },
+    { tag: "how", prompt: "<code>http_requests_total</code> has the value 18,423. After a container restart it is 12. What does that mean for your dashboard?", options: [
+      { text: "Nothing bad: it is a counter, and <code>rate()</code> copes with a restart at 0", correct: true, explain: "The number itself says little. Interesting is how fast it grows, for example <code>rate(…[5m])</code>: requests per second." },
+      { text: "About 18,400 requests have been lost, so an alarm should be raised", explain: "They were answered. Only the counting begins again, since it lies in the memory of the process." },
+      { text: "Prometheus has lost its data, so its storage has to be repaired", explain: "The old values are still there, with their time. It is the app that delivers a new one." },
+      { text: "The metric should be a gauge, since a value that falls is not a counter", explain: "A gauge is right for things that go up and down, such as a queue. Requests are counted." },
+    ] },
+    { tag: "scenario", prompt: "Somebody wants to add the label <code>customer_id</code> to every metric of the shop, \"then we can filter\". There are 200,000 customers. What do you say?", options: [
+      { text: "No: each value makes a time series of its own; it belongs in the logs", correct: true, explain: "200,000 customers times methods times codes: Prometheus needs memory for all of them. In a structured log line, <code>customer=…</code> is just right." },
+      { text: "No: customers' numbers are secret, and labels can be read by everybody", explain: "Data protection is a good thought, also with logs. But the memory breaks down first, with harmless numbers too." },
+      { text: "Yes: labels cost nothing, since only the numbers behind them are stored", explain: "Each different set of labels is stored separately, with its own numbers." },
+      { text: "Yes: but only on a counter, since a gauge can't have any labels", explain: "All kinds can have labels, and the problem is the same with all of them." },
+    ] },
+    { tag: "notfor", prompt: "The auditors ask: \"Who deleted the Secret <code>pay-key</code> on Tuesday?\" Where is the answer?", options: [
+      { text: "In the audit log, if it was switched on: it notes who asked the API for what", correct: true, explain: "Events say what the cluster did, not who wanted it, and they are gone after an hour. The audit log has to be set up beforehand (<a href='../05-api-and-security/05-10-isolation-iam-audit.html#read-log'>05-10</a>)." },
+      { text: "In the events of the Namespace, if they were exported to a store in time", explain: "Exporting is good, but events have no field for the user who asked." },
+      { text: "In the logs of the app, if a log agent has kept them for all this time", explain: "The app may notice that something is missing. Who removed it, it can't know." },
+      { text: "In Prometheus, if kube-state-metrics is among the targets it asks", explain: "It would show <i>when</i> the number of Secrets fell, but not through whom." },
+    ] },
+    { tag: "scenario", prompt: "Users report: \"Between 2 and 3 at night the checkout was slow, and it broke off a few times.\" Your cluster has only metrics-server. What can you still examine in the morning, and what do you install so that the next time all questions can be answered? In which order, and why?",
+      hint: "Go through the signals: how long does each one live? And which question does each one answer?",
+      reveal: "<b>Still there in the morning:</b> logs of Pods that haven't been replaced, as far as the newest file reaches. <code>RESTARTS</code> and <code>Last State</code> in <code>kubectl describe pod</code>: an <code>OOMKilled</code> shows there, never in the app's log. (With Prometheus, kube-state-metrics reports it too.) If a node is <code>NotReady</code>, <code>kubectl logs</code> doesn't work for its Pods at all, since its kubelet has to answer. The one log of the previous container (<code>--previous</code>). The events of the night are gone, and there is no curve of the use.<br><br><b>1. Keep the logs:</b> an agent as a DaemonSet and a store. It is the greatest loss, as each rollout deletes evidence. In the same step, export the events to it. The apps should log to stdout, one JSON object per line.<br><br><b>2. Prometheus</b> with kube-state-metrics, node-exporter and Grafana: \"since when\" and \"how bad\". Then a few alerts on what users feel: error rate and response time of the checkout.<br><br><b>3. Traces</b> with OpenTelemetry, if several services take part in a checkout: only they show which one lost the time.<br><br><b>Mind the cost:</b> all this needs memory and disk, a Prometheus stack alone 1 to 2 GiB. So step by step, and with a retention time that you really need.<br><br><b>The difference:</b> monitoring answers what you have prepared for. With all three signals you can answer a question that nobody has thought of before." },
+  ]);
 </script>
 </body>
 </html>

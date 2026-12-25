@@ -47,6 +47,33 @@
   <p class="lede">The API server now knows <b>who</b> is asking. The next gate decides whether that user may do <b>this action</b> on <b>this resource</b>. Almost every cluster answers with RBAC, Role-Based Access Control:
     a <b>Role</b> lists what is allowed, a <b>RoleBinding</b> gives a Role to users. Nothing is allowed until a rule says so, and no rule can ever say "deny".</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Take an RBAC grant apart: who, through which binding, which role, which rules</li>
+      <li>Decide whether a given request is allowed, and write the rule that a 403 asks for</li>
+      <li>Choose between Role and ClusterRole, and between the two kinds of binding</li>
+      <li>Find the reason why a new Role has no effect</li>
+      <li>Give a Pod exactly the rights it needs</li>
+      <li>Recognize rights that are more powerful than they look</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-01-api-request-authn.html#request-path">05-01</a> the gates; 401 against 403; <a href="05-01-api-request-authn.html#client-certs">names and groups</a></li>
+      <li><a href="05-01-api-request-authn.html#serviceaccounts">05-01</a> ServiceAccounts, the identity of Pods</li>
+      <li><a href="../02-workloads/02-05-namespaces.html">02-05</a> Namespaces; which objects belong to the whole cluster</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html#rbac">04-04</a> who may read Secrets</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-authorization">authorization</a>: may this user do this action on this resource?</li>
+      <li><a href="../glossary.html#term-rbac">RBAC</a>: rights through roles that are bound to users</li>
+      <li><a href="../glossary.html#term-role">Role</a>: a list of allowed actions in one Namespace</li>
+      <li><a href="../glossary.html#term-rolebinding">RoleBinding</a>: gives a role to users, groups or ServiceAccounts</li>
+      <li><a href="../glossary.html#term-clusterrole">ClusterRole</a>: a role for the whole cluster, or defined once and used many times</li>
+      <li><a href="../glossary.html#term-least-privilege">least privilege</a>: only the rights that are needed, no more</li>
+      <li><a href="../glossary.html#term-can-i">kubectl auth can-i</a>: asks for a right without trying it out</li>
+      <li><a href="#more-rules">subresource</a>: a part of an object with rights of its own, such as <code>pods/log</code></li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired configuration: Roles, ClusterRoles and their bindings</span>
     <span class="chip c-actual">actual state: allowed</span>
@@ -421,11 +448,7 @@ deployments.apps                                []                  []          
   <!-- ─────────────────────────────── 11 -->
   <h2 id="questions">11. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I take one permission away from someone?</h4><p>You cannot subtract. Find the binding that grants it and change the role, or give a narrower role. This is the price of "no deny rules", and the reason RBAC is easy to reason about: to know what someone can do, add up their bindings.</p></div>
-    <div class="card"><h4>Why does my new Role have no effect?</h4><p>In order: no binding; the binding is in another Namespace; the subject's name does not match the authenticated name exactly; the rule has the wrong <code>apiGroups</code> (<code>""</code> for a Deployment), a singular resource name, or a missing subresource.</p></div>
-    <div class="card"><h4>Where are users and groups defined?</h4><p>Nowhere in Kubernetes. They are strings that authentication produced (lesson <a href="05-01-api-request-authn.html">05-01</a>). A binding to a name nobody ever authenticates as is valid and useless.</p></div>
     <div class="card"><h4>Is a 403 logged?</h4><p>Only if audit logging is on (lesson <a href="05-10-isolation-iam-audit.html">05-10</a>). The client always gets the full reason in the message; an attacker does too, so the message never lists what would have been allowed.</p></div>
-    <div class="card"><h4>Does RBAC protect Pods from each other on the network?</h4><p>No. RBAC guards the <b>API</b>. Traffic between Pods is NetworkPolicy (lesson <a href="../07-beyond-the-book/07-07-networkpolicy.html">07-07</a>).</p></div>
     <div class="card"><h4>What about my cloud's IAM?</h4><p>On a managed cluster the cloud's IAM usually authenticates you, and often adds its own authorization webhook in front of RBAC. Inside the cluster you still write Roles and bindings, with the cloud's user and group names as subjects (lesson <a href="05-10-isolation-iam-audit.html">05-10</a>).</p></div>
   </div>
   <div class="callout">
@@ -433,6 +456,10 @@ deployments.apps                                []                  []          
     Not authentication: it trusts the name it is given. Not a firewall between Pods. Not a filter on object <b>content</b> (that is admission control). Not able to deny. Not namespaced isolation by itself: a ClusterRoleBinding reaches everywhere.
     And not a brake on <code>system:masters</code>, which never reaches RBAC at all.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 11. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 12 -->
   <h2 id="hands-on">12. Hands-on: the book's Role, as the user sky</h2>
@@ -821,6 +848,91 @@ ${S("ok", "no")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "You apply a Role that allows reading Deployments in <code>shield</code>, and nothing else. Who can read them now that couldn't before?", options: [
+      { text: "Nobody: a Role says what is allowed, but not who gets it", correct: true, explain: "The RoleBinding is missing. It ties a Role to users, groups or ServiceAccounts. A binding without a role would be just as empty." },
+      { text: "Everybody who is logged in and works in the Namespace <code>shield</code>", explain: "A Role isn't an opening for all. If you want that, you bind it to the group of all logged-in users, and that is a decision of its own." },
+      { text: "The user who applied the Role, since he is its owner", explain: "RBAC has no owners. And whoever creates a Role must already have the rights in it." },
+      { text: "All Pods in <code>shield</code>, through their ServiceAccount <code>default</code>", explain: "They have next to no rights, before as well as after. A ServiceAccount, too, needs a binding." },
+    ] },
+    { tag: "how", prompt: "This rule is bound to Tom in the Namespace <code>shop</code>: <pre class='code'>rules:\n- verbs: [\"get\", \"list\", \"watch\"]\n  apiGroups: [\"\"]\n  resources: [\"deployments\"]</pre> What happens at <code>kubectl get deployments -n shop</code>?", options: [
+      { text: "403: Deployments are in the group <code>apps</code>, so the rule fits nothing", correct: true, explain: "<code>\"\"</code> is the core group, with Pods, Services and Secrets. The rule is accepted without a word, since nobody checks whether such a resource exists. Try it in <a href='#rules'>the matcher</a>." },
+      { text: "He gets the list: <code>\"\"</code> means all groups, and so <code>apps</code> as well", explain: "All groups would be <code>\"*\"</code>. The empty text is the name of one group: the core group." },
+      { text: "He gets the list: the resource and the verb fit, and the group is only a hint", explain: "All parts of a rule must fit: verb, group and resource. Two out of three are a no." },
+      { text: "403: for the command <code>get</code>, the rule would have to allow only <code>get</code>", explain: "<code>kubectl get deployments</code> without a name is the verb <code>list</code>, and that is in the rule. More verbs than needed do no harm to a match." },
+    ] },
+    { tag: "where", prompt: "Eight teams need the same read-only role, each only in its own Namespace. How do you do it with the least to maintain?", options: [
+      { text: "One ClusterRole, and a RoleBinding to it in each of the Namespaces", correct: true, explain: "The role is defined once, and every binding limits it to its own Namespace. Change the ClusterRole, and it is changed for all eight." },
+      { text: "One ClusterRole, and a ClusterRoleBinding with all of the teams in it", explain: "Then every team could read in <i>every</i> Namespace. The binding decides how far a role reaches." },
+      { text: "One Role in <code>default</code>, and a RoleBinding to it in each of the Namespaces", explain: "A RoleBinding can only use a Role of its own Namespace. <code>default</code> isn't a parent of the others." },
+      { text: "Eight Roles, and a RoleBinding to one of them in each Namespace", explain: "That works, but there are eight texts to keep the same. After a year they no longer are." },
+    ] },
+    { tag: "scenario", prompt: "The binding exists, the Role is right, and still: <pre class='code'>$ kubectl get rolebinding read-deployments -n shield -o jsonpath='{.subjects[0].name}'\nAnna\n\nError from server (Forbidden): deployments.apps is forbidden: User \"anna\" cannot\nlist resource \"deployments\" in API group \"apps\" in the namespace \"shield\"</pre> What is wrong?", options: [
+      { text: "<code>Anna</code> and <code>anna</code> are two names: the text must match letter by letter", correct: true, explain: "Kubernetes knows no users and so can't warn you: any text is a valid subject. Compare with the name in the 403 message, correct the binding and apply it. Subjects may be changed." },
+      { text: "<code>anna</code> doesn't exist in the cluster yet and has to be created first", explain: "Users aren't objects. The name comes from her credential, and the message shows that this has worked." },
+      { text: "The binding needs the right <code>get</code> as well, before <code>list</code> can work", explain: "Verbs stand in the role, not in the binding, and each counts for itself. And the Role was checked." },
+      { text: "The binding only counts after a new login, since rights are in the token", explain: "RBAC looks at the bindings anew with each request. A change counts almost at once, without a new login." },
+    ] },
+    { tag: "how", prompt: "Ben is in the group <code>devs</code>, which has the role <code>edit</code> in the Namespace <code>shop</code>. He himself should <b>not</b> be able to delete Deployments there. How do you reach that?", options: [
+      { text: "Take him out of <code>devs</code>, and give him a role without <code>delete</code>", correct: true, explain: "Rights only add up. There is no way to subtract something, so the grant itself has to be smaller. To know what somebody may do, add up all his bindings." },
+      { text: "Add a RoleBinding for him with a rule that forbids <code>delete</code>", explain: "RBAC has no rules that forbid. A rule can only allow, and what one binding allows, no other one takes away." },
+      { text: "Add a Role with only <code>get</code> and <code>list</code>, and bind it to him as well", explain: "Then he has the rights of both, and <code>delete</code> is still among them from <code>edit</code>." },
+      { text: "Put a binding with fewer rights in front of the one for the group", explain: "There is no order. All bindings that fit are looked at, and one matching rule is enough." },
+    ] },
+    { tag: "why", prompt: "<code>kubectl logs web-0</code> gives a 403, although the role allows <code>get</code> and <code>list</code> on <code>pods</code>. Why?", options: [
+      { text: "Logs are a part with a right of its own: <code>pods/log</code> must be in the rule", correct: true, explain: "Such parts are called subresources: <code>pods/log</code>, <code>pods/exec</code>, <code>deployments/scale</code>. So somebody can be allowed to see Pods without reading their logs or opening a shell." },
+      { text: "Logs are read from the node, and that needs a right for <code>nodes</code> as well", explain: "The API server fetches them from the kubelet for you. Your right is only asked for the Pod's log." },
+      { text: "Logs are a stream, so the role needs the verb <code>watch</code> in addition", explain: "<code>watch</code> reports changes of objects. Reading logs, also with <code>-f</code>, is a <code>get</code> on <code>pods/log</code>." },
+      { text: "Logs belong to the container, so <code>containers</code> must be in the rule", explain: "There is no resource <code>containers</code>. A container is only described inside a Pod." },
+    ] },
+    { tag: "where", prompt: "A monitoring tool in the Namespace <code>mon</code> has to read the Pods of <b>all</b> Namespaces and the Nodes. What does its ServiceAccount need?", options: [
+      { text: "A ClusterRole with both, bound with a ClusterRoleBinding", correct: true, explain: "Nodes belong to no Namespace, so a RoleBinding can't grant them. And \"in all Namespaces, also in new ones\" is what a ClusterRoleBinding means. Allow only reading." },
+      { text: "A ClusterRole with both, bound with a RoleBinding in <code>mon</code>", explain: "That would allow it to read the Pods in <code>mon</code>, and no Nodes at all. The binding sets the limit." },
+      { text: "A Role with both in <code>mon</code>, bound with a ClusterRoleBinding", explain: "This combination doesn't exist: a ClusterRoleBinding can only point at a ClusterRole." },
+      { text: "A Role in each Namespace, bound with one RoleBinding in each", explain: "This would cover the Pods, but not the Nodes, and it misses every Namespace that is created later." },
+    ] },
+    { tag: "scenario", prompt: "A build pipeline is to update one Deployment. Somebody proposes to give it <code>create</code> on <code>pods</code> too, \"that's harmless, it can't read Secrets\". What do you answer?", options: [
+      { text: "Whoever may start Pods can mount any Secret of the Namespace in them", correct: true, explain: "And let the Pod run as any ServiceAccount there. So this is one of the powerful rights. For its job the pipeline needs <code>get</code> and <code>patch</code> on this one Deployment (<code>resourceNames</code>), nothing more. That, too, is a trusted position: who changes the Pod template decides what runs." },
+      { text: "That is fine, as long as the role leaves out the resource <code>secrets</code>", explain: "Leaving it out only closes the direct way through the API. The kubelet hands the Secret to the Pod, and there anybody can read it." },
+      { text: "That is fine, as long as the right is only given in this one Namespace", explain: "The limit is good and needed, but inside it lie the Secrets that this is about." },
+      { text: "It isn't enough: to update a Deployment, it needs <code>create</code> on ReplicaSets too", explain: "The Deployment controller creates the ReplicaSets and has rights of its own for that. The pipeline only changes the Deployment." },
+    ] },
+    { tag: "where", prompt: "A support team should be able to look at everything in the Namespace <code>shop</code>, but not at passwords. Which of the <a href='#default-roles'>roles that come with the cluster</a> do you bind to its group, and how?", options: [
+      { text: "<code>view</code>, with a RoleBinding in <code>shop</code>", correct: true, explain: "<code>view</code> leaves out Secrets on purpose, and the RoleBinding keeps it inside <code>shop</code>. You don't have to write a role of your own for this." },
+      { text: "<code>edit</code>, with a RoleBinding in <code>shop</code>", explain: "The binding is right, but <code>edit</code> may change objects, start Pods, and read Secrets as well." },
+      { text: "<code>view</code>, with a ClusterRoleBinding", explain: "The role is right, but this way the team sees the objects of every Namespace. The binding decides how far a role reaches." },
+      { text: "<code>admin</code>, with a RoleBinding in <code>shop</code>", explain: "<code>admin</code> may do nearly everything in the Namespace, and may even give out rights to others." },
+    ] },
+    { tag: "notfor", prompt: "Which of these wishes can RBAC fulfil?", options: [
+      { text: "\"The support team may read Pods and logs in <code>shop</code>, but change nothing\"", correct: true, explain: "Who, which action, which resource, where: that is just what a rule consists of. <code>get</code>, <code>list</code>, <code>watch</code> on <code>pods</code>, and <code>get</code> on <code>pods/log</code>." },
+      { text: "\"Developers may create Pods, but only without privileged containers\"", explain: "RBAC doesn't look inside the object. This is a job for admission control (<a href='05-03-admission-control.html'>05-03</a>)." },
+      { text: "\"The Pods of <code>shop</code> may not open connections to the Pods of <code>billing</code>\"", explain: "That is traffic between Pods and never passes the API server. NetworkPolicies are made for it (<a href='../07-beyond-the-book/07-07-networkpolicy.html'>07-07</a>)." },
+      { text: "\"Nobody may use the cluster at night, except the team on call\"", explain: "A rule has no field for the time. The closest thing is to create such a binding only for as long as it is needed." },
+    ] },
+    { tag: "how", prompt: "You changed a role for Sara and want to know whether she may delete Pods in <code>shop</code>, without asking her. What do you do?", options: [
+      { text: "<code>kubectl auth can-i delete pods -n shop --as sara</code>", correct: true, explain: "The API server answers as if she had asked, and nothing is changed. If she gets the right through a group, add <code>--as-group</code>. You need the right to impersonate, which an admin has." },
+      { text: "<code>kubectl get rolebindings -n shop</code>, and look for her name", explain: "That may miss something: her groups, the ClusterRoleBindings, and what the rules of the role really fit." },
+      { text: "<code>kubectl delete pod web-0 -n shop --as sara</code>, and see what comes", explain: "The question would be answered, but if it is allowed, the Pod is gone. <code>can-i</code> asks the same without the damage." },
+      { text: "<code>kubectl auth can-i delete pods -n shop</code>, and compare with her role", explain: "Without <code>--as</code> you get the answer for yourself, and as an admin that is always <code>yes</code>." },
+    ] },
+    { tag: "why", prompt: "The certificate of a kubeadm or kind admin says <code>O=kubeadm:cluster-admins</code>, no longer <code>O=system:masters</code>. What has become better?", options: [
+      { text: "The admin's power now hangs on a binding that can be deleted", correct: true, explain: "<code>system:masters</code> goes past RBAC, fixed in the API server: nobody can take that away until the certificate expires. The new group is an ordinary one with a ClusterRoleBinding to <code>cluster-admin</code>." },
+      { text: "The admin can no longer do everything, only what a rule allows him", explain: "With <code>cluster-admin</code> the rule allows everything: all verbs on all resources. What is new is that you can take it back." },
+      { text: "The admin's certificate can now be revoked, like that of any user", explain: "No client certificate can be revoked. But without the binding it is worth nothing more than a name." },
+      { text: "The admin no longer needs a certificate, only to be in the group", explain: "The group stands <i>in</i> the certificate, as O. Without a credential there is no group either." },
+    ] },
+    { tag: "why", prompt: "You may create Roles and RoleBindings in <code>shop</code>, but you have no right to read Secrets there. You write a Role that allows it and want to bind it to yourself. What happens?", options: [
+      { text: "The API server refuses the Role: you can't hand out what you don't have", correct: true, explain: "This brake is built in, against people who make their own rights bigger. Only somebody with the special verbs <code>escalate</code> or <code>bind</code> can get past it, so give those out with great care." },
+      { text: "The Role is accepted, but it has no effect as long as it is bound to you", explain: "There is no such half state. What is accepted and bound also counts." },
+      { text: "It works, and that is why nobody should get the right to create Roles", explain: "Without the brake that would be so. With it, somebody can run his own Namespace without becoming admin of more." },
+      { text: "It works once an admin has read the Role and has approved it", explain: "Kubernetes knows no such approval for Roles. The API server decides at once, by your own rights." },
+    ] },
+    { tag: "scenario", prompt: "On Friday evening a deploy tool gets a 403. A colleague runs <code>kubectl create clusterrolebinding tool --clusterrole=cluster-admin --serviceaccount=ci:deployer</code>, and it works. On Monday you see it. Why is that a problem, though nothing fails? How do you get to a clean state without stopping the tool?",
+      hint: "What can somebody do who steals the token of this ServiceAccount? And where does it say what the tool really needs?",
+      reveal: "<b>The problem:</b> whoever gets hold of the tool's token, or can start a Pod with this ServiceAccount, now has the whole cluster: all Secrets, all Namespaces. And since nothing fails, nobody will ever notice it by himself.<br><br><b>What it really needs</b> stands in the 403 from Friday: verb, resource, group and Namespace. If there are several, each new 403 names the next one.<br><br><b>The way:</b> 1. Write a Role in the target Namespace with exactly these rules, and a RoleBinding with the subject <code>kind: ServiceAccount, name: deployer, namespace: ci</code>. 2. Only then delete the ClusterRoleBinding <code>tool</code>. 3. Check: <code>kubectl auth can-i --list -n &lt;namespace&gt; --as system:serviceaccount:ci:deployer</code> shows only what is wanted, and <code>can-i list secrets -n kube-system --as …</code> says <code>no</code>. 4. Let the tool run once, while you are watching.<br><br><b>And in general:</b> look regularly who holds <code>cluster-admin</code> (<code>kubectl get clusterrolebindings -o wide | grep cluster-admin</code>)." },
+  ]);
 </script>
 </body>
 </html>

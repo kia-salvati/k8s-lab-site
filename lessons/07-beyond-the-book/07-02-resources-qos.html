@@ -48,6 +48,32 @@
   <p class="lede">Every container can say two things about CPU and memory. A <b>request</b>: "I need at least this much", used to place the Pod. A <b>limit</b>: "never let me use more than this", enforced by the Linux kernel.
     From those two numbers Kubernetes also derives a <b>QoS class</b>, which decides who is thrown off a node first when it runs out of memory.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Say who reads a request, who enforces a limit, and when</li>
+      <li>Calculate whether a Pod still fits on a node, from the books and not from its load</li>
+      <li>Tell throttling from an OOM kill by its symptoms, and choose the cure</li>
+      <li>Name the QoS class of any Pod from its YAML, and who has to go first</li>
+      <li>Write defaults and totals for a Namespace that work together</li>
+      <li>Change the numbers of a running Pod, and make the change last</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../00-containers/00-03-namespaces-cgroups.html#cgroups">00-03</a> cgroups: <code>cpu.max</code> and <code>memory.max</code></li>
+      <li><a href="../01-big-picture/01-02-architecture.html#allocatable">01-02</a> what a node has to offer (allocatable)</li>
+      <li><a href="../02-workloads/02-04-pod-lifecycle-exec.html#resize">02-04</a> resizing a running Pod</li>
+      <li><a href="../05-api-and-security/05-07-stride-disclosure-dos.html#dos-cluster">05-07</a> quota and LimitRange, a first look</li>
+      <li><a href="../04-state-and-config/04-02-storage-hands-on.html#units">04-02</a> <code>Gi</code> against <code>G</code></li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-requests-limits">request, limit</a>: what is reserved for a container, and what it may use at most</li>
+      <li><a href="../glossary.html#term-millicpu">millicpu (<code>m</code>)</a>: a thousandth of a CPU</li>
+      <li><a href="../glossary.html#term-cpu-throttling">CPU throttling</a>: paused until the next period</li>
+      <li><a href="../glossary.html#term-oomkilled">OOMKilled</a>: the kernel has ended the process, too much memory</li>
+      <li><a href="../glossary.html#term-qos-class">QoS class</a>: follows from requests and limits, decides who goes first</li>
+      <li><a href="../glossary.html#term-node-pressure-eviction">node-pressure eviction</a>: the kubelet removes Pods to save the node</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the requests and limits you write</span>
     <span class="chip c-actual">actual state: what is really used</span>
@@ -266,10 +292,8 @@
   <h2 id="questions">10. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How do I find the right numbers?</h4><p>Run the app under real load and look: <code>kubectl top pod --containers</code> (needs metrics-server, <a href="07-03-autoscaling.html">07-03</a>) or your monitoring (<a href="07-10-observability.html">07-10</a>). Request ≈ what it normally uses. Memory limit ≈ the highest peak plus headroom. A VPA in <code>Off</code> mode will suggest numbers (<a href="07-03-autoscaling.html">07-03</a>).</p></div>
-    <div class="card"><h4>Why is my Pod Pending on an idle cluster?</h4><p>The requests of the Pods already placed fill the nodes on paper. <code>kubectl describe node</code> → Allocated resources. Idle CPU does not count; unrequested CPU does.</p></div>
     <div class="card"><h4>Where do limits not protect me?</h4><p>Disk I/O, network bandwidth, the number of processes (PID limits are a kubelet setting), kernel memory shared by the node. And anything a privileged container can reach (<a href="../05-api-and-security/05-08-pod-security.html">05-08</a>).</p></div>
     <div class="card"><h4>What about GPUs?</h4><p>Extended resources, such as <code>nvidia.com/gpu: 1</code>: whole numbers only, request must equal limit, never overcommitted. Newer clusters describe devices with Dynamic Resource Allocation.</p></div>
-    <div class="card"><h4>Does a request slow my app when it uses less?</h4><p>No. A request reserves room on the books; unused CPU is used by others. It only costs you node capacity.</p></div>
     <div class="card"><h4>What about swap?</h4><p>Kubernetes long required swap to be off. Newer kubelets can use swap for Burstable Pods only (<code>LimitedSwap</code>); Guaranteed and BestEffort Pods never swap. Most clusters still run without it.</p></div>
   </div>
   <div class="callout">
@@ -277,6 +301,10 @@
     Not measurements: the scheduler believes what you wrote. Not a security boundary. Not a guarantee of performance: a container inside its limit can still be slow on a busy node if its request is small. Not autoscaling: nothing here changes a number by itself (<a href="07-03-autoscaling.html">07-03</a>).
     And the QoS class is not a priority for the scheduler: that is PriorityClass (<a href="07-06-scheduling.html">07-06</a>).
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 10. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 11 -->
   <h2 id="hands-on">11. Hands-on: see the bookkeeping, then cross both lines</h2>
@@ -716,6 +744,91 @@ ${S("sys", "sum of memory requests on the node ≤ allocatable → no pressure b
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "scenario", prompt: "A Pod is <code>Pending</code> with <code>2 Insufficient cpu</code>. Your monitoring shows that both workers use only 10% of their CPU. How does that fit together?", options: [
+      { text: "The CPUs are used up on paper: the requests of the other Pods add up to too much", correct: true, explain: "The scheduler never measures. It takes what a node offers and subtracts all requests. See <code>kubectl describe node</code> under \"Allocated resources\". The cure: more honest requests, or another node." },
+      { text: "The limits of the other Pods add up to too much, and those are reserved for them", explain: "Limits play no part in the choice of the node. Together they may be far higher than what the node has." },
+      { text: "The monitoring is late: when the Pod was created, the two nodes were really busy", explain: "Even then it wouldn't matter. And the scheduler tries again when something changes." },
+      { text: "The Pod's image is too large for the nodes, and that is counted as CPU as well", explain: "The image needs disk space. The message speaks of CPU alone." },
+    ] },
+    { tag: "how", prompt: "A node offers 4 CPUs. Pods with requests of 3.2 CPUs in total are running on it. Your new Pod has two containers: <code>requests.cpu: 500m</code> and <code>requests.cpu: 400m</code>; the limits are 2 CPUs each. Does it fit?", options: [
+      { text: "No: it needs 0.9 CPU, and only 0.8 is left on the books", correct: true, explain: "The requests of all containers of the Pod are added up, since it goes to one node as a whole. Limits aren't counted." },
+      { text: "Yes: each container for itself needs less than the 0.8 CPU that is left", explain: "A Pod is never divided between nodes. The sum is what counts." },
+      { text: "No: with the limits it could use up to 4 CPUs, and only 0.8 is left", explain: "The result is right, the reason isn't. With requests of 400m in total it would fit, whatever the limits say." },
+      { text: "Yes: 500m and 400m are thousandths, so the Pod hardly needs anything", explain: "<code>m</code> is a thousandth of a CPU: 900m are 0.9 CPU, nearly a whole one." },
+    ] },
+    { tag: "scenario", prompt: "Since this morning an API has been answering slowly, always at busy times. <code>kubectl get pods</code> shows <code>1/1 Running</code>, no restarts, no events. The node still has free CPU. What do you suspect, and where do you look?", options: [
+      { text: "The CPU limit: the kernel pauses the container; look at <code>cpu.stat</code>", correct: true, explain: "In each period of 100 ms it gets its share, then it has to wait, also if CPUs are idle. <code>nr_throttled</code> counts this. Raise the limit, or leave it out and rely on requests." },
+      { text: "The CPU request: too small, so it gets too little; look at <code>cpu.weight</code>", explain: "The weight only matters when CPUs are fully busy and have to be shared out. This node still has some free." },
+      { text: "The memory limit: the kernel slows the app down; look at <code>memory.max</code>", explain: "Memory isn't slowed down. Over the limit, a process is killed, and you would see <code>OOMKilled</code> and restarts." },
+      { text: "The scheduler: it moves the Pod back and forth; look at its events", explain: "A running Pod is never moved. There would be a new Pod with a new name." },
+    ] },
+    { tag: "why", prompt: "Why does the kernel only pause a container that wants too much CPU, but kill it for too much memory?", options: [
+      { text: "CPU time can be given later; memory in use can't be taken back without loss", correct: true, explain: "Nobody loses anything by waiting 50 ms. But there are data in the memory. So at the line only one thing helps: end a process, and with that its memory is free." },
+      { text: "CPU is counted by the kubelet, memory by the kernel, and only that one can kill", explain: "Both limits are enforced by the kernel, by means of the container's cgroup." },
+      { text: "CPU limits are only a wish, and memory limits are the only real ones", explain: "The CPU limit is hard as well: more than this isn't given, even if the node is idle." },
+      { text: "CPU is there again after a restart, while used-up memory is lost for the node", explain: "Used memory is free again as soon as the process has ended. That is why the kill helps at all." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl describe pod</code> shows: <pre class='code'>Last State:  Terminated\n  Reason:    OOMKilled\n  Exit Code: 137</pre>At that moment the node still had 6 GiB of free memory. How does that fit together?", options: [
+      { text: "The container went over its own limit; what the node has left doesn't count", correct: true, explain: "<code>memory.max</code> belongs to the container's cgroup. The kernel kills at this line, even on an empty node. Measure the peak, then raise the limit, or look for the leak." },
+      { text: "The container went over its request; more than that isn't reserved for it", explain: "A request is no ceiling: with free memory on the node it may use more. It only counts when Pods are placed or evicted." },
+      { text: "The kubelet evicted the Pod; it does this before the memory gets really short", explain: "Then the status would be <code>Evicted</code>, and the node would have been down to its last 100 MiB or so." },
+      { text: "The kernel had slowed the container down for too long, until it gave up", explain: "Slowing down is what happens with CPU. Memory in use can't be slowed down, and throttling ends no process." },
+    ] },
+    { tag: "how", prompt: "Only <code>limits: { cpu: 1, memory: 1Gi }</code> is written in the only container of a Pod, no requests. Which QoS class does the Pod get?", options: [
+      { text: "Guaranteed: missing requests are copied from the limits, so both are equal", correct: true, explain: "Try it in <a href='#qos'>the classes</a>. The other way round nothing is copied: whoever writes only requests has no limit and is Burstable." },
+      { text: "Burstable: only one of the two is set, so they can't be equal", explain: "That would be so without the copying. You can see the filled-in requests with <code>kubectl describe pod</code>." },
+      { text: "BestEffort: without a request, nothing is reserved for the Pod", explain: "BestEffort means that <i>nothing at all</i> is written. Here the limits are, and the requests follow from them." },
+      { text: "None: the class is only set when both kinds of values are in the YAML", explain: "Every Pod gets a class when it is created." },
+    ] },
+    { tag: "why", prompt: "A Pod has a database container with requests = limits for CPU and memory, and next to it a small log sidecar without any values. Which class does it have, and why is that a pity?", options: [
+      { text: "Burstable: one bare container is enough, and the database loses its best place", correct: true, explain: "Guaranteed needs it for <i>every</i> container. If memory gets short on the node, the Pod stands further to the front. Give the sidecar small but equal values." },
+      { text: "Guaranteed: the main container decides, and the sidecar is too small to count", explain: "There is no main container for the rule. All of them count the same." },
+      { text: "BestEffort: the weakest container decides, and the sidecar has nothing at all", explain: "For that, <i>no</i> container may have a value. Here one has." },
+      { text: "Two classes: the database is Guaranteed, and the sidecar is BestEffort", explain: "The class belongs to the Pod. It is evicted as a whole, too." },
+    ] },
+    { tag: "how", prompt: "A node is running out of memory. On it are: A, request 1Gi, uses 900Mi. B, request 200Mi, uses 700Mi. C, no values, uses 300Mi. All have the same priority. Who goes first?", options: [
+      { text: "B, since it is furthest above its request; A isn't above its own at all", correct: true, explain: "The kubelet first asks: over the request or not? A is under it, so it stays until the end. Then, with equal priority, it counts how far over: B is 500Mi over, C 300Mi, since its request counts as 0." },
+      { text: "A, since it uses the most, so that the most memory is free again at once", explain: "The amount alone doesn't count. A has requested what it uses, and it is protected for that." },
+      { text: "C, since a Pod without values always has to go before all the others", explain: "C is in the group that goes first, since all that it uses is over its request of 0. But here B is further over." },
+      { text: "None of them: the kernel slows all three down until there is enough again", explain: "Memory can't be slowed down. If the kubelet doesn't act, the kernel kills." },
+    ] },
+    { tag: "what", prompt: "Somebody writes <code>memory: 512M</code> in place of <code>512Mi</code>, somebody else <code>memory: 512m</code>. What do they get as a limit?", options: [
+      { text: "<code>M</code>: 512 million bytes, a little less; <code>m</code>: half a byte, the container can't start", correct: true, explain: "Capital M is 1000², Mi is 1024². The small <code>m</code> means a thousandth, for memory too, and the API accepts it. It is a typo with great effect." },
+      { text: "<code>M</code>: the same as <code>Mi</code>; <code>m</code>: an error from the API server at the apply", explain: "It doesn't warn in either case. Both are valid units." },
+      { text: "<code>M</code>: a little more than <code>Mi</code>; <code>m</code>: the same as <code>M</code>, since case doesn't matter", explain: "Case matters very much here. And 1000² is less than 1024²." },
+      { text: "<code>M</code>: 512 megabits, an eighth of it; <code>m</code>: a thousandth of the node's memory", explain: "Bits don't occur here, and no unit refers to the size of the node." },
+    ] },
+    { tag: "where", prompt: "A Namespace gets a quota on <code>limits.memory</code>. Ten minutes later the first Deployment gets no Pods any more: <code>must specify limits.memory</code>. What was forgotten?", options: [
+      { text: "A LimitRange with default values, so that every container gets a limit", correct: true, explain: "With a quota on a value, each new Pod has to state it, or the sum can't be formed. The default is filled in when the Pod is created. The two objects belong together." },
+      { text: "A request for memory in the quota, so that both values can be compared", explain: "More values in the quota mean more that has to be stated. Nothing is compared here." },
+      { text: "A larger node, so that the Pods still have room next to the quota", explain: "The Pod is refused before anybody looks for a node." },
+      { text: "A restart of the running Pods, so that the quota learns how large they are", explain: "The quota also counts Pods that run already. They just keep the values they were created with." },
+    ] },
+    { tag: "scenario", prompt: "You raise the CPU limit of a running Pod with <code>kubectl patch pod … --subresource resize</code>. It works without a restart. After the next rollout the old limit is back. Why?", options: [
+      { text: "The patch changed this one Pod; new ones are made from the Deployment's template", correct: true, explain: "For a quick rescue it is right. For it to last, the new number has to go into the template, best in Git." },
+      { text: "The patch only holds until the kubelet reads the Pod again from the API server", explain: "The resize changes the Pod's spec, and the kubelet keeps to it for as long as this Pod lives." },
+      { text: "The patch was refused, and the Pod only looked faster for a while", explain: "Then <code>status.containerStatuses[0].resources</code> would still have shown the old value." },
+      { text: "The patch changed the ReplicaSet, and a rollout creates a new one", explain: "The ReplicaSet knows nothing about it. It only counts its Pods." },
+    ] },
+    { tag: "why", prompt: "A team removes all CPU limits, but keeps the CPU requests. \"Then one Pod eats the whole node,\" somebody warns. Is that right?", options: [
+      { text: "Only while there is idle CPU; when it gets tight, each gets its share by request", correct: true, explain: "The kernel divides the time by weights, and these come from the requests. So without a limit a Pod may use what nobody needs. This only works if <i>all</i> have honest requests. For memory you should keep limits." },
+      { text: "Yes, since without a limit the kernel gives CPU time to whoever asks first", explain: "It divides by weights. Who asks first makes no difference." },
+      { text: "No, since the request is now also the upper border for the container", explain: "A request is never an upper border. The container may use far more." },
+      { text: "Yes, since the scheduler then puts all Pods without limits on one node", explain: "It looks at the requests, and those are still there." },
+    ] },
+    { tag: "notfor", prompt: "Against which problem do requests and limits <b>not</b> help?", options: [
+      { text: "A Pod writes so much to the disk that all others on the node have to wait", correct: true, explain: "Disk speed and network aren't divided by these fields. There is only a border for the <i>amount</i> of local disk space." },
+      { text: "A Pod has a leak and uses more and more memory until the node stands still", explain: "The memory limit is made for that: this container is killed, the others notice nothing." },
+      { text: "A Pod is placed on a node that has no room for it any more", explain: "This is what requests prevent, as long as they are honest." },
+      { text: "A Pod calculates without end and takes the CPU time of its neighbors", explain: "With requests everybody gets his share, and with a limit the Pod is stopped even earlier." },
+    ] },
+    { tag: "scenario", prompt: "A Java service has these values: <code>requests: { cpu: 100m, memory: 128Mi }</code>, <code>limits: { cpu: 500m, memory: 512Mi }</code>. In normal use it needs 400 to 450Mi of memory and 300m CPU, at peaks 600Mi and 1.2 CPU. What will go wrong, in which situations? Which values do you propose, and why?",
+      hint: "Go through all four numbers one by one: who reads each of them, and what happens when reality is above it?",
+      reveal: "<b><code>limits.memory: 512Mi</code>, below the peak of 600Mi:</b> at each peak the container is killed (<code>OOMKilled</code>, 137), and just then it is needed most. Proposal: above the highest measured value, with some room: 768Mi.<br><br><b><code>requests.memory: 128Mi</code>, far below normal use:</b> the scheduler puts too many such Pods on a node. If memory gets short there, this Pod is always over its request and among the first to go. Proposal: at least what it normally needs, 450Mi; for an important service the same as the limit.<br><br><b><code>limits.cpu: 500m</code>, below the peak of 1.2:</b> at peaks it is throttled, and nobody sees it in <code>kubectl get pods</code>: only slow answers, perhaps failed probes. Proposal: 1500m, or no CPU limit.<br><br><b><code>requests.cpu: 100m</code>, below 300m:</b> on a busy node it gets too small a share. Proposal: 300m.<br><br><b>And in general:</b> these numbers come from measuring under real load, not from guessing. After a while, measure again: a new version may need other values." },
+  ]);
 </script>
 </body>
 </html>

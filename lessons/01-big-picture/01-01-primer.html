@@ -48,6 +48,29 @@
   <p class="lede">Kubernetes runs your containers on a group of machines and <b>keeps them running</b>: it deploys them, scales them, replaces the broken ones and updates them,
     without you watching. This lesson is the map before the journey: what it is, why it exists, and what the words mean.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Take apart the sentence "Kubernetes is an orchestrator of containerized cloud-native microservices apps"</li>
+      <li>Decide whether an app is cloud-native or only runs in the cloud</li>
+      <li>Say what Kubernetes does when the load rises, a machine dies or a new version is broken</li>
+      <li>Explain what Docker still has to do with Kubernetes, and what not any more</li>
+      <li>Calculate whether a Kubernetes version still gets security fixes</li>
+      <li>Recognize the apps for which Kubernetes is too much</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../00-containers/00-05-why-orchestration.html#orchestrator">00-05</a> what an orchestrator is, and microservices</li>
+      <li><a href="../00-containers/00-02-images-registries.html#why">00-02</a> images and the OCI standards</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-kubernetes">Kubernetes</a>: the orchestrator that nearly everybody uses</li>
+      <li><a href="../glossary.html#term-cloud-native">cloud-native</a>: an app that scales, heals itself, updates without a gap and can go back</li>
+      <li><a href="../glossary.html#term-k8s">K8s</a>: short for Kubernetes, K + 8 letters + s</li>
+      <li><a href="../glossary.html#term-containerd">containerd</a>: the program that runs the containers on most nodes</li>
+      <li><b>CNCF</b>: the foundation that Kubernetes belongs to</li>
+      <li><b>minor version</b>: the 37 in <code>v1.37.3</code>, with about three new ones a year</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">what you ask for (desired state)</span>
     <span class="chip c-controller">Kubernetes deciding and fixing</span>
@@ -254,14 +277,8 @@
   <!-- ─────────────────────────────── 8 -->
   <h2 id="questions">8. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How does it "respond to changes"?</h4><p>You store a description of what you want. Programs called <b>controllers</b> compare it with what is running, all the time, and fix any difference.
-      That is the whole trick, and the subject of <a href="01-03-declarative-model.html">lesson 01-03</a>.</p></div>
-    <div class="card"><h4>Why not just scripts and a few servers?</h4><p>Scripts run once and stop watching. At 3 a.m. the script is asleep; the loop is not. And every team's scripts are different; Kubernetes is the same everywhere,
-      so skills and tools carry over.</p></div>
     <div class="card"><h4>Where does it run?</h4><p>On any group of Linux (and Windows) machines: cloud VMs, your own servers, containers on one computer (your lab cluster). The cloud sells it ready-made: GKE, EKS, AKS, LKE and others.</p></div>
     <div class="card"><h4>What does it fix?</h4><p>Placement (which machine?), recovery (restart, replace), scaling, safe updates, and finding each other (networking between the parts). For containers, at any scale.</p></div>
-    <div class="card"><h4>Have containers replaced VMs?</h4><p>No. The book: most new apps start in containers, but nearly everywhere VMs still run next to them.
-      Your cloud Kubernetes nodes <b>are</b> VMs.</p></div>
     <div class="card"><h4>Who owns it?</h4><p>Nobody you pay. The CNCF (part of the Linux Foundation) holds the project; thousands of people from many companies write it. Apache 2.0 license: free to use, change and sell.</p></div>
   </div>
   <div class="callout">
@@ -270,6 +287,10 @@
     Apps that cannot be containerized, or that must never restart or move. Making a badly behaved app "cloud-native" by itself: an app that loses data when restarted will lose it faster.
     And it is not a full platform out of the box: no build system, no databases, no dashboards. It is the layer those are built on.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="hands-on">9. Hands-on: the orchestrator's jobs, in seven commands</h2>
@@ -605,6 +626,85 @@ ${S("ctl", "Kubernetes hides which nodes, zones and disks are underneath.")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A company has moved its old accounting app to a virtual machine in the cloud, without changing it. If the machine fails, somebody installs the app again by hand. Is the app cloud-native now?", options: [
+      { text: "No: the word describes how an app behaves, not the place where it runs", correct: true, explain: "Cloud-native apps scale on demand, heal themselves, update without a gap and can go back. This one does none of it. And the other way round, a cloud-native app can run in your own server room." },
+      { text: "No: an app is cloud-native only if it was written by a cloud provider", explain: "Who wrote it doesn't matter. Your own app is cloud-native if it behaves like it." },
+      { text: "Yes: every app that runs on a machine in the cloud is cloud-native", explain: "A frequent mix-up: \"in the cloud\" is a place. The app has the same weaknesses as before the move." },
+      { text: "Yes: a VM can be started again at any time, and so it heals itself", explain: "Here a person has to do the healing. And the other three behaviors are missing as well." },
+    ] },
+    { tag: "how", prompt: "An orchestrator should \"respond to changes\". How does Kubernetes do that?", options: [
+      { text: "Controllers compare what you asked for with what is running, and fix differences", correct: true, explain: "You store a description once. The comparison runs all the time. That is the whole trick, and the subject of <a href='01-03-declarative-model.html'>01-03</a>." },
+      { text: "Controllers write down each command that you type, and repeat it after a failure", explain: "Repeated commands could do harm: \"start 3 more\" twice gives 6 more. Kubernetes stores the wanted <i>result</i>." },
+      { text: "The machines send an alert, and an administrator confirms the suggested action", explain: "Nobody has to confirm anything. In steps 2 to 9 of the scene you type only when <i>you</i> want something new." },
+      { text: "The apps report their own crash, and ask for a new copy of themselves in time", explain: "A dead process can't report anything. Something outside has to look." },
+    ] },
+    { tag: "what", prompt: "In <a href='#orchestrate-5'>step 5 of the scene</a> node 3 dies, and one of three copies is lost. What happens next?", options: [
+      { text: "Kubernetes starts a new copy on a healthy node, although node 3 is still down", correct: true, explain: "Wanted 3, running 2: so one is started. Nobody is woken up, and the machine can be repaired tomorrow." },
+      { text: "Kubernetes waits for node 3, because the lost copy has its fixed place there", explain: "No copy has a fixed place. You never named a machine." },
+      { text: "Kubernetes lowers the wanted number to 2, because only two nodes are left over", explain: "The wanted number belongs to you (or to an autoscaler that you switch on). Two copies can run on one node." },
+      { text: "Kubernetes moves the running copy from node 3 to a healthy one, with its memory", explain: "There is nothing left to move: with the power, the process is gone. A <i>new</i> copy starts from the image." },
+    ] },
+    { tag: "why", prompt: "You roll out version 3.0, but its image is broken and no new copy becomes healthy. Why does your shop stay open?", options: [
+      { text: "The update goes on only when new copies are healthy, so most old ones still serve", correct: true, explain: "It works a few at a time. The first bad copies stop it, and they never got any traffic. Then <code>kubectl rollout undo</code> brings back the old version." },
+      { text: "Kubernetes tests every image before the rollout, so a broken one is refused", explain: "It can't know beforehand whether an image works. It finds out by starting it." },
+      { text: "The new version runs on a separate node, so its mistake can't reach the others", explain: "Old and new copies can run next to each other on the same node. What protects you is the order: first new and healthy, then the old one goes." },
+      { text: "Kubernetes goes back to version 2.0 by itself, so the mistake lasts only seconds", explain: "It stops, but it doesn't go back. The rollback is a decision, and you make it with one command." },
+    ] },
+    { tag: "why", prompt: "Google gave away an orchestrator that it could have kept for itself. What did it hope for, looking at the market of 2014?", options: [
+      { text: "An app that talks to a layer above the cloud can change from AWS to Google", correct: true, explain: "Many customers were with AWS. If their apps use Kubernetes, they no longer depend on the machinery of one cloud. The second reason: from Borg, Google knew how to do it." },
+      { text: "An app that runs on Kubernetes can only be moved to a cloud that is run by Google", explain: "Then nobody else would have used it. It is successful because every cloud and your own server room can run it." },
+      { text: "Google could sell licenses for Borg, because Kubernetes doesn't work without it", explain: "Kubernetes is a new system that doesn't need Borg. And its license is Apache 2.0: free to use." },
+      { text: "Google no longer had to develop Docker itself, because Kubernetes replaces it", explain: "Docker came from another company. And in 2014 Kubernetes didn't replace it but used it to run the containers." },
+    ] },
+    { tag: "what", prompt: "A colleague is worried: \"Kubernetes 1.24 threw Docker out. Now we have to rebuild all our images that were made with <code>docker build</code>.\" What is right?", options: [
+      { text: "The images go on working: only the program that runs them on the node was changed", correct: true, explain: "Docker, containerd and Kubernetes follow the same OCI standards. What was removed is <i>dockershim</i>, the adapter in the kubelet. Now it speaks to containerd or another runtime through the CRI." },
+      { text: "The images go on working: Kubernetes converts them to its own format in the pull", explain: "Nothing has to be converted. There is one format, and all of them read it." },
+      { text: "They have to be rebuilt with podman, since Kubernetes only reads podman's images", explain: "Podman and Docker both build OCI images. A node can't even tell which of the two it was." },
+      { text: "They have to be rebuilt with containerd, since each runtime needs its own images", explain: "containerd builds nothing here, it <i>runs</i> containers. An image fits all runtimes." },
+    ] },
+    { tag: "where", prompt: "On which program does the kubelet of a node rely today to create, start and stop the containers?", options: [
+      { text: "On a runtime that speaks the CRI, on most clusters containerd", correct: true, explain: "The CRI is the plug. containerd is the core that was inside Docker all along, without the tools for developers. CRI-O fits as well." },
+      { text: "On Docker Engine, which every node needs for its containers", explain: "That was so in the early versions. Today a node usually has no Docker at all." },
+      { text: "On podman, which is installed on every node with the kubelet", explain: "Podman is a tool for people on their own machine. Nodes use a runtime without an interface for people." },
+      { text: "On nothing else, since the kubelet starts the processes itself", explain: "The kubelet decides and gives the order. The low-level work is done by the runtime." },
+    ] },
+    { tag: "how", prompt: "The newest version of Kubernetes is 1.37. Your cluster runs 1.34. Does it still get security fixes?", options: [
+      { text: "No: the newest three get them, so 1.35 is the oldest", correct: true, explain: "37 − 2 = 35, and your 1.34 is one below. It is time for an upgrade." },
+      { text: "No: only the newest version gets them, so just 1.37", explain: "Three versions are maintained at a time: 1.35, 1.36 and 1.37. Otherwise everybody would have to upgrade every four months." },
+      { text: "Yes: 37 − 3 = 34, so it is just inside the limit", explain: "The newest counts as one of the three. 37, 36, 35: this is newest − 2." },
+      { text: "Yes: versions of the last two years get them", explain: "A version gets about <i>one</i> year of patches. At three a year, 1.34 is three releases behind." },
+    ] },
+    { tag: "what", prompt: "A manager is worried: \"Kubernetes comes from Google. What if they end it one day, or ask for money?\" What is right?", options: [
+      { text: "It belongs to a foundation, the CNCF, and its license lets everybody use and change it", correct: true, explain: "Google gave it away in July 2015. Thousands of people from many companies work on it, and the Apache 2.0 license can't be taken back for what is already published." },
+      { text: "It belongs to Google, but the clouds have a contract that rules out fees for its users", explain: "Google started it, but hasn't owned it since 2015. There is no need for such a contract: the license is free for everybody." },
+      { text: "It belongs to Docker since version 1.24, so Google has no say in it any longer", explain: "Version 1.24 only removed the adapter for Docker from the kubelet. Docker never owned Kubernetes." },
+      { text: "It belongs to the cloud where your cluster runs, so you have to ask this provider", explain: "A cloud sells you the operation of a cluster: machines and the work around them. The software is the same everywhere, and you may run it yourself for nothing." },
+    ] },
+    { tag: "notfor", prompt: "For which of these is Kubernetes most likely the <b>wrong</b> choice?", options: [
+      { text: "One small website on one rented server, looked after by a single person", correct: true, explain: "A cluster adds machines, moving parts and a lot to learn. Plain containers, or a hosted platform for apps, are simpler here." },
+      { text: "A shop with thirty services, developed by several teams that release daily", explain: "The typical case: many parts, many releases, and nobody can do that by hand." },
+      { text: "An app that is to run in two different clouds and in the own data center", explain: "The layer above the infrastructure is one of its two main reasons: the same description runs in all three." },
+      { text: "A streaming service with ten times as many users in the evening as at noon", explain: "Scaling in both directions is one of its jobs. You pay for what the load needs." },
+    ] },
+    { tag: "why", prompt: "A team has solved all of this with scripts so far. What can't a script do that is started once for each release?", options: [
+      { text: "Notice at three in the morning that a copy has died, and start a new one", correct: true, explain: "A script runs once and stops watching; the loops of Kubernetes don't sleep. And each team's scripts are different, while Kubernetes is the same everywhere: skills and tools carry over." },
+      { text: "Start a container on another machine, because this only works with a cluster", explain: "Over SSH a script can do that. What is missing is the watching afterwards." },
+      { text: "Use a new image version, because only Kubernetes may pull from a registry", explain: "Any machine with podman or Docker can pull." },
+      { text: "Start several copies of an app, because each copy needs a node of its own", explain: "Several copies can run on one machine, with different host ports. That works with a script, too." },
+    ] },
+    { tag: "scenario", prompt: "You type <code>kubectl get nodes -o wide</code> and see <code>VERSION v1.33.4</code> and <code>CONTAINER-RUNTIME containerd://1.7.27</code>. A teammate finds two \"problems\": Docker is missing, and the cluster is old. The newest version is 1.37. Which of them do you take seriously?", options: [
+      { text: "The version: 1.33 is below 1.35, so the cluster gets no more security fixes", correct: true, explain: "Behind 37 − 33 = 4 releases, more than a year. That containerd is there and Docker isn't is just how it should be since 1.24." },
+      { text: "The runtime: without Docker the nodes can't start images from Docker Hub", explain: "Docker Hub stores ordinary OCI images. containerd pulls and starts them." },
+      { text: "Both: a new Docker has to be installed first, and then the version upgraded", explain: "An upgrade doesn't need Docker. Kubernetes no longer talks to it." },
+      { text: "Neither: a version stays supported as long as its cluster is running well", explain: "Support follows the calendar, not the condition. Your cluster doesn't change, and still falls out when new versions come." },
+    ] },
+    { tag: "scenario", prompt: "Your boss has read: \"Kubernetes is the operating system of the cloud. With it we can move from AWS to Google in one day, and we can throw away our VMs.\" What is right about it, what is exaggerated, and what is wrong?",
+      hint: "What does an operating system hide from a program? What in your app touches the cloud itself? And what are the nodes of a cluster?",
+      reveal: "<b>Right:</b> the comparison is good. An operating system hides CPU cores and memory chips from programs; Kubernetes hides nodes, zones and the interfaces of the cloud from your apps. The description of the app names no cloud, so it runs on another one too.<br><br><b>Exaggerated:</b> \"in one day\". Things that touch the cloud itself still differ: load balancers, types of disks, identities. And the data has to move along.<br><br><b>Wrong:</b> throwing away the VMs. Most new apps start in containers, but VMs still run next to them nearly everywhere. The nodes of a cloud cluster are VMs themselves." },
+  ]);
 
   /* ── One picture (data in 01-01-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "01-01");

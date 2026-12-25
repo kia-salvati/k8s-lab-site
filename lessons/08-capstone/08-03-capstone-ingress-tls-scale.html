@@ -39,6 +39,32 @@
   <h1>Ingress/Gateway, TLS and autoscaling</h1>
   <p class="lede">The app of <a href="08-02-capstone-kind.html">08-02</a> runs, but only you can reach it, through a tunnel. This lesson gives prod its <b>edge</b>: one Gateway with two host names, HTTPS with a certificate that cert-manager issues and renews, an autoscaler that adds API Pods under load, disruption budgets for node drains, and a rolling update that you prove loses <b>zero</b> requests.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Follow a request over HTTPS from the client to the Pod, and say where the encryption ends</li>
+      <li>Find out why a client refuses a certificate: name, date or signer</li>
+      <li>Choose the issuer: private CA, or a public one with HTTP-01 or DNS-01</li>
+      <li>Settle who owns <code>replicas</code>, and check that quota and nodes can hold the maximum</li>
+      <li>Tell HPA, budget and rollout strategy apart by what each one protects from</li>
+      <li>Prove that a rollout loses no request</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="08-02-capstone-kind.html">08-02</a> the app in <code>links-prod</code></li>
+      <li><a href="../03-networking/03-05-gateway-api.html#attach">03-05</a> Gateway, listeners and HTTPRoutes</li>
+      <li><a href="../07-beyond-the-book/07-03-autoscaling.html#formula">07-03</a> the HPA's formula</li>
+      <li><a href="../07-beyond-the-book/07-13-node-maintenance.html#pdb">07-13</a> PodDisruptionBudget and drain</li>
+      <li><a href="../07-beyond-the-book/07-01-probes-lifecycle.html#shutdown">07-01</a> <code>preStop</code> and the end of a Pod</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html">04-04</a> Secrets</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-tls-termination">TLS termination</a>: the proxy decrypts, and passes plain HTTP on inside</li>
+      <li><a href="../glossary.html#term-cert-manager">cert-manager</a>: a controller that gets certificates and renews them</li>
+      <li><a href="../glossary.html#term-issuer">Issuer</a>: the object that says who signs</li>
+      <li><a href="#acme">ACME</a>: the procedure by which a public CA checks that a domain is yours</li>
+      <li><a href="#trust">trust store</a>: the CAs a client already knows before it connects</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the web and api Pods</span>
     <span class="chip c-spec">desired state: Gateway, HTTPRoutes, Certificate, HPA, PDBs</span>
@@ -333,16 +359,16 @@
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How does the proxy get the certificate?</h4><p>The Gateway controller watches the Secret named in <code>certificateRefs</code> and loads it into the proxy. When cert-manager renews, the Secret changes and the proxy follows. No Pod of yours ever sees the key.</p></div>
-    <div class="card"><h4>Why is traffic to the Pods not encrypted?</h4><p><code>Terminate</code> ends TLS at the edge. Inside the cluster it is plain HTTP on the Pod network, guarded by the NetworkPolicies. Encrypting that hop too is mutual TLS, the job of a service mesh (<a href="../05-api-and-security/05-06-stride-spoofing-tampering.html#pod-mtls">05-06</a>).</p></div>
-    <div class="card"><h4>Where does the HPA get CPU numbers?</h4><p>From metrics-server through the Metrics API. kind has none until you install it; without it the HPA reports <code>FailedGetResourceMetric</code> and does nothing (<a href="../07-beyond-the-book/07-03-autoscaling.html#metrics-server">07-03</a>).</p></div>
-    <div class="card"><h4>HPA and PDB at once?</h4><p>Yes, they answer different questions. The HPA may shrink the tier to 2; the PDB then still allows one eviction. Use <code>minAvailable</code> as a number below the HPA's minimum, or <code>maxUnavailable</code>.</p></div>
-    <div class="card"><h4>Does a rolling update respect the PDB?</h4><p>No. A Deployment replaces its own Pods by its own <code>maxUnavailable</code>. The budget only governs evictions.</p></div>
     <div class="card"><h4>Is one Gateway per app right?</h4><p>Here, yes: one app, one team. On a shared cluster the platform team owns one Gateway and each team attaches HTTPRoutes from its own Namespace (<a href="../03-networking/03-05-gateway-api.html#attach">03-05</a>).</p></div>
   </div>
   <div class="callout">
     <strong>What this edge is NOT</strong>
     Not trusted by browsers: a private CA gives a warning until you import <code>ca.crt</code>, and you should not import lab CAs into your everyday browser. Not a web application firewall, not rate limiting, not authentication: the Gateway routes and encrypts. Not node autoscaling: the HPA adds Pods; if the nodes are full they stay Pending until something adds nodes (<a href="../07-beyond-the-book/07-03-autoscaling.html#nodes">07-03</a>).
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 9. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="hands-on">10. Hands-on: the edge on kind</h2>
@@ -405,12 +431,11 @@ Verify return code: 0 (ok)</span></pre>
 <span class="out">NAME   REFERENCE        TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
 api    Deployment/api   cpu: 4%/60%     2         6         2          6m
 api    Deployment/api   cpu: 182%/60%   2         6         2          7m
-api    Deployment/api   cpu: 182%/60%   2         6         4          7m
-api    Deployment/api   cpu: 95%/60%    2         6         6          8m
+api    Deployment/api   cpu: 182%/60%   2         6         6          7m
 api    Deployment/api   cpu: 58%/60%    2         6         6          9m
 api    Deployment/api   cpu: 5%/60%     2         6         6          11m
 api    Deployment/api   cpu: 5%/60%     2         6         2          13m</span></pre>
-  <p class="muted small"><b>Check:</b> REPLICAS climbs (at most doubling per step), stops at 6, and returns to 2 about two minutes after the load ends. <code>kubectl -n links-prod describe resourcequota budget</code> at the peak: <code>requests.cpu 1550m / 2</code>. Example output; your percentages depend on your machine.</p>
+  <p class="muted small"><b>Check:</b> REPLICAS climbs from 2 to 6 in one step (one step may double the count or add 4 Pods, whichever is more), stops there, and returns to 2 about two minutes after the load ends. <code>kubectl -n links-prod describe resourcequota budget</code> at the peak: <code>requests.cpu 1550m / 2</code>. Example output; your percentages depend on your machine.</p>
 
   <h3>Step 7: a drain, and the budget</h3>
   <pre class="code"><span class="pr">$ </span>kubectl -n links-prod get pods -o wide                       <span class="cm"># pick the worker that does NOT run db-0</span>
@@ -570,8 +595,7 @@ api-6d5c8f7b9-9hd5r   ${S("bad", "358m")}   296Mi
 ${S("sys", "2 Pods at 180 % of their request: answers get slow, some time out")}`,
       `${S("sys", "$ kubectl -n links-prod get hpa api -w")}
 api   Deployment/api   cpu: ${S("bad", "182%")}/60%   2   6   2
-api   Deployment/api   cpu: 182%/60%   2   6   ${S("ok", "4")}      ${S("sys", "# at most double per step")}
-api   Deployment/api   cpu: 95%/60%    2   6   ${S("ok", "6")}      ${S("sys", "# ceil(2 × 182 ÷ 60) = 7, capped at 6")}
+api   Deployment/api   cpu: 182%/60%   2   6   ${S("ok", "6")}      ${S("sys", "# ceil(2 × 182 ÷ 60) = 7, capped at 6")}
 api   Deployment/api   cpu: ${S("ok", "58%")}/60%    2   6   6`,
       `${S("sys", "night: the HPA is back at 2. Both Pods happen to run on k8s-lab-worker")}
 ${S("sys", "$ kubectl drain k8s-lab-worker --ignore-daemonsets")}
@@ -656,7 +680,7 @@ ${S("sys", "$ sort codes.txt | uniq -c")}
           metrics: nums("on", 2, bad("180 %"), bad(37)), detail: DETAIL[4],
           state: { focus: ["user", "lb", "api"], nodes: { ...hide("hpa", "pdb"), api: { tone: "fail", badge: "overloaded", badgeTone: "fail", queue: 2, queueText: "2 Pods" } }, wires: { "lb-api": { tone: "fail" } }, flows: [req("u-lb", 0, 4), no("lb-api"), no("lb-api", 0.5)] } },
         { name: "Scale", tag: "fix", title: "Fix: the HPA adds Pods until the average is back at 60 %",
-          body: ["The <b>HPA</b> reads the Pods' CPU from metrics-server every 15 s.", "180 against a target of 60 is three times too much: it wants 2 × 3 = 6 Pods, and gets there in two steps (2 → 4 → 6).", "The quota of the Namespace holds exactly this. When the peak is over it waits, then returns to 2."],
+          body: ["The <b>HPA</b> reads the Pods' CPU from metrics-server every 15 s.", "180 against a target of 60 is three times too much: it wants 2 × 3 = 6 Pods. One step may double the count or add 4 Pods, whichever is more, so it goes there at once.", "The quota of the Namespace holds exactly this. When the peak is over it waits, then returns to 2."],
           changes: [["+", "HPA <code>api</code>"], ["~", "api Pods 2 → 6"], ["~", "CPU 180 % → 58 %"]],
           metrics: nums("on", 6, "58 %", 0), detail: DETAIL[5],
           state: { focus: ["lb", "api", "hpa"], nodes: { ...hide("pdb"), api: { ...okB("6 Ready"), queue: 6, queueText: "6 Pods" }, hpa: okB("desired 6") }, wires: { "hpa-api": quiet("replicas") }, flows: [req("u-lb", 0, 3), req("lb-api", 0.3, 3), { wire: "hpa-api", packet: "cert", count: 1, period: 2.4 }] } },
@@ -750,6 +774,85 @@ ${S("sys", "$ sort codes.txt | uniq -c")}
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A browser opens <code>https://go.links.test</code>. The Gateway's listener has <code>tls.mode: Terminate</code>. How far is the traffic encrypted?", options: [
+      { text: "As far as the Gateway's proxy; from there it goes to the Pod as plain HTTP", correct: true, explain: "Only the proxy has the key, no app needs to know about it. Inside, the NetworkPolicies guard the way. If this part is to be encrypted too, that is mutual TLS, a task for a service mesh." },
+      { text: "As far as the Pod; the proxy passes the encrypted stream on without reading it", explain: "That would be <code>Passthrough</code>. Then the proxy couldn't see paths, and the Pod would need the certificate." },
+      { text: "As far as the Service; it decrypts and spreads the requests over its Pods", explain: "A Service only passes on connections. It has no key and understands no TLS." },
+      { text: "As far as the node; its kubelet decrypts for all the Pods that run there", explain: "The kubelet isn't on the way of the traffic at all." },
+    ] },
+    { tag: "how", prompt: "In the HTTPRoute <code>api</code> (host <code>go.links.test</code>), somebody forgets <code>sectionName: https</code>. The redirect route is on port 80 as before. What does <code>http://go.links.test</code> do now?", options: [
+      { text: "The API answers there too, unencrypted: its route is on both listeners", correct: true, explain: "Without <code>sectionName</code> a route attaches to every listener of the Gateway. On port 80 it names the host and the redirect route doesn't, so the more exact one wins. An API key would then cross the network in plain text." },
+      { text: "It redirects to HTTPS: the route for the redirect was there first", explain: "Age isn't what counts first. A route that names the host comes before one without a host." },
+      { text: "It answers 404: a route without a listener isn't attached anywhere", explain: "It is the other way round: without a name it is attached to all of them." },
+      { text: "It answers with the certificate's name, as the Gateway forces TLS", explain: "A listener with <code>protocol: HTTP</code> speaks no TLS. Whether something is encrypted is decided by the listener." },
+    ] },
+    { tag: "scenario", prompt: "<pre class='code'>curl: (60) SSL certificate problem: unable to get local issuer certificate</pre> This is the answer for your lab address without <code>--cacert</code>. With <code>--cacert ca.crt</code> it works. What does this tell you about the certificate?", options: [
+      { text: "It is all right: the client just doesn't know the CA that signed it", correct: true, explain: "Name and date were fine, or it wouldn't work with the file either. Your own CA is in no trust store, so you have to hand it over. Try the three checks in <a href='#trust'>the panel</a>." },
+      { text: "It has expired: with <code>--cacert</code>, curl leaves out the check of the date", explain: "The date is always checked. Only <code>-k</code> switches all the checks off." },
+      { text: "It names another host: with <code>--cacert</code>, curl takes the name from the file", explain: "The name in the certificate is compared with the one in the address, with and without the file. The message would speak of the name." },
+      { text: "It isn't there: without <code>--cacert</code>, the proxy doesn't know which one to send", explain: "The proxy chooses by the name of the host. The file only concerns your side." },
+    ] },
+    { tag: "how", prompt: "You've added a third host, <code>stats.links.test</code>, with a route of its own. Browsers report a wrong name, for the other two all is well. What was forgotten?", options: [
+      { text: "The new name in <code>dnsNames</code> of the Certificate; then a new one is issued by itself", correct: true, explain: "Clients compare the host with this list. As soon as you change it, cert-manager gets a new certificate and the proxy loads it, without a restart." },
+      { text: "A new <code>commonName</code> in the Certificate, as each host needs one of its own", explain: "Clients ignore <code>commonName</code> for this. Only the list of names counts." },
+      { text: "A second Gateway, as one address can only have one certificate", explain: "One certificate can hold many names, and a listener can also refer to several." },
+      { text: "An import of <code>ca.crt</code> in the browser once more, as the CA has changed", explain: "The CA is the same. Otherwise the other two would fail as well." },
+    ] },
+    { tag: "where", prompt: "A company has an internal cluster that can't be reached from the internet. It wants certificates for <code>*.apps.example.com</code> that every browser trusts; the domain belongs to it. What fits?", options: [
+      { text: "ACME with DNS-01: the proof is an entry in the DNS zone, not a visit", correct: true, explain: "It also works for wildcards. For this, cert-manager needs access to the DNS provider, in a Secret." },
+      { text: "ACME with HTTP-01: the CA fetches a file from port 80 of the host", explain: "It can't get there, as the cluster is closed. And HTTP-01 gives no wildcards." },
+      { text: "An issuer <code>ca</code> with a CA of its own, signed by cert-manager", explain: "Good for labs and internal names, but every device needs the CA's certificate first." },
+      { text: "An issuer <code>selfSigned</code>, since the domain belongs to the company anyway", explain: "Then nobody vouches for the certificate. It is only for making the root of your own CA." },
+    ] },
+    { tag: "why", prompt: "The Certificate has <code>duration: 2160h</code> and <code>renewBefore: 720h</code>. Nobody looks at it any more. What can still go wrong, and why should you watch it?", options: [
+      { text: "If renewal fails, there are 30 days in which nobody notices anything", correct: true, explain: "After that, every client refuses the certificate from one moment to the next. So raise an alarm when the Certificate isn't <code>Ready</code>, or its end comes too near." },
+      { text: "After 90 days somebody has to restart the Gateway, or it keeps the old one", explain: "The controller watches the Secret, and the proxy gets the new one without a restart." },
+      { text: "After 30 days it is replaced, and by then nobody knows the new key", explain: "It is replaced 30 days <i>before</i> the end, so after 60. And nobody has to know the key; it is in the Secret." },
+      { text: "Each renewal changes the CA, so all clients need a new <code>ca.crt</code>", explain: "The same CA signs again. It has a longer life of its own: here a year." },
+    ] },
+    { tag: "scenario", prompt: "The HPA has brought the API to 5 Pods. A colleague changes a ConfigMap value and runs <code>kubectl apply -k</code>. Suddenly only 2 Pods are left, in the middle of the peak. What is the remedy?", options: [
+      { text: "Remove <code>spec.replicas</code> from what is applied, so that only the HPA sets the number", correct: true, explain: "Two owners write to one field, and the last one wins. This lesson's kustomization does it with a patch: <code>op: remove</code>." },
+      { text: "Enter <code>replicas: 5</code> in the overlay, and correct it whenever the load changes", explain: "Then you do the HPA's work by hand, and each apply undoes its decision again." },
+      { text: "Raise <code>minReplicas</code> to 5, so that an apply can no longer go below it", explain: "The apply writes into the Deployment and doesn't ask the HPA. It would only be repaired sooner." },
+      { text: "Only apply at night, when the HPA has gone back to its 2 Pods anyway", explain: "At night an incident may happen as well. A rule that people have to remember will be broken." },
+    ] },
+    { tag: "how", prompt: "Which one protects from what? HPA (2 to 6), budget (<code>minAvailable: 1</code>), strategy (<code>maxUnavailable: 0</code>).", options: [
+      { text: "HPA: from too much load; budget: from a drain; strategy: from a gap in an update", correct: true, explain: "Three questions about \"more than one\". HPA and budget get along if <code>minAvailable</code> is below the HPA's minimum: at 2 Pods, one eviction is still allowed. None of them helps against the crash of a node: against that, replicas on different nodes help." },
+      { text: "HPA: from too much load; budget: from a gap in an update; strategy: from a drain", explain: "A Deployment doesn't ask the budget when it replaces its own Pods. Only evictions ask it." },
+      { text: "HPA: from a drain; budget: from too much load; strategy: from a gap in an update", explain: "The HPA sees CPU, no nodes. And a budget creates no Pods." },
+      { text: "HPA: from a gap in an update; budget: from a drain; strategy: from too much load", explain: "The strategy only counts while a new version is coming." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get hpa api</code> shows <code>cpu: &lt;unknown&gt;/60%</code> and 2 replicas. The site is slow. No alarm, no error in the Pods. What is wrong?", options: [
+      { text: "metrics-server isn't answering, so the HPA has no number and does nothing", correct: true, explain: "It keeps the present count, under any load. The condition <code>ScalingActive: False</code> says so, but nobody reads it. So test the HPA once under real load." },
+      { text: "The load is too high to be measured, and so the HPA waits for a calmer moment", explain: "There is no such border. It would show 400% as well." },
+      { text: "The quota is used up, so the HPA doesn't show the value any longer", explain: "Then there would be a percentage, and a wanted number that isn't reached." },
+      { text: "The two Pods aren't Ready, so there is nothing yet that could be measured", explain: "Then the Service would have no Pods at all, and the site wouldn't be slow but gone." },
+    ] },
+    { tag: "why", prompt: "The API's budget says <code>minAvailable: 1</code>. For the database, with its single replica, the lesson sets none at all. Is it less important?", options: [
+      { text: "No: with one replica each budget either blocks every drain or protects nothing", correct: true, explain: "<code>minAvailable: 1</code> would leave 0 evictions, for good, and node upgrades would hang. What would really help is a second copy of the data: a replicated database." },
+      { text: "No: a StatefulSet protects its Pods from evictions by itself", explain: "It creates <code>db-0</code> again, but it doesn't prevent an eviction." },
+      { text: "Yes: the API holds the links in its cache and can do without a database", explain: "Not for long, and <code>/rest/health</code> reports 503 without it. It is the most important tier." },
+      { text: "Yes: the database is on a volume, so it goes on running during the drain", explain: "The data are safe, but the process is stopped and has to start elsewhere." },
+    ] },
+    { tag: "how", prompt: "In the rollout, the old Pod keeps on working for 5 seconds after it has been told to stop (<code>preStop: sleep 5</code>). What would happen without it?", options: [
+      { text: "A few requests would reach a Pod that has just closed: the proxies don't know yet", correct: true, explain: "Ending the Pod and taking its address out happen side by side. The 5 seconds are for all proxies to notice." },
+      { text: "The new Pod would get requests before its tables are ready", explain: "The readiness probe takes care of that, on the side of the new Pod." },
+      { text: "The Pod would be killed at once, without a SIGTERM and without finishing", explain: "SIGTERM and the grace period are there without <code>preStop</code> too. It only comes before them." },
+      { text: "For a moment there would be fewer Pods than wanted", explain: "<code>maxUnavailable: 0</code> takes care of that. The old one is told to stop only when the new one is Ready." },
+    ] },
+    { tag: "notfor", prompt: "What does the Gateway with TLS <b>not</b> do for the Short links app?", options: [
+      { text: "It doesn't check who may use the API: whoever has the key, or steals it, gets in", correct: true, explain: "It encrypts and routes. Login, limits per user and protection from attack patterns are other tools. The key check is in the app." },
+      { text: "It doesn't send callers on port 80 to HTTPS", explain: "It does, with a route that has the filter <code>RequestRedirect</code> and answers 301." },
+      { text: "It doesn't tell apart which host name a request is for", explain: "That is just what the two routes do: one address, two names." },
+      { text: "It doesn't prevent somebody from reading the key on the way", explain: "It does. For this reason the API isn't offered on port 80 at all." },
+    ] },
+    { tag: "scenario", prompt: "\"During the rollout there was no outage,\" says a colleague. \"I watched <code>rollout status</code>, it said <code>successfully rolled out</code>.\" Is that a proof? Describe a test that would convince you. If you then count 3 answers with 502 among 400, where do you look?",
+      hint: "What does <code>rollout status</code> look at? And which four settings keep requests alive?",
+      reveal: "<b>No proof.</b> The command only says that the new Pods are Ready in the end. It knows nothing about requests that were lost on the way.<br><br><b>The test:</b> a client outside the cluster that sends requests the whole time, through the Gateway (name and TLS included), for example one every 0.2 s. It writes down each status code, begins before the change and stops after the end. Then count: <code>sort codes.txt | uniq -c</code>. Anything other than 200 is a lost request.<br><br><b>With 3 × 502, go through the four settings:</b><br><br>1. Is there always enough? <code>maxUnavailable: 0</code> and <code>maxSurge: 1</code>, with at least 2 Pods.<br><br>2. Does the new one get traffic too early? The readiness probe has to ask for what the app really needs, not just whether the port is open.<br><br>3. Does the old one stop too early? <code>preStop: sleep</code>, and a grace period longer than this sleep plus the longest request.<br><br>4. Does the app react to SIGTERM by finishing its open requests?<br><br>Few errors just when an old Pod ends point to 3 or 4; errors when a new one appears point to 2.<br><br><b>And repeat it:</b> three errors in 400 can be missing by chance the next time. Test under load, several times." },
+  ]);
 </script>
 </body>
 </html>

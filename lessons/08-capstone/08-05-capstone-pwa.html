@@ -41,6 +41,29 @@
   <p class="lede">One last deployment, and this time the app is the thing you are reading. This course is a static site that installs as an app and works offline (a PWA). You put it into a tiny image that runs as non-root with a read-only file system, deploy it behind a Gateway, and hand the deploying to a GitOps controller that <b>pulls</b> from Git.
     Then: the final teardown, what you can do now, where to go next, and the whole course on a map.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Pack a static site into an image that runs without root and with a read-only file system</li>
+      <li>Find the paths a program has to write to, and give it only those</li>
+      <li>Deploy, change and take back an app by commit</li>
+      <li>Say what the controller does with each kind of difference between Git and cluster</li>
+      <li>Explain why an installed app shows an old version, and what the server has to say about it</li>
+      <li>Decide what your own next step after this course is</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../00-containers/00-04-run-and-build.html">00-04</a> building an image from a Containerfile</li>
+      <li><a href="../05-api-and-security/05-08-pod-security.html#hardened">05-08</a> the hardened Pod</li>
+      <li><a href="../07-beyond-the-book/07-12-gitops.html#application">07-12</a> GitOps, Argo CD and the Application</li>
+      <li><a href="08-03-capstone-ingress-tls-scale.html#gateway">08-03</a> Gateway and HTTPRoute</li>
+      <li><a href="../02-workloads/02-08-rolling-updates.html#math">02-08</a> <code>maxUnavailable: 0</code></li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="#image">PWA</a>: a website that can be installed and works offline</li>
+      <li><a href="#image">service worker</a>: a script in the browser that stores the pages and serves them offline</li>
+      <li><a href="#workload">writable path</a>: the few folders that a program with a read-only root may write to</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the image and its Pods</span>
     <span class="chip c-spec">desired state: the manifests in Git</span>
@@ -88,7 +111,7 @@
       <tr><td>COPY nginx.conf …/default.conf</td><td>replaces the image's default site with yours (below)</td><td>The path matters: files in <code>conf.d/</code> are included inside the <code>http</code> block.</td></tr>
       <tr><td>COPY site/ …/html/</td><td>the whole built site becomes one image layer</td><td>The image <b>is</b> the release: version 1.0 of the image is exactly one build of the site. Keep the build context small with an ignore file, or the site's <code>.git</code> folder lands in the image.</td></tr>
       <tr><td>USER 101</td><td>the user the container runs as: <code>nginx</code>, by number</td><td>The base image already says so; saying it again makes it yours. A <b>number</b>, because Kubernetes' <code>runAsNonRoot</code> check cannot resolve a name (<a href="../05-api-and-security/05-08-pod-security.html#non-root">05-08</a>).</td></tr>
-      <tr><td>EXPOSE 8080</td><td>documentation: the port the process listens on</td><td>It publishes nothing. Ports below 1024 need a capability that this container will not have.</td></tr>
+      <tr><td>EXPOSE 8080</td><td>documentation: the port the process listens on</td><td>It publishes nothing. A port above 1023 works everywhere: older runtimes let only root, or a container with the capability <code>NET_BIND_SERVICE</code>, open a lower one. Since containerd 2 any user in the container may.</td></tr>
     </table>
   </div>
   <p class="code-label">nginx.conf: what a PWA needs from its server</p>
@@ -221,17 +244,17 @@
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do I ship version 1.1 of the site?</h4><p>Build the site, build and push (here: load) the image as <code>:1.1</code>, change <code>newTag</code> in Git, commit. Argo CD rolls the Deployment; the readiness probe and <code>maxUnavailable: 0</code> keep it gapless.</p></div>
-    <div class="card"><h4>How do I roll back?</h4><p><code>git revert</code>. The previous commit is the previous state. <code>kubectl rollout undo</code> would be drift, and with selfHeal it is reverted.</p></div>
-    <div class="card"><h4>Why is the installed app still old?</h4><p>The service worker serves its saved copy first. A new build has a new <code>sw.js</code>; the browser fetches it (hence <code>no-cache</code>), saves the new files and offers "Reload".</p></div>
     <div class="card"><h4>Where do secrets go in GitOps?</h4><p>Not in Git as plain Secrets. Encrypted in Git (Sealed Secrets, SOPS) or fetched from a store by an operator (<a href="../07-beyond-the-book/07-12-gitops.html#secrets">07-12</a>). This app has none, which is why it is the first one to hand over.</p></div>
     <div class="card"><h4>Who deploys Argo CD?</h4><p>You, once, with <code>kubectl apply</code>. After that an Application can manage Argo CD's own manifests ("app of apps"). Something always has to be first.</p></div>
-    <div class="card"><h4>Is a Pod the right way to host a static site?</h4><p>Often not: object storage with a CDN is cheaper and scales by itself. It is right when the site must live next to its API, behind the same Gateway and policies, or in a network with no public cloud.</p></div>
   </div>
   <div class="callout">
     <strong>What GitOps is NOT</strong>
     Not CI: it does not build or test. Not a secret store. Not a guarantee that what is in Git works: a bad commit is deployed just as faithfully as a good one, so review and health checks still matter. And not a reason to stop understanding <code>kubectl</code>: when the sync fails, the playbook of <a href="../07-beyond-the-book/07-11-debugging-playbook.html">07-11</a> is still how you find out why.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 5. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 7 -->
   <h2 id="hands-on">7. Hands-on: build, load, deploy, hand over</h2>
@@ -671,6 +694,79 @@ ${S("ok", "nothing left. The files are in Git; one apply brings it all back.")}`
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "The image is based on <code>nginx-unprivileged</code> and listens on 8080. Why not take the normal <code>nginx</code> image with port 80?", options: [
+      { text: "It starts as root and writes to folders of its image: both are forbidden in this Pod", correct: true, explain: "With <code>runAsNonRoot: true</code> the kubelet wouldn't even start it. And its pid file and its cache lie in folders that are read-only here. The low port depends on the runtime: containerd 2 also opens it to programs without special rights, others don't. With 8080 you needn't ask. For users nothing changes: the Service has port 80 and passes on to 8080." },
+      { text: "It is larger and starts more slowly, which matters with two replicas", explain: "The two differ little in size. It is about rights." },
+      { text: "It can't deliver static files without a configuration of its own", explain: "It does that right after the start. Your own configuration is needed for the headers here." },
+      { text: "It can't be used together with a Gateway that already takes port 80", explain: "Each Pod has its own IP. Port 80 on the Gateway and in a Pod don't get in each other's way." },
+    ] },
+    { tag: "how", prompt: "With <code>readOnlyRootFilesystem: true</code>, a program crashes at the start: <code>open() \"/tmp/nginx.pid\" failed (30: Read-only file system)</code>. What is the right repair?", options: [
+      { text: "An <code>emptyDir</code> at <code>/tmp</code>: it may write there, and everywhere else nothing", correct: true, explain: "So for each program make a list of what it has to write: pid file, cache, temporary files. An attacker still can't change a page or bring along a tool. See <a href='#pwa-6'>steps 6 and 7</a>." },
+      { text: "Take out <code>readOnlyRootFilesystem</code>, since this program just needs to write", explain: "It needs one folder, not the whole file system. The protection would be lost for one small file." },
+      { text: "A PersistentVolumeClaim at <code>/tmp</code>, so that the file is still there after a restart", explain: "Nobody needs a pid file after a restart. It would only cost a disk." },
+      { text: "Run it as root, since root may write to a read-only file system too", explain: "Read-only holds for root as well. And you'd have given up two protections." },
+    ] },
+    { tag: "what", prompt: "Liveness and readiness ask the same path here, <code>/healthz</code>. In 08-02 this was a mistake for the API. Why is it allowed here?", options: [
+      { text: "This server depends on nothing else, so a failure really lies in itself", correct: true, explain: "At the API, readiness asks about the database, and liveness must not, or a database failure would restart all Pods. The rule stays the same, only the case is another." },
+      { text: "This server has two replicas, so one of them may be restarted at any time", explain: "The API had several replicas in prod too. If all fail the check at once, their number is no help." },
+      { text: "This server only delivers files, and for those there is no readiness", explain: "It exists: a Pod whose nginx isn't running yet shouldn't get any traffic." },
+      { text: "This server is behind a Gateway, which does the check of readiness by itself", explain: "On kind, the proxy goes by the Pods' readiness." },
+    ] },
+    { tag: "scenario", prompt: "Version 1.1 of the site has been rolled out, all Pods are new. A user with the installed app still sees the old pages. Is something broken?", options: [
+      { text: "No: the service worker shows its stored copy first, and fetches the new one meanwhile", correct: true, explain: "In this course's app, a \"Reload\" button then switches to it. For this, the server must send <code>no-cache</code> for <code>sw.js</code> and the pages. It means \"ask before you use your copy\". Otherwise a browser can hold on to the old service worker for a day." },
+      { text: "Yes: the Gateway still sends him to an old Pod, since his connection has stayed open", explain: "The old Pods are gone, and with them their connections." },
+      { text: "Yes: the image was built without the new pages, so the Pods serve the old ones", explain: "Then a new visitor would see the old pages too." },
+      { text: "No: an installed app always stays at its version, until it is installed again", explain: "It renews itself, as long as it learns that there is something new." },
+    ] },
+    { tag: "how", prompt: "The server sends the pages with <code>Cache-Control: no-cache</code>. What may a browser do with them (<a href='#image'>section 3</a>)?", options: [
+      { text: "Keep a copy, but ask the server before each use if it is still valid", correct: true, explain: "If nothing has changed, a short \"still valid\" is enough, and the page isn't sent again. If there is a new version, it arrives at once." },
+      { text: "Keep no copy, so that each page is sent in full at every visit", explain: "That would be <code>no-store</code>. The name <code>no-cache</code> misleads almost everybody once." },
+      { text: "Use its copy for an hour, and ask the server only after that", explain: "That is <code>max-age=3600</code>, as for the files under <code>/assets/</code>." },
+      { text: "Keep a copy, but only if the page was delivered over HTTPS", explain: "HTTPS is a condition for the service worker. This header doesn't ask for it." },
+    ] },
+    { tag: "scenario", prompt: "You test the site on kind through <code>http://learn.links.test</code>, and the browser doesn't offer to install it. With a port-forward to <code>http://localhost:8080</code> it does. Why?", options: [
+      { text: "A service worker needs HTTPS or <code>localhost</code>, and the route here is plain HTTP", correct: true, explain: "Without it there's no offline operation and no installation. In real use, a listener with TLS belongs on the Gateway, as in 08-03." },
+      { text: "The Gateway removes the header with the type of the manifest", explain: "It passes on the Pod's headers. The manifest arrives in the same way." },
+      { text: "An app can only be installed from the computer that runs the cluster", explain: "It can be installed from any website with HTTPS." },
+      { text: "The host name <code>.test</code> is reserved, so browsers block all of its pages", explain: "It just doesn't exist on the internet. With an entry of your own the page opens normally." },
+    ] },
+    { tag: "how", prompt: "The app is under Argo CD, with <code>selfHeal</code> and <code>prune</code>. How do you bring out version 1.1?", options: [
+      { text: "Build the image as <code>:1.1</code> and put it in the registry, then change <code>newTag</code> in Git", correct: true, explain: "In this order: if the commit comes first, the new Pods show <code>ImagePullBackOff</code>. On kind, <code>kind load</code> takes the place of the registry. No <code>kubectl apply</code> any more." },
+      { text: "<code>kubectl set image</code> with the new tag, then make up for the commit in Git", explain: "Within seconds it is undone, since Git still says 1.0." },
+      { text: "Build the image again as <code>:1.0</code>, so that nothing has to be changed in Git", explain: "Then nobody knows which 1.0 is running, and nodes that have the image don't fetch it again." },
+      { text: "Press \"Sync\" in the UI of Argo CD, and it builds the new version from Git", explain: "It applies manifests, and builds nothing. As long as Git is unchanged, there's nothing to do." },
+    ] },
+    { tag: "scenario", prompt: "Version 1.1 has a fault. A colleague takes the shortest way: <code>kubectl rollout undo deployment site</code>. What happens?", options: [
+      { text: "For a moment the old version is there, then Argo CD sets 1.1 again", correct: true, explain: "Git still says 1.1, so the undo is a deviation. The way back is <code>git revert</code>: the commit before is the state before, and everybody sees who has done it." },
+      { text: "The old version stays, and Argo CD writes 1.0 back into the repository", explain: "It only reads from Git." },
+      { text: "Nothing, since Argo CD forbids changes with <code>kubectl</code> in this Namespace", explain: "It locks nothing. It sets things right again afterwards." },
+      { text: "The old version stays until the next commit, since only commits are applied", explain: "That would be so without <code>selfHeal</code>." },
+    ] },
+    { tag: "what", prompt: "In Git, the Deployment was changed so that its Pods crash. What does the Application show, and what do visitors notice?", options: [
+      { text: "<code>Synced</code> and <code>Degraded</code>, and visitors nothing, as the old Pods go on", correct: true, explain: "The cluster is exactly what Git says, and what Git says doesn't work. With <code>maxUnavailable: 0</code> no old Pod goes before a new one is Ready." },
+      { text: "<code>OutOfSync</code> and <code>Degraded</code>, and visitors nothing, as nothing was applied", explain: "It was applied, so the two agree. Argo CD doesn't test beforehand." },
+      { text: "<code>Synced</code> and <code>Healthy</code>, and visitors get errors, as Argo CD only compares", explain: "It also looks at the health of the objects, and shows it in a column of its own." },
+      { text: "<code>Synced</code> and <code>Degraded</code>, and visitors get errors until the commit is undone", explain: "The columns are right. But a rolling update that gets stuck isn't an outage." },
+    ] },
+    { tag: "why", prompt: "The Application carries a finalizer. What would be different at the final teardown without it?", options: [
+      { text: "Only the Application would go; Namespace, Pods and Gateway would keep running", correct: true, explain: "With the finalizer, Argo CD first deletes everything it has deployed, and only then does the object itself disappear. In a cloud, a forgotten Gateway would go on costing money." },
+      { text: "The repository would be deleted as well, with all its history", explain: "No setting of Argo CD deletes anything in Git." },
+      { text: "The Application couldn't be deleted as long as its Pods are running", explain: "It could, at once even. It is the finalizer that makes the deletion wait." },
+      { text: "Argo CD would create the deleted Application again after a few minutes", explain: "It repairs objects that an Application describes. If the Application itself is gone, there's nothing left to compare." },
+    ] },
+    { tag: "notfor", prompt: "A small company only wants its brochure online: 20 static pages, no login. Somebody proposes a cluster with this setup. What do you advise?", options: [
+      { text: "Object storage with a CDN: cheaper, quicker, and nobody has to look after it", correct: true, explain: "A Pod is right when the site belongs next to its API, behind the same Gateway and rules, or in a network without a public cloud. If a cluster is there anyway, it costs next to nothing." },
+      { text: "This setup: static pages are the easiest workload, so it suits them best", explain: "Easy for the cluster doesn't mean that the cluster is needed." },
+      { text: "This setup, but with one replica, as 20 pages don't need more than that", explain: "It would be cheaper, and less reliable. The question of who runs the cluster remains." },
+      { text: "A virtual machine with nginx: that way there is no image to be built", explain: "It has to be patched and watched, and has one place where it can fail." },
+    ] },
+    { tag: "scenario", prompt: "Your team hears that you've finished this course, and gives you a task: an internal tool (a web front end, an API, PostgreSQL) that has been running on somebody's laptop. It is to be on the company's cluster by the end of the month, \"properly\". Write down your plan in six to eight steps, and name for each step what you'd leave out at first and why that is acceptable.",
+      hint: "Use the course as a checklist: what does it need, how is it packed, how does it live, who gets in, how is it changed, what happens when something fails?",
+      reveal: "<b>1. Ask what it needs</b> (08-01): ports, settings, state, health check, user. Who uses it, and what would a day without it cost?<br><br><b>2. Images</b> with fixed tags, without root, scanned in CI. Not at first: signatures.<br><br><b>3. Manifests</b> as a base and overlays for dev and prod: Deployments for the web front end and the API, the database as a StatefulSet, or better the managed one of the company. Config and Secrets separate from them.<br><br><b>4. Guard rails:</b> a Namespace with quota and Pod Security, requests and limits, probes, a default-deny with the real paths.<br><br><b>5. The way in:</b> a route on the company's Gateway, TLS with cert-manager. No HPA at first: with 20 users nobody needs it. But two replicas and a budget, since nodes are drained.<br><br><b>6. Backups, before the first real data arrive,</b> with a restore that has been tested. This is <i>not</i> left out.<br><br><b>7. Deploying by commit</b> with the GitOps tool the company has. If there is none, <code>kubectl apply -k</code> from a clean repository is enough for the start.<br><br><b>8. Handing over:</b> an alert for \"it isn't answering\", the first three commands for a failure, and a list of what isn't covered yet.<br><br><b>What makes it \"proper\"</b> isn't the number of objects. Each one answers a need, what is missing is known, and somebody other than you could run it." },
+  ]);
 </script>
 </body>
 </html>

@@ -41,6 +41,27 @@
   <p class="lede">Ten Pods run, and nothing can reach them. You put a LoadBalancer Service in front twice: once with one command, once with a YAML file.
     Then you read everything Kubernetes built for it: the ClusterIP, the NodePort, the external address, and the EndpointSlice with the ten Pod IPs.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Create a Service with a command and with a file, and say what each is good for</li>
+      <li>Read <code>get svc</code> and <code>describe svc</code>: which number is which port</li>
+      <li>Explain what <code>&lt;pending&gt;</code> under <code>EXTERNAL-IP</code> means</li>
+      <li>Choose between <code>Cluster</code> and <code>Local</code> for traffic from outside</li>
+      <li>Look into an app without any load balancer</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="03-01-service-theory.html#types">03-01</a> ClusterIP, NodePort and LoadBalancer, and how they build on each other</li>
+      <li><a href="03-01-service-theory.html#port-rule">03-01</a> <code>port</code>, <code>targetPort</code>, <code>nodePort</code></li>
+      <li><a href="../02-workloads/02-07-deployments-scale.html#deploy-yml">02-07</a> the Deployment with ten Pods</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-session-affinity">session affinity</a>: the same client always gets the same Pod</li>
+      <li><a href="../glossary.html#term-external-traffic-policy">external traffic policy</a>: whether a node may pass on traffic from outside to other nodes</li>
+      <li><a href="../glossary.html#term-cloud-provider-kind">cloud-provider-kind</a>: a program that plays the cloud for kind and supplies load balancers</li>
+      <li><a href="../glossary.html#term-port-forward">port-forward</a>: a tunnel from your computer to one Pod</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-extnet">traffic from outside: load balancer, NodePort</span>
     <span class="chip c-svcnet">the Service and its EndpointSlice</span>
@@ -339,11 +360,6 @@ Forwarding from [::1]:9000 -&gt; 8080</span>
   <!-- ─────────────────────────────── 9 -->
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>Why did <code>expose</code> get the port right?</h4><p>It read <code>containerPort: 8080</code> from the Deployment's Pod template and used it for both <code>port</code> and <code>targetPort</code>. The declared container port is documentation for humans and tools; here a tool used it.</p></div>
-    <div class="card"><h4>Why is the NodePort different every time?</h4><p>You did not ask for one, so the API server picked a free port from 30000–32767. The book got 31755, then 30202. The load balancer learns the number from the Service, so nobody has to remember it.</p></div>
-    <div class="card"><h4>Where is the external IP stored?</h4><p>In <code>status.loadBalancer.ingress</code> of the Service, written by the cloud controller. <code>spec</code> is what you want; <code>status</code> is what you got (lesson <a href="../01-big-picture/01-03-declarative-model.html">01-03</a>).</p></div>
-    <div class="card"><h4>Can two Services select the same Pods?</h4><p>Yes. <code>svc-test</code> and <code>cloud-lb</code> could exist side by side, each with its own ClusterIP, NodePort, load balancer and EndpointSlice, all pointing at the same ten Pods.</p></div>
-    <div class="card"><h4>Who deletes the EndpointSlices?</h4><p>Kubernetes, when you delete their Service: each slice names the Service as its owner, and what an owner leaves behind is cleaned up. The older Endpoints object goes with it.</p></div>
     <div class="card"><h4>What does a real cloud add?</h4><p>Money and minutes: a public IP, health checks against the nodes, firewall rules. And a bill that keeps running until the Service is deleted: deleting the cluster first can leave the load balancer behind.</p></div>
   </div>
   <div class="callout">
@@ -351,6 +367,10 @@ Forwarding from [::1]:9000 -&gt; 8080</span>
     A LoadBalancer Service is not an HTTP router (one Service, one load balancer, no hostnames or paths: lesson <a href="03-03-ingress-theory.html">03-03</a>) and not TLS termination. <code>kubectl expose</code> is not a deployment method: nothing records what you typed.
     <code>kubectl port-forward</code> is not a way to serve users. And <code>cloud-provider-kind</code> is not a production load balancer.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 9. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="break-it">10. Break it → fix it</h2>
@@ -726,6 +746,79 @@ ${S("sys", "# no load balancer, no NodePort, no balancing")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "<code>kubectl get svc</code> shows <code>PORT(S) 9000:30202/TCP</code>. What are the two numbers?", options: [
+      { text: "9000 is the port of the Service, 30202 the port on every node", correct: true, explain: "The load balancer listens on 9000 too. You didn't choose 30202: the API server took a free one from 30000 to 32767, and a new Service gets another. The load balancer learns it from the Service, so nobody has to remember it." },
+      { text: "9000 is the port on every node, 30202 the port in the Pod", explain: "Node ports start at 30000. And the Pod's port isn't in this column at all." },
+      { text: "9000 is the port of the Service, 30202 the port in the Pod", explain: "The first half is right. You see the Pod's port under <code>TargetPort</code> in <code>describe</code>." },
+      { text: "9000 is the port on your computer, 30202 the port of the Service", explain: "This is the order of <code>port-forward</code> and <code>podman -p</code>. A Service doesn't know your computer." },
+    ] },
+    { tag: "how", prompt: "<code>kubectl expose deployment shop</code> works without any port being named. Where does it get it from?", options: [
+      { text: "From <code>containerPort</code> in the template, which it uses for both ports", correct: true, explain: "It copies the selector from the Deployment as well. Without a <code>containerPort</code>, it would stop with an error and ask for <code>--port</code>." },
+      { text: "From the running app, whose open ports it tries one after the other", explain: "Nobody looks into the Pods. The declared number is used, right or wrong." },
+      { text: "From the default 80, which every Service gets without a port", explain: "There is no default. A Service without a port is refused." },
+      { text: "From the EndpointSlice, in which the ports of the Pods are listed", explain: "It is only created <i>after</i> the Service, and from its data." },
+    ] },
+    { tag: "why", prompt: "You created a Service with <code>expose</code>. Later you change <code>containerPort</code> and the app's port in the Deployment. Then nothing works any more. Why?", options: [
+      { text: "<code>expose</code> copied the values once, and there is no connection after that", correct: true, explain: "The Service still delivers to the old port. In a file, the change could be made next to the other one and be reviewed." },
+      { text: "<code>expose</code> only creates the Service for one hour, as an attempt", explain: "It is an ordinary Service and stays until somebody deletes it." },
+      { text: "<code>expose</code> allows only one port, and the new one is the second", explain: "The number of ports isn't the problem, it's still one." },
+      { text: "<code>expose</code> has locked the port, and the Deployment ignores the change", explain: "The Deployment has carried out its change. Only the Service doesn't know about it." },
+    ] },
+    { tag: "where", prompt: "A cloud has given your Service a public IP. Where in the object is it stored, and who wrote it there?", options: [
+      { text: "In <code>status</code>, and the cloud controller wrote it", correct: true, explain: "<code>spec</code> is what you want, <code>status</code> is what you got. The path is <code>status.loadBalancer.ingress</code>." },
+      { text: "In <code>spec</code>, and the API server wrote it at once", explain: "In <code>spec</code> there is your wish: <code>type: LoadBalancer</code>. An address only exists later." },
+      { text: "In <code>metadata</code>, and kubectl wrote it with the apply", explain: "kubectl doesn't know the address either. It isn't in your file." },
+      { text: "In the EndpointSlice, and kube-proxy wrote it for the nodes", explain: "There are the IPs of the <i>Pods</i>. And kube-proxy only reads." },
+    ] },
+    { tag: "how", prompt: "A Service has <code>externalTrafficPolicy: Local</code>. A request reaches a node on which <b>no</b> Pod of the Service is running. What happens?", options: [
+      { text: "It is dropped, because the node may not pass it on", correct: true, explain: "That's why the load balancer checks the nodes and only sends to those with a Pod. In return there is no detour, and the client's address can be kept." },
+      { text: "It is passed on to a node that has one of the Pods", explain: "That's how <code>Cluster</code> works, the default." },
+      { text: "It waits until a Pod of the Service has been started there", explain: "A Service starts no Pods, and the scheduler knows nothing of the request." },
+      { text: "It is answered by the node, with a reference to another one", explain: "On this level there is no answer that sends a client elsewhere." },
+    ] },
+    { tag: "why", prompt: "With the default <code>externalTrafficPolicy: Cluster</code>, all the visitors in the app's log have the IP of a node. Why does the node write in its own address?", options: [
+      { text: "So that the answer comes back through it, and the client recognizes it", correct: true, explain: "If a Pod on another node answered directly, the client would get a reply from an address it never called." },
+      { text: "So that the visitors stay anonymous, because the law often asks for this", explain: "A side effect at most. It is about the way back." },
+      { text: "So that the Pod believes the request came from inside, and lets it through", explain: "A Pod makes no such distinction by itself." },
+      { text: "So that the requests can be counted for each node, and spread evenly", explain: "Nobody counts. The Pod is chosen at random, whatever the sender." },
+    ] },
+    { tag: "how", prompt: "You want to look at the page of an internal app (type <code>ClusterIP</code>) on your computer, just once. What is the quickest way?", options: [
+      { text: "<code>kubectl port-forward svc/shop 8080:80</code>, and then <code>localhost:8080</code>", correct: true, explain: "A tunnel through the API server to one Pod. It works with every type and ends with Ctrl+C." },
+      { text: "The ClusterIP from <code>kubectl get svc</code>, straight into the browser", explain: "It is only valid in the cluster. From your computer it leads nowhere." },
+      { text: "Change the type to <code>LoadBalancer</code>, look, and change it back", explain: "It would work in a cloud, but you would open an internal app to the internet for it." },
+      { text: "<code>kubectl exec</code> into the Pod, and start the browser there", explain: "Containers have no screen, and usually no browser." },
+    ] },
+    { tag: "notfor", prompt: "An app keeps shopping carts in the memory of its Pods. With <code>sessionAffinity: ClientIP</code> each customer always lands on the same Pod. Why is that <b>not</b> a lasting solution?", options: [
+      { text: "The carts still vanish with their Pod, at the latest in the next update", correct: true, explain: "And all the customers behind one common address (an office, a mobile network) land on one Pod. Keep the carts in a store outside: then any Pod can serve anybody." },
+      { text: "The carts are sent to all the Pods, and so they take up too much memory", explain: "Nothing is copied. Each cart is in one Pod only, and that is the trouble." },
+      { text: "The setting only works with cookies, and many browsers block those", explain: "A Service sees no cookies, just IP addresses. Cookies are a matter for Ingress controllers." },
+      { text: "The setting only holds inside the cluster, and customers come from outside", explain: "It also holds for traffic from outside. But the address it sees may be that of a proxy." },
+    ] },
+    { tag: "what", prompt: "Two Services, <code>shop-old</code> and <code>shop-new</code>, have the same selector. What happens?", options: [
+      { text: "Both work side by side and lead to the same Pods", correct: true, explain: "Each has its own ClusterIP, its own list, its own load balancer. That's useful, for example while clients are moving from one name to another." },
+      { text: "The second one is refused, because the Pods are already taken", explain: "A Service doesn't own its Pods. It only looks at their labels." },
+      { text: "Each one gets half of the Pods, so that none is used twice", explain: "Nothing is divided. Both lists contain all the matching Pods." },
+      { text: "The second one replaces the first, because the selector is the key", explain: "Kind, Namespace and name identify an object. The selector may be repeated." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl delete svc shop</code> was a mistake. The ten Pods of the Deployment had been in use. What is gone, and what do you do?", options: [
+      { text: "The Service with its list and its address: apply the file again, the Pods are still there", correct: true, explain: "Only the labels connect the two. The EndpointSlice names the Service as its owner and was cleaned up with it (so was the older Endpoints object). The new ClusterIP is another one, and the external address may be, too." },
+      { text: "The Service with all its Pods: apply the Deployment and the Service again", explain: "Deleting a Service doesn't touch any Pods. <code>kubectl get pods</code> shows all ten." },
+      { text: "Only the external address: it will be back as soon as the cloud reacts", explain: "No object, no address. Nobody will bring it back by himself." },
+      { text: "Only the name in the DNS: clients can go on using the ClusterIP", explain: "The rules for the ClusterIP are deleted on every node too." },
+    ] },
+    { tag: "scenario", prompt: "On a cloud cluster a new Service has had <code>EXTERNAL-IP &lt;pending&gt;</code> for 20 minutes. Inside the cluster it works well. Where do you look?", options: [
+      { text: "In the events of <code>kubectl describe svc</code>, where the cloud controller reports", correct: true, explain: "A quota has been used up or rights are missing, for example. Kubernetes only <i>asks</i> for a load balancer, and somebody has to deliver it." },
+      { text: "In the EndpointSlice, where the Pods for the load balancer are missing", explain: "It works from inside, so the list is filled." },
+      { text: "In the log of the app, where the attempts of the load balancer arrive", explain: "There is no load balancer yet that could try anything." },
+      { text: "In the file, where <code>targetPort</code> probably has the wrong number", explain: "Then there would be an address, but no answer. And inside it wouldn't work either." },
+    ] },
+    { tag: "scenario", prompt: "An app needs the real IP of its visitors, for a limit per address. You set <code>externalTrafficPolicy: Local</code>. On the first cloud it works, on your kind cluster the app still sees the same address for everybody. Why? What does <code>Local</code> do for sure, what not, and how does the app get the address in the second case?",
+      hint: "Who has the packet in hand <b>before</b> it reaches the node? Does this somebody pass on the connection, or does he open a new one?",
+      reveal: "<b>What <code>Local</code> does for sure:</b> the node no longer passes requests on to other nodes, so it doesn't have to write in its own address. The sender arrives in the Pod as it came to the node.<br><br><b>What it can't do:</b> undo what happened before that. There are two kinds of load balancers. The first passes the packets through: the client's address is kept. The second ends the connection and opens one of its own: then the sender is the load balancer. On kind it is an Envoy container of this second kind.<br><br><b>In the second case</b> the proxy has to pass on the address in another way: in the HTTP header <code>X-Forwarded-For</code>, or with the PROXY protocol. The app must read it there, and should only trust it if it comes from its own load balancer.<br><br>And mind: with <code>Local</code> only nodes with a Pod of the app get traffic. So spread the Pods evenly." },
+  ]);
 </script>
 </body>
 </html>

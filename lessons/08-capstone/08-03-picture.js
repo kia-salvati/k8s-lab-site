@@ -59,7 +59,7 @@ K8sLab.onePicture.define("08-03", {
     "<b>Issue.</b> cert-manager turns a Certificate into the Secret links-tls.",
     { tag: "fix", html: "<b>HTTPS.</b> A listener on 443 reads the Secret; port 80 redirects." },
     { tag: "problem", html: "<b>Load.</b> Two API Pods at 180 % of their CPU request." },
-    { tag: "fix", html: "<b>Scale.</b> The HPA goes 2 → 4 → 6 and back." },
+    { tag: "fix", html: "<b>Scale.</b> The HPA goes 2 → 6 and back." },
     { tag: "problem", html: "<b>Drain.</b> Both API Pods are evicted at once: 503." },
     { tag: "fix", html: "<b>Budget.</b> A PDB makes the drain evict one at a time." },
     "<b>Rollout.</b> A new version under traffic: 214 requests, 214 × 200.",

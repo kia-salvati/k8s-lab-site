@@ -31,7 +31,7 @@ K8sLab.onePicture.define("01-06", {
       { label: "What breaks", tone: "fail", wrap: 46, lines: [
         { n: 11, text: "Wrong current context: your delete or apply lands in the other cluster. kubectl does not ask." },
         { n: 12, text: "Fix: kubectl config current-context before you change anything; --context NAME on risky commands." },
-        "A context that names a missing cluster or user fails only when you use it: \"… was not found for context …\".",
+        "A context that names a missing cluster or user fails only when you use it: kubectl then tries localhost:8080.",
         "kubectl more than 1 minor version from the cluster: outside the supported skew.",
         "A kubeconfig from a stranger can run programs on your machine (exec). Read it first.",
       ] },

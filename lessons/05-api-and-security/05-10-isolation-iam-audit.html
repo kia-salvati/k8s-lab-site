@@ -47,6 +47,33 @@
   <p class="lede">Three questions close the module. <b>How far apart</b> are two workloads that share a cluster, and when is that not far enough? <b>Who</b> gets in, and how does access disappear when a person leaves? And when something does go wrong, <b>what record</b> lets you see it and prove it?
     You answer the last one for real: you switch on the API server's audit log in kind and find your own Secret read, your own <code>exec</code> and your own privileged Pod in it.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Decide how far apart two workloads must be: Namespace, own nodes, sandbox, own cluster</li>
+      <li>Explain why a breakout on a node goes past Namespaces, RBAC and quotas</li>
+      <li>Say how a person's access begins and ends, without a change in the cluster</li>
+      <li>Give a Pod access to a cloud service without a stored key</li>
+      <li>Read an audit policy, and predict what is recorded for a given request</li>
+      <li>Find three events in an audit log: a Secret read, an exec, a privileged Pod</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-06-stride-spoofing-tampering.html#repudiation">05-06</a> an audit event, field by field; a store outside</li>
+      <li><a href="05-01-api-request-authn.html#oidc">05-01</a> login through an identity provider; <a href="05-01-api-request-authn.html#client-certs">certificates</a> that can't be taken back</li>
+      <li><a href="05-02-rbac.html#roles">05-02</a> bindings to groups</li>
+      <li><a href="05-08-pod-security.html#protecting-pods">05-08</a> the walls around a container</li>
+      <li><a href="../04-state-and-config/04-04-secrets.html#base64">04-04</a> why base64 in a log is a leak</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-multi-tenancy">multi-tenancy</a>: several teams or customers share a cluster, softly or with a hard border</li>
+      <li><a href="../glossary.html#term-runtimeclass">RuntimeClass</a>: the Pod chooses with which runtime it is started</li>
+      <li><a href="../glossary.html#term-sandboxed-runtime">sandboxed runtime</a>: a kernel of its own between container and node (gVisor, Kata)</li>
+      <li><a href="../glossary.html#term-iam">IAM</a>: who somebody is and what he may do, for a whole company</li>
+      <li><a href="#iam">workload identity</a>: a Pod gets short-lived cloud access through its ServiceAccount</li>
+      <li><a href="../glossary.html#term-audit-log">audit log</a>: one line for each request to the API server</li>
+      <li><a href="#audit-policy">audit level</a>: how much of a request is written down</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods of two teams</span>
     <span class="chip c-spec">desired state: a policy, a RuntimeClass you choose</span>
@@ -472,13 +499,13 @@
   <!-- ─────────────────────────────── 8 -->
   <h2 id="questions">8. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>When is a Namespace enough?</h4><p>When the tenants trust each other and you want order: names, quotas, permissions. Add NetworkPolicy and Pod Security and you have good soft multi-tenancy. When one tenant might attack another: not enough.</p></div>
-    <div class="card"><h4>How do I choose between sandbox, nodes and clusters?</h4><p>By what a breakout would cost. Different teams of one company: Namespaces. Code you did not write (customer plugins, CI jobs from forks): a sandboxed RuntimeClass or dedicated nodes. Different customers' data, or regulation: separate clusters.</p></div>
-    <div class="card"><h4>Why not log everything at RequestResponse?</h4><p>Volume (each <code>list</code> response can be megabytes), cost, API server memory, and leaks: bodies contain Secrets and tokens. Record bodies only where the body is the evidence.</p></div>
-    <div class="card"><h4>Where does the audit log end up?</h4><p>On the control plane node first. Someone who takes over that node can edit it, so ship it away at once: the webhook backend, or an agent that tails the file (lesson <a href="05-06-stride-spoofing-tampering.html">05-06</a>'s DaemonSet).</p></div>
     <div class="card"><h4>Does auditing slow the API server?</h4><p>A little, and it uses memory per request. Dropping noise with <code>None</code> rules and <code>omitStages</code> keeps the cost small.</p></div>
     <div class="card"><h4>What is the audit log NOT?</h4><p>Not a debugger for apps, not a record of what ran inside a container, not tamper-proof by itself, and not retroactive.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── cheat sheet -->
   <h2 id="cheat-sheet">Cheat sheet</h2>
@@ -895,6 +922,91 @@ ${S("sys", "tenants that must be strongly separated: one cluster each")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "Two teams have a Namespace each, with clean RBAC rules and quotas. A Pod of team B uses a hole in the kernel and becomes root on the node. Why is team A affected?", options: [
+      { text: "Both share the node's kernel; on the node there are no Namespaces of the API", correct: true, explain: "RBAC and quotas are checked by the API server, and nobody asks it here. A Namespace brings order into the API; on the node all Pods run side by side." },
+      { text: "Both share the ServiceAccount <code>default</code>, and so also the rights of the other", explain: "Each Namespace has a <code>default</code> of its own. And this attack doesn't need any rights in the API." },
+      { text: "Both share the quota of the node, and team B has now used up team A's part", explain: "Quotas belong to Namespaces, not to nodes. And it isn't about too little CPU here, but about access to foreign data." },
+      { text: "Both share the images on the node, and team B's image has replaced team A's", explain: "An image is found by its digest, so another one can't take its place by itself. Root on the node doesn't need that: it reads the memory and files of team A's Pods there." },
+    ] },
+    { tag: "scenario", prompt: "A company runs a platform on which customers upload code of their own; each customer's data must stay safe from the others. The plan: one cluster, one Namespace per customer. What do you say?", options: [
+      { text: "Not enough: with strangers' code and data, each customer needs a cluster of his own", correct: true, explain: "If the tenants may be enemies, one kernel, one etcd and one control plane for all is too much in common. A sandbox or nodes of their own raise the wall, but they don't separate everything." },
+      { text: "Enough, if each Namespace also gets a quota, a NetworkPolicy and Pod Security", explain: "That is good for teams who trust each other, and it makes a breakout harder. But one hole in the shared kernel goes past all three." },
+      { text: "Enough, if every customer gets rights in his own Namespace and nowhere else", explain: "These rights hold in the API. The uploaded code runs on the node." },
+      { text: "Not enough: each customer also needs a separate Namespace for every app", explain: "More Namespaces give more order, but not one more wall." },
+    ] },
+    { tag: "how", prompt: "A few Pods with special rights are to run on one node only, and nothing else is to run there. What do you need?", options: [
+      { text: "A taint on the node, and in the Pods a toleration <b>and</b> a node selector", correct: true, explain: "The taint keeps all others away. The toleration only lets these Pods in; the selector makes sure that they really go there and nowhere else." },
+      { text: "A taint on the node, and in the Pods a toleration that fits this taint", explain: "The others stay away. But a toleration is a permission, not a wish: these Pods may still land on any other node." },
+      { text: "A label on the node, and in the Pods a node selector for it", explain: "These Pods then go there, but so may everybody else." },
+      { text: "A Namespace for these Pods, and a quota that names this node", explain: "A quota counts objects and resources of a Namespace. It can't name a node." },
+    ] },
+    { tag: "what", prompt: "A Pod gets <code>runtimeClassName: gvisor</code>. What is different from a normal container?", options: [
+      { text: "Its system calls end in a kernel of its own, and only a few reach the node's", correct: true, explain: "So a hole in the node's kernel is hard to reach. gVisor does that with a program, Kata Containers with a small virtual machine. The runtime must be installed on the node; the RuntimeClass only names it." },
+      { text: "Its network packets go through a filter, and only a few reach other Pods", explain: "A NetworkPolicy does that. The runtime changes what stands between container and kernel." },
+      { text: "Its image is unpacked and scanned at the start, and only then executed", explain: "Scanning belongs in the pipeline. A runtime starts what it gets." },
+      { text: "Its requests to the API server are checked by a second authorizer as well", explain: "A RuntimeClass has nothing to do with the API. The rights stay the same." },
+    ] },
+    { tag: "where", prompt: "A firewall stands between two nodes, and it is to forbid that Pod A talks to Pod B. It only ever sees the addresses of the nodes. Why?", options: [
+      { text: "The network plugin wraps the Pods' packets in packets from node to node", correct: true, explain: "That is an overlay (VXLAN, for example). A firewall that can't look inside sees only the outer addresses. With a BGP plugin, the packets travel with the Pods' own ones." },
+      { text: "The Pods have no addresses of their own, but use the one of their node", explain: "Each Pod has one. Only with <code>hostNetwork: true</code> does it use the node's." },
+      { text: "The Pods talk through the API server, which stands between the two nodes", explain: "The API server passes on no traffic between Pods." },
+      { text: "The Pods' addresses change so quickly that the firewall can't follow", explain: "They do change, and that makes fixed rules difficult. But here it doesn't see them at all." },
+    ] },
+    { tag: "scenario", prompt: "An employee leaves the company today. HR deletes his account in the company directory. A week later he still gets into the cluster. How was his access most likely set up?", options: [
+      { text: "With a client certificate signed by the cluster's CA, valid for another few months", correct: true, explain: "A certificate can't be taken back, and the cluster never asks the directory about it. If people log in through the identity provider, with short tokens, the account's end is also the end here. Until then: delete the bindings to his name." },
+      { text: "With an OIDC login, whose tokens the cluster renews by itself hour after hour", explain: "Kubernetes renews nothing here: a new token comes from the provider, and it no longer knows him." },
+      { text: "With a RoleBinding to his group, which still exists after he has left", explain: "The binding may stay, that is even the idea. But to be in the group, he would have to log in, and that no longer works." },
+      { text: "With a password in the cluster, which only an admin there can delete", explain: "Kubernetes keeps no passwords and no accounts of people." },
+    ] },
+    { tag: "why", prompt: "A Pod has to read files from a cloud storage. So far the key lies in a Secret. Why is workload identity better?", options: [
+      { text: "There is no lasting key any more: the Pod shows its token and gets a short access", correct: true, explain: "The cloud checks the signed token of the ServiceAccount and gives out access data that soon ends. A key in a Secret could be copied, never ends, and is the same for all copies of the app." },
+      { text: "There is no Secret any more: the key now lies in the image, and it is encrypted", explain: "Then anybody who can pull the image would have it, and the way to decrypt it would have to be in there too." },
+      { text: "There is no login any more: the cloud trusts every request from this cluster", explain: "That would open the storage for every Pod. What counts is <i>which</i> ServiceAccount asks." },
+      { text: "There is no limit any more: the Pod gets the rights of the cluster's admin", explain: "On the contrary: the ServiceAccount is tied to a role in the cloud, and that should be as narrow as possible." },
+    ] },
+    { tag: "how", prompt: "You read a Secret with <code>kubectl get secret db-pass -o yaml</code>. The audit policy has only one rule: <code>- level: RequestResponse</code>. What does the log contain?", options: [
+      { text: "The password in base64: the answer to your request is written down as well", correct: true, explain: "So the log that is meant to find leaks becomes one itself. For Secrets, ConfigMaps and tokens: <code>Metadata</code>, and that above any broader rule. Compare the levels <a href='#audit-policy'>here</a>." },
+      { text: "Who read which Secret, but not its value: Secrets are left out by themselves", explain: "That is what <code>Metadata</code> does. The API server makes no exception by itself." },
+      { text: "Only that a request came: with one single rule, the level counts only for the first", explain: "A rule without filters holds for every request." },
+      { text: "Nothing: reading isn't recorded, only requests that change something", explain: "Reads are recorded like all others, if a rule says so." },
+    ] },
+    { tag: "how", prompt: "An audit policy begins like this: <pre class='code'>rules:\n- level: Metadata\n- level: None\n  nonResourceURLs: [\"/healthz*\", \"/readyz*\"]\n- level: Request\n  verbs: [\"create\"]\n  resources: [{ group: \"\", resources: [\"pods\"] }]</pre> What is recorded when somebody creates a privileged Pod?", options: [
+      { text: "Who has created a Pod, but not that it is privileged: the topmost rule wins", correct: true, explain: "It has no filter, so it fits everything, and the rules below are never reached. The special ones belong at the top, the general one at the end. As it is, the log also fills up with health checks." },
+      { text: "The whole Pod with <code>privileged: true</code>: the rule that fits best wins", explain: "The rules aren't compared with each other. They are read from top to bottom, and the topmost one that fits decides." },
+      { text: "The whole Pod with <code>privileged: true</code>: all rules that fit are added up", explain: "That is how it works in RBAC. Here exactly one rule decides." },
+      { text: "Nothing: a rule with the level <code>None</code> switches the recording off for all", explain: "<code>None</code> only holds for the requests that fit its filter: the health checks." },
+    ] },
+    { tag: "where", prompt: "Which of these events would <b>not</b> be found in the API server's audit log, however good the policy is?", options: [
+      { text: "Somebody logs in to a node over SSH and changes a file there", correct: true, explain: "That goes past the API. So record SSH sessions and changed files on the node itself, and allow such logins only for what can't be done in another way." },
+      { text: "Somebody opens a shell in a Pod with <code>kubectl exec</code>", explain: "It is in there, as <code>pods/exec</code>, with name, Pod and the command. Only what he then types isn't." },
+      { text: "Somebody tries to delete a Namespace and gets a 403", explain: "Refused requests are recorded as well, with their result. They are often the more interesting ones." },
+      { text: "A controller changes a Deployment in the middle of the night", explain: "Every request goes through the same door, whether from a person or a program." },
+    ] },
+    { tag: "how", prompt: "A node behaves strangely. You suspect that somebody changed a security setting on it in the last few months. What would show you <b>which</b> one?", options: [
+      { text: "Two reports of a CIS check such as <code>kube-bench</code>, an old one and a new one", correct: true, explain: "The tool goes through a list of known safe settings. One report says how things stand today, and the comparison says what has changed. So run it when a node is created, and keep the result." },
+      { text: "The audit log of the API server, with all the requests that concern this node", explain: "The settings of a node are in files on its disk. Whoever changes them there doesn't send a request to the API." },
+      { text: "The Kubernetes events of this node, sorted by the time at which they were written", explain: "They are deleted after about an hour, and they tell of Pods and the state of the node, not of changed files." },
+      { text: "The logs of all the Pods on this node, from the first day up to the present one", explain: "They hold what the apps have printed. And the logs of a deleted Pod are gone, unless you have shipped them." },
+    ] },
+    { tag: "scenario", prompt: "At 3 a.m. an alert: \"a human user has opened a shell in a production Pod\". Nobody on call knows anything about it. What do you do with the Pod?", options: [
+      { text: "Save its state and its logs first, then replace it, since it may have been changed", correct: true, explain: "What is in the container and in its memory is gone when the Pod is deleted, and its logs too. A copy of the running container (a checkpoint) keeps the evidence. The audit log shows who it was and what he did next." },
+      { text: "Delete it at once, since a new one is clean, and the case is closed", explain: "The new one is clean, but you know nothing: who was it, what did he take, does he still have access?" },
+      { text: "Leave it as it is, since the shell is closed again and the app works", explain: "He may have left something behind or changed the app. After a foreign shell, nobody can trust this container any more." },
+      { text: "Restart its container, since that sets back all changes and still keeps the logs", explain: "The changes would be gone, but so would the evidence. And the way he came in stays open." },
+    ] },
+    { tag: "notfor", prompt: "An old app is to move into the cluster and also get TLS at last. The team wants to do both in one step. What speaks against it?", options: [
+      { text: "If it fails afterwards, nobody knows whether it was the move or the new setting", correct: true, explain: "One change at a time: first move it as it is, then make it safer, and begin with small apps that nobody depends on. It is a rule for the order, not against TLS." },
+      { text: "If it runs in the cluster, it no longer needs TLS, since Pods are protected there", explain: "The Pod network is open by default, and nothing on it is encrypted by itself." },
+      { text: "If it is to get TLS, that has to happen before the move, or not at all", explain: "Afterwards works just as well, and there one can go step by step: first one side, then both." },
+      { text: "If it is old, it shouldn't move at all, since Kubernetes needs new apps", explain: "Many old apps run well in containers. Before the move you write down how safe they are today." },
+    ] },
+    { tag: "scenario", prompt: "Tomorrow a cluster goes into production. So far: one shared admin kubeconfig for six people, no audit log, two teams in two Namespaces. You can still change <b>two</b> things today. Which ones, and why? What do you write on the list for the coming weeks?",
+      hint: "If something happens in the first week: which question couldn't you ever answer afterwards? And which of the gaps can still be closed later without loss?",
+      reveal: "<b>Today, 1: the audit log.</b> It can't be switched on for the past. A policy file and a path on the API server are enough to begin with: <code>Metadata</code> for Secrets, <code>Request</code> for Pods and RBAC, <code>None</code> for the noise, at the end a general rule. And send the lines away from the node.<br><br><b>Today, 2: a login for each person.</b> With the shared file, the log would always say <code>kubernetes-admin</code>, and that answers no \"who\". Best through the company's identity provider, with bindings to groups. If that isn't possible by tomorrow: six certificates with short lives, each with a name of its own. The old file is locked away for emergencies.<br><br><b>Why not the isolation?</b> Two teams of one company that trust each other: for them, Namespaces are fine as a start.<br><br><b>For the list:</b> quotas and NetworkPolicies for both teams, Pod Security at least at <code>baseline</code>, alerts (a person creates a privileged Pod, a person opens a shell, attempts from the internet), a run of <code>kube-bench</code> and keep the report, a second factor for the admins." },
+  ]);
 </script>
 </body>
 </html>

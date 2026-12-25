@@ -43,6 +43,30 @@
   <p class="lede">Eight modules of parts. Now one whole machine. In this module you take a real open-source app with four tiers, design how it runs on Kubernetes, build it on kind, put TLS and autoscaling in front of it, and (optionally) ship it to a cloud.
     This lesson is the paper part: <b>what does the app need, and which Kubernetes object answers each need?</b> No YAML is applied until the design passes a review.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Turn the needs of an app into Kubernetes objects, one object per need</li>
+      <li>Decide for each tier: Deployment or StatefulSet, volume or none, one Pod or several</li>
+      <li>Add up the requests at full size, and compare the sum with nodes and quota</li>
+      <li>Go through a design with a checklist and find its weak spots</li>
+      <li>Say openly what the design doesn't cover</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-08-rolling-updates.html">02-08</a> Deployments and rolling updates</li>
+      <li><a href="../04-state-and-config/04-05-statefulset-theory.html">04-05</a> StatefulSets and their claims</li>
+      <li><a href="../07-beyond-the-book/07-02-resources-qos.html#requests-limits">07-02</a> requests, limits, quota and LimitRange</li>
+      <li><a href="../07-beyond-the-book/07-03-autoscaling.html#hpa">07-03</a> the HPA and its maximum</li>
+      <li><a href="../07-beyond-the-book/07-07-networkpolicy.html#defaults">07-07</a> default-deny and allow rules</li>
+      <li><a href="../07-beyond-the-book/07-13-node-maintenance.html#pdb">07-13</a> PodDisruptionBudget</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="#object-map">object map</a>: each need of the app, with the object that answers it</li>
+      <li><a href="#capacity">surge Pod</a>: the extra Pod that a rolling update starts before it stops an old one</li>
+      <li><a href="#review">design review</a>: a checklist that you go through on paper, before anything is applied</li>
+      <li><a href="#hands-on">guard rails</a>: labels, defaults and quota of a Namespace that stop mistakes</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the Pods of the four tiers</span>
     <span class="chip c-spec">desired state: the objects and numbers you decide on</span>
@@ -209,16 +233,16 @@
   <h2 id="questions">8. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How do I find an app's needs?</h4><p>Read its container docs for five things: ports, environment variables, where it writes, how it reports health, and which user it runs as. Every row of the object map came from one of those.</p></div>
-    <div class="card"><h4>Why a StatefulSet for one database Pod?</h4><p>For the <code>volumeClaimTemplates</code> and the stable name <code>db-0</code>: the Pod always gets the same claim back. A Deployment with one PVC also works until a rolling update starts a second Pod that wants the same ReadWriteOnce disk (<a href="../04-state-and-config/04-05-statefulset-theory.html#compare">04-05</a>).</p></div>
-    <div class="card"><h4>Why is Redis a Deployment with no volume?</h4><p>Its content is a cache and short-lived locks. After a restart the API fills it again. A volume would add a disk to pay for and nothing to gain. Decide per tier: "what do I lose if this disk is empty tomorrow?"</p></div>
     <div class="card"><h4>Where do the numbers come from?</h4><p>First from the app's docs and similar apps, then from measuring. Requests are a promise to the scheduler: too low and nodes overfill, too high and you pay for air.</p></div>
-    <div class="card"><h4>Why two Namespaces and not two clusters?</h4><p>For learning, one cluster is enough. A Namespace is a soft wall (<a href="../02-workloads/02-05-namespaces.html#soft-hard">02-05</a>): fine between your own dev and prod, not between teams that do not trust each other.</p></div>
-    <div class="card"><h4>What does the HPA change in the plan?</h4><p>Every sum must be done at <code>maxReplicas</code>. A quota that fits 2 API Pods and rejects the sixth turns the autoscaler into a silent no-op.</p></div>
   </div>
   <div class="callout">
     <strong>What this design is NOT</strong>
     Not highly available for data: one PostgreSQL Pod on one disk. If its node dies, the app is down until the Pod is back; if the disk dies, the data is gone. A real service adds <b>backups</b> (a CronJob with <code>pg_dump</code> to object storage) and usually a replicated database run by an operator, or the cloud's managed database. Not multi-zone. Not monitored beyond <code>kubectl</code> (<a href="../07-beyond-the-book/07-10-observability.html">07-10</a>). Saying what a design does not cover is part of the design.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 8. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 9 -->
   <h2 id="hands-on">9. Hands-on: the Namespace with its guard rails</h2>
@@ -590,6 +614,79 @@ ${S("ok", "web → db: timed out")}   ${S("sys", "# only the API reaches the dat
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "how", prompt: "You are to bring a program to Kubernetes that you've never seen before. What do you begin with?", options: [
+      { text: "With its documentation: ports, settings, where it writes, its health check, its user", correct: true, explain: "These five answers decide nearly every line of the object map. The choice of the objects comes after them." },
+      { text: "With a list of the object kinds, going through what each could be used for", explain: "Then you get objects that nobody needs. Each one has to answer a need that you can say in one sentence." },
+      { text: "With a Deployment and one replica, and add the rest when something goes wrong", explain: "Kubernetes accepts that without a word. You then find the weak spots at night, and not on paper." },
+      { text: "With the YAML of another app that has the same number of tiers", explain: "Tiers with the same names can have quite different needs, for example in what they write to disk." },
+    ] },
+    { tag: "why", prompt: "Why does the cache only come into the design at the moment when the API gets a second Pod?", options: [
+      { text: "Each API Pod had its locks and cache for itself; two need a shared place", correct: true, explain: "Otherwise both might do the same work at the same time, and each would have another view. So a decision about availability brings a new tier along." },
+      { text: "One API Pod is fast enough, and with two of them the database gets slower", explain: "It also gets some relief, but that isn't the reason. It is about two Pods having to agree with each other." },
+      { text: "One API Pod can use the volume of the database, and two of them can't", explain: "The API never uses that volume. It talks to the database over the network." },
+      { text: "A Service only accepts two Pods if they have a common store behind them", explain: "A Service knows nothing about the data of its Pods. It divides the requests." },
+    ] },
+    { tag: "where", prompt: "The database has one Pod. A colleague suggests a Deployment with a PersistentVolumeClaim: \"It is the same with one Pod.\" When does the difference show?", options: [
+      { text: "At the next rolling update: a second Pod starts and wants the same disk", correct: true, explain: "The StatefulSet stops the old one first, then <code>db-0</code> comes back with its claim <code>data-db-0</code>. With a Deployment, the new Pod waits for the old one, or both have the same data files open." },
+      { text: "At the next crash: a Deployment starts the Pod with an empty disk", explain: "With a claim, the disk stays in a Deployment too. This works in both cases." },
+      { text: "At the first backup: only a StatefulSet can be backed up by a CronJob", explain: "A backup goes through the network to the database, whatever controller it has." },
+      { text: "Never: with one Pod, both of them do the same in all situations", explain: "They do as long as nothing is changed. But updates are part of everyday life." },
+    ] },
+    { tag: "what", prompt: "Redis gets a Deployment without a volume in this design. By which question was that decided?", options: [
+      { text: "\"What do I lose if this disk is empty tomorrow?\" Here: only a little speed", correct: true, explain: "The API fills the cache again. So a volume would only cost money. Ask it for each tier. If Redis were a queue with orders, the answer would be another one." },
+      { text: "\"How large does the data get?\" Here: at most 64 MB, too little for a volume", explain: "Volumes may be small. If the data mattered, 1 MB would be reason enough." },
+      { text: "\"Can the program write to disk?\" Here: no, Redis keeps everything in memory", explain: "It can write to disk as well. The question is whether you need what is there." },
+      { text: "\"How many Pods are there?\" Here: one, and a volume needs at least two", explain: "The database has one Pod too, and a volume." },
+    ] },
+    { tag: "how", prompt: "Production: web 2 × 25m, API up to 6 × 200m, db 250m, cache 50m. The quota on <code>requests.cpu</code> is 2 CPUs. Somebody raises the HPA's maximum to 8. What happens at the peak?", options: [
+      { text: "8 Pods fit with 1950m, but an update then hangs: the surge Pod is missing 150m", correct: true, explain: "50 + 1600 + 250 + 50 = 1950m, and with one more API Pod 2150m. The quota refuses it, and with <code>maxUnavailable: 0</code> no old one may go. So always add up at the maximum, <i>plus</i> one. Try it in <a href='#capacity'>the panel</a>." },
+      { text: "8 Pods don't fit: already the eighth goes over the 2 CPUs", explain: "Without the surge Pod it stays just below, at 1950m. That is why nobody notices at first." },
+      { text: "8 Pods fit, and an update too: the quota only counts Pods that are Ready", explain: "It counts all Pods that haven't ended yet, from the moment of creation." },
+      { text: "8 Pods fit, and an update too: 1950m plus 25m for web are below 2 CPUs", explain: "An update of <i>web</i> would work. An update of the API needs 200m more." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get deployment api</code> has been showing <code>4/6</code> for minutes. <code>kubectl get pods</code> lists four Pods, all <code>Running</code>, none <code>Pending</code>. Where is the reason?", options: [
+      { text: "In the events of the ReplicaSet: a quota has refused the two Pods", correct: true, explain: "They were never created, so there's no Pod you could describe. The HPA too is powerless then: its number stands there, but nothing follows." },
+      { text: "In the events of the four Pods: they are too busy to allow any more", explain: "Running Pods have no influence on whether new ones are created." },
+      { text: "In the events of the nodes: they have no more room for two Pods", explain: "Then the two would exist and would be <code>Pending</code>." },
+      { text: "In the log of the API: two of the Pods ended again after the start", explain: "Then they'd be in the list, with a status such as <code>CrashLoopBackOff</code>." },
+    ] },
+    { tag: "where", prompt: "Two administrators drain two nodes at the same moment, and the only two API Pods are running on just these two. Which object of the design sees to it that one of them stays for now?", options: [
+      { text: "The PodDisruptionBudget: it refuses the second eviction for the moment", correct: true, explain: "The second drain waits until a replacement is Ready. That is need R11 in <a href='#object-map'>the object map</a>, and none of the other objects answers it." },
+      { text: "The HorizontalPodAutoscaler: it keeps the number of Pods at two or more", explain: "It sets the wanted number. It doesn't prevent anybody from removing both Pods, and the replacements need time to start." },
+      { text: "The spread rule: it has put the two Pods on two different nodes", explain: "That helps if one node goes. Here both go at once, and the rule only counts when Pods are placed." },
+      { text: "The Deployment: with <code>maxUnavailable: 0</code> it stops no Pod too early", explain: "This holds for its own rolling updates. A drain doesn't ask the Deployment." },
+    ] },
+    { tag: "why", prompt: "Section 7 finds a danger: <code>WEB_WORKER_NUM</code> isn't set, and the API runs on a node with 16 CPUs. The limit of the container is 512Mi. What is the danger?", options: [
+      { text: "The program starts 16 workers, and together they need more than the limit allows", correct: true, explain: "It sees the CPUs of the <i>node</i>, not its request. Under load it is ended with <code>OOMKilled</code>. The design sets the number to 2. This is a question for each program that adapts itself to the machine." },
+      { text: "The program uses all of the 16 CPUs, and so the other Pods get none any more", explain: "The requests of the others protect their share. The memory is the problem here." },
+      { text: "The program reads its limit and starts with only one single worker", explain: "It doesn't look at the limit. That is just what goes wrong." },
+      { text: "The program is refused by the quota, since 16 workers are 16 CPUs", explain: "The quota looks at the requests in the YAML. It doesn't know the workers in the container." },
+    ] },
+    { tag: "scenario", prompt: "A colleague fills in the API key in the configuration of the web client, \"so that nobody has to type it in\". The client is a page that runs in the browser. What do you say?", options: [
+      { text: "Then every visitor has the key: the browser has to load the file to read it", correct: true, explain: "What is sent to the browser is public, also if it comes from a Secret. In the design each user enters the key himself, and it stays in his browser." },
+      { text: "That is fine, if the key is in a Secret and gets into the Pod as a file", explain: "A Secret protects it in the cluster. After that, the web server hands it out to everybody." },
+      { text: "That is fine, if the page can only be reached over HTTPS", explain: "HTTPS protects it on the way. At the destination the visitor reads it." },
+      { text: "Then the key has to be changed with each new Pod, as the page is new", explain: "The key belongs to the API and doesn't depend on the Pods of the client." },
+    ] },
+    { tag: "notfor", prompt: "Which weak spot does this design <b>still</b> have, even if all points of the checklist are met?", options: [
+      { text: "If the database's disk breaks, all short links are gone", correct: true, explain: "One Pod, one disk, no backup. The first addition would be a CronJob with <code>pg_dump</code> to a store outside, then a replicated or a managed database. Saying this openly is part of the design." },
+      { text: "If a node is emptied for maintenance, all short links are unreachable", explain: "Two API Pods on different nodes and a budget see to it that one remains. (The database may pause for a moment if its node is the one.)" },
+      { text: "If a stranger's Pod runs in the cluster, it can read from the database", explain: "The default-deny and the rule \"only api to db\" stop this." },
+      { text: "If a container is taken over, the attacker has rights on the Kubernetes API", explain: "No Pod gets a token, and the ServiceAccounts have no roles." },
+    ] },
+    { tag: "why", prompt: "Dev and prod are in two Namespaces of the same cluster. The Deployment is called <code>api</code> in both, and <code>DB_HOST</code> is <code>db</code> in both. Why doesn't dev write into the database of prod?", options: [
+      { text: "A short name is completed with the Pod's own Namespace, so <code>db</code> means its own", correct: true, explain: "So both environments can use the same files. A Namespace is a soft wall, though: enough between your own dev and prod, not between teams that don't trust each other." },
+      { text: "A Service can only be reached from its own Namespace", explain: "It can be reached from the whole cluster, for example as <code>db.links-prod</code>. Only a NetworkPolicy closes that." },
+      { text: "The label <code>env</code> on the Namespaces keeps the traffic of the two apart", explain: "Labels do nothing by themselves. A policy could use it." },
+      { text: "The names differ after all: Kustomize puts <code>dev-</code> in front of each", explain: "In this design the names are the same in both. Only the Namespace differs." },
+    ] },
+    { tag: "scenario", prompt: "Here is somebody else's design for a small shop. Find at least five weak spots, and name the object or field that repairs each one. <pre class='code'>web:   Deployment, 1 replica, image shop-web:latest\napi:   Deployment, 3 replicas, HPA 3…12, no requests\ndb:    Deployment, 1 replica, PVC, Service type LoadBalancer\nPassword of the database: ConfigMap\nAll in the Namespace default, no policies</pre>",
+      hint: "Go through the four parts of the checklist: survives, sized, closed, operable.",
+      reveal: "<b>1. <code>web</code> has one replica:</b> each drain and each crash is an outage. At least 2, on different nodes, with a PodDisruptionBudget.<br><br><b>2. <code>latest</code>:</b> nobody knows what is running, and a rollback leads nowhere. A fixed tag or digest.<br><br><b>3. No requests at the API:</b> the scheduler is blind, and an HPA on CPU has nothing to form a percentage of. Requests and a memory limit for all, then the sum for 12 Pods plus one surge Pod against nodes and quota.<br><br><b>4. The database as a Deployment:</b> at an update two Pods want the same disk. A StatefulSet with <code>volumeClaimTemplates</code>.<br><br><b>5. The database with a LoadBalancer:</b> it is reachable from the internet. A headless Service inside the cluster is enough; only the Gateway gets an address, with TLS.<br><br><b>6. The password in a ConfigMap:</b> it belongs in a Secret, and not in Git.<br><br><b>7. The Namespace <code>default</code> without policies:</b> one Namespace per environment, with quota, LimitRange and Pod Security labels. A default-deny and one rule per real path.<br><br><b>Not to be seen, so ask:</b> probes, backups of the database, and whether the API has state of its own that three Pods would have to share.<br><br><b>The point:</b> the API server would have accepted all of it without a word." },
+  ]);
 </script>
 </body>
 </html>

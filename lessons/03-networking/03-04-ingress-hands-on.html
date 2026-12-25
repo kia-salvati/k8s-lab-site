@@ -42,6 +42,27 @@
   <p class="lede">Two apps, two plain ClusterIP Services, and <b>one</b> Ingress with four rules. Three hostnames lead to one address; the Host header and the path decide which app answers.
     You write the book's Ingress field by field, and find out what happens when its controller is not there.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Write an Ingress with two hosts and two paths, field by field</li>
+      <li>Read <code>get ing</code> and <code>describe ing</code>, and recognize a missing controller or Service</li>
+      <li>Predict which of the rules answers a given address</li>
+      <li>Test rules with <code>curl</code>, without changing any DNS</li>
+      <li>Decide between routing by host and by path for a given app</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="03-03-ingress-theory.html#architecture">03-03</a> resource, controller and class</li>
+      <li><a href="03-03-ingress-theory.html#matching">03-03</a> path types, and "the longest path wins"</li>
+      <li><a href="03-02-services-hands-on.html#external-ip">03-02</a> <code>cloud-provider-kind</code> on the kind cluster</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-default-backend">default backend</a>: who answers when no rule matches</li>
+      <li><b>default class</b>: the class that an Ingress gets if it names none</li>
+      <li><b>rewrite</b>: the controller changes the path before it passes on the request</li>
+      <li><b><code>Host</code> header</b>: the line in an HTTP request with the desired hostname</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-extnet">traffic from outside: curl, the Ingress proxy</span>
     <span class="chip c-spec">desired state: app.yml, ig-all.yml</span>
@@ -396,11 +417,6 @@ Events:
   <!-- ─────────────────────────────── 9 -->
   <h2 id="questions">9. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How fast do rule changes apply?</h4><p>Within seconds: the controller watches the API and reloads its proxy. No restart, no dropped Ingress. That is the "controller" half doing its loop.</p></div>
-    <div class="card"><h4>Why ClusterIP Services behind it?</h4><p>Nothing else needs to reach the apps from outside. The Ingress backend names a Service; the controller looks up that Service's endpoints and forwards to the Pods (through the ClusterIP or straight to the Pod IPs: each controller's choice).</p></div>
-    <div class="card"><h4>Where is the default backend set?</h4><p>Usually in the controller's own configuration, for the whole class. Per Ingress you can set <code>spec.defaultBackend</code> to a Service; a rule with path <code>/</code> and <code>Prefix</code> does the same for one host.</p></div>
-    <div class="card"><h4>Can two Ingress objects use the same host?</h4><p>Yes: controllers merge all Ingresses of their class. Teams can each own an Ingress in their Namespace. Two objects claiming the same host <b>and</b> path is a conflict; which one wins is controller-specific.</p></div>
-    <div class="card"><h4>Why do annotations worry people?</h4><p>They are free-form strings that only one controller understands. Rewrites, timeouts, auth, canaries: all annotations, all different per controller. Changing controller means rewriting them. The retirement of ingress-nginx made that cost visible.</p></div>
     <div class="card"><h4>What is not here?</h4><p>Weights, header matching, redirects, cross-Namespace backends. Ingress cannot say them in a portable way. Gateway API can: the next lesson rewrites these four rules as HTTPRoutes.</p></div>
   </div>
   <div class="callout">
@@ -408,6 +424,10 @@ Events:
     Not production: bare Pods instead of Deployments, plain HTTP, hostnames you do not own, and (here) a development load balancer. Not a reason to install ingress-nginx today.
     And an Ingress is not validated against reality: wrong class, wrong Service name, wrong port are all accepted by the API server. You find them by inspecting, not by applying.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 9. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 10 -->
   <h2 id="hands-on">10. The same on kind, start to finish</h2>
@@ -830,6 +850,85 @@ ${S("ok", "200")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "<code>kubectl get ing</code> shows your Ingress with an empty column <code>ADDRESS</code>, for ten minutes now. What is the most likely reason?", options: [
+      { text: "No controller feels responsible for the class that is named in it", correct: true, explain: "Compare the column <code>CLASS</code> with <code>kubectl get ingressclass</code>. The API server accepts any name, because a controller could still be installed." },
+      { text: "One of its Services doesn't exist, so the whole Ingress is held back", explain: "Then the other rules would still work, and there would be an address. <code>describe</code> would show the error at this one rule." },
+      { text: "The hostnames aren't in the DNS yet, so no address is given out", explain: "It is the other way round: only when there is an address can you enter it into the DNS." },
+      { text: "The Pods aren't ready yet, so the controller is waiting for them", explain: "The address doesn't depend on the Pods. Without Pods, requests are answered with an error." },
+    ] },
+    { tag: "how", prompt: "An Ingress rule names <code>svc-shield</code> with <code>port: number: 8080</code>. Which port is meant?", options: [
+      { text: "The port of the Service, its <code>port</code>", correct: true, explain: "The mapping to the Pod's port (<code>targetPort</code>) stays the Service's business." },
+      { text: "The port of the Pod, its <code>targetPort</code>", explain: "If the two are the same, you don't notice the mistake. With <code>port: 80, targetPort: 8080</code>, 80 would be right here." },
+      { text: "The port of the nodes, its <code>nodePort</code>", explain: "Behind an Ingress there are usually ClusterIP Services, and they have none." },
+      { text: "The port on which the controller listens for this host", explain: "It always listens on 80 and 443, for all the rules together." },
+    ] },
+    { tag: "why", prompt: "The Services behind an Ingress are of type <code>ClusterIP</code>. Why is that enough?", options: [
+      { text: "Only the controller has to reach them, and it gets in from the cluster's side", correct: true, explain: "From outside, nobody but the controller is reachable. It looks up the Pods behind the Service and passes the request on, straight to a Pod or through the ClusterIP, as each controller chooses." },
+      { text: "They are turned into LoadBalancer Services as soon as a rule names them", explain: "An Ingress doesn't change your Services." },
+      { text: "They get an address from the DNS that is valid in the internet as well", explain: "The cluster's DNS only answers inside the cluster." },
+      { text: "They aren't used at all, because the request goes to the Pods by label", explain: "The rule names the Service, and its list says which Pods there are." },
+    ] },
+    { tag: "how", prompt: "The Ingress of the lesson has rules for <code>mcu.com/shield</code> and <code>mcu.com/hydra</code>. You open <code>mcu.com/</code>. What do you see?", options: [
+      { text: "An error page of the default backend, often a 404", correct: true, explain: "The host is known, the path isn't. With a third rule, path <code>/</code> and <code>Prefix</code>, something would answer; the other two would still win their paths (<a href='#route-10'>steps 10</a> and <a href='#route-11'>11</a>)." },
+      { text: "The shield app, because its rule comes first in the file", explain: "The order means nothing. A rule must match." },
+      { text: "Both apps in turn, because both belong to this host", explain: "A request goes to exactly one Service, and only if the path fits." },
+      { text: "Nothing at all, because the connection isn't accepted", explain: "It is accepted: the same proxy serves all hosts. The answer is just an error." },
+    ] },
+    { tag: "how", prompt: "You want to test a rule for <code>shield.mcu.com</code>, but the name isn't in any DNS. The proxy is listening on <code>localhost:43117</code>. Which command does it?", options: [
+      { text: "<code>curl -H \"Host: shield.mcu.com\" localhost:43117/</code>", correct: true, explain: "The connection goes to localhost, and the controller reads the name in the header. For HTTPS take <code>--resolve</code>, because the name must be in the handshake, too." },
+      { text: "<code>curl shield.mcu.com:43117/</code>", explain: "curl would ask the DNS for the name and fail." },
+      { text: "<code>curl localhost:43117/shield.mcu.com</code>", explain: "Here the name is a part of the <i>path</i>. The host would be <code>localhost</code>, and there is no rule for that." },
+      { text: "<code>curl -H \"Path: shield.mcu.com\" localhost:43117/</code>", explain: "There is no such header. What counts is <code>Host</code>." },
+    ] },
+    { tag: "where", prompt: "You want all requests without a matching rule to land on your own friendly error page. Where can you set this in the Ingress?", options: [
+      { text: "In <code>spec.defaultBackend</code>, with the Service of the error page", correct: true, explain: "For one single host, a rule with path <code>/</code> and <code>Prefix</code> does the same. Without either, the controller's own setting holds." },
+      { text: "In <code>metadata.name</code>, with the name <code>default</code>", explain: "The name has no meaning for the routing." },
+      { text: "In <code>spec.rules</code>, with a rule for the host <code>404</code>", explain: "A rule is chosen by the request's hostname, not by the kind of error." },
+      { text: "In <code>spec.ingressClassName</code>, with the default class", explain: "It determines the controller. That one may have an error page of its own, but not yours." },
+    ] },
+    { tag: "why", prompt: "A team has an Ingress with twelve annotations that begin with <code>nginx.ingress.kubernetes.io/</code>. Why will changing the controller be laborious?", options: [
+      { text: "Only the NGINX controller understands them, and each one has to be translated", correct: true, explain: "Rewrites, time limits, logins: everything the API has no field for is written as an annotation, in a different way for each controller. Unknown ones are silently ignored, and that makes it dangerous. The end of ingress-nginx has made this cost visible to many teams." },
+      { text: "The API server refuses annotations that no controller in the cluster knows", explain: "It accepts any text. That is the trap: nothing warns you." },
+      { text: "Annotations can't be removed again once the Ingress has been created", explain: "They can be changed at any time." },
+      { text: "The new controller reads them, but it applies them in the reverse order", explain: "There is no order for annotations. Usually it doesn't read them at all." },
+    ] },
+    { tag: "notfor", prompt: "An app knows nothing of a path prefix: its pages link to <code>/style.css</code> and <code>/logo.png</code>. Why is path-based routing under <code>example.com/shop</code> <b>not</b> suited for it?", options: [
+      { text: "The browser then asks for <code>example.com/logo.png</code>, and no rule leads to the app", correct: true, explain: "The page itself appears, but without styles and pictures. A rewrite changes the path of the request, not the links in the page. With a hostname of its own, <code>shop.example.com</code>, there is no problem." },
+      { text: "The controller can only pass on pages and no pictures or style sheets", explain: "It passes on every HTTP request that matches a rule, whatever is in it." },
+      { text: "The app would receive two requests at the same time, and mix up the answers", explain: "Each request is answered on its own." },
+      { text: "The path may only consist of one letter, and <code>shop</code> is too long", explain: "There is no such limit." },
+    ] },
+    { tag: "where", prompt: "You add a section <code>tls</code> with a certificate to the Ingress (<a href='#tls'>section 8</a>). A visitor opens <code>https://shield.mcu.com</code>. Up to where is the connection encrypted?", options: [
+      { text: "Up to the Ingress controller; from there to the Pod it is plain HTTP", correct: true, explain: "The controller holds the certificate and has to read host and path. The apps needn't know anything about certificates. If the way inside must be encrypted too, that takes something more, such as a service mesh." },
+      { text: "Up to the Pod, which fetches the certificate from the Secret itself", explain: "Then the controller couldn't read the path, and couldn't choose a Service by it. It is the controller that uses the Secret." },
+      { text: "Up to the Service, which ends TLS on port 443 and passes on HTTP", explain: "A Service works at the level of addresses and ports. It can't decrypt anything." },
+      { text: "Up to the DNS server, which knows the certificate for each hostname", explain: "The DNS only answers with the address. No page and no request passes through it." },
+    ] },
+    { tag: "how", prompt: "The Ingress of the team \"web\" and that of the team \"blog\" both have rules for <code>example.com</code>: one <code>/</code>, the other <code>/blog</code>. One NGINX controller serves the whole cluster. Is that possible?", options: [
+      { text: "Yes, the controller puts the rules of both together", correct: true, explain: "It reads all the Ingresses of its class and makes one configuration from them. So each team can look after its own file. (Some controllers of clouds, GKE's for example, give each Ingress an address of its own instead. Then this doesn't work.) A change is picked up within seconds, without a restart. It only gets difficult when two claim the <i>same</i> host and path: which one wins depends on the controller." },
+      { text: "Yes, but only the older one is used, as long as it exists", explain: "Both are used, since they don't contradict each other." },
+      { text: "No, a hostname may only stand in one Ingress of the cluster", explain: "The API server doesn't check that, and there is no need for it." },
+      { text: "No, unless both Ingresses are in the same Namespace", explain: "They can be in different ones, and with two teams that is even usual." },
+    ] },
+    { tag: "scenario", prompt: "You found the YAML of an Ingress on the internet: <code>ingressClassName: nginx</code>. On your kind cluster with <code>cloud-provider-kind</code> nothing happens. What do you change?", options: [
+      { text: "The class to <code>cloud-provider-kind</code>, the one <code>get ingressclass</code> shows", correct: true, explain: "If you leave the line out, a new Ingress gets the default class. That works only on creation, so delete the old one first (<a href='#route-3'>steps 3</a> and <a href='#route-4'>4</a>)." },
+      { text: "The cluster, by installing ingress-nginx as described on that page", explain: "It would work, but it was retired in March 2026 and gets no more security fixes." },
+      { text: "The name of the Ingress to <code>nginx</code>, so that the two match", explain: "The name of the object plays no part in choosing the controller." },
+      { text: "The Services to type <code>LoadBalancer</code>, since nothing is reachable without it", explain: "The problem lies before the Services: nobody reads the rules." },
+    ] },
+    { tag: "scenario", prompt: "Requests to <code>shield.mcu.com</code> end with <code>503</code>, all the others work. <code>kubectl describe ing</code> shows: <pre class='code'>shield.mcu.com  /        svc-shield:8080 ()\nhydra.mcu.com   /        svc-hydra:8080 (10.244.2.7:8080)</pre> What does this tell you?", options: [
+      { text: "The Service exists, but it has no ready Pod: check its selector and the Pods", correct: true, explain: "In the brackets there would be the addresses of the Pods. If the name of the Service were wrong, the error <code>not found</code> would stand there." },
+      { text: "The Service is missing: create it, or correct its name in the rule", explain: "Then you would read <code>&lt;error: services \"svc-shield\" not found&gt;</code>." },
+      { text: "The rule is missing: add it, because only <code>hydra</code> is entered correctly", explain: "Both rules are there. Without a rule, the answer would be a 404." },
+      { text: "The controller is overloaded: give it more replicas, then the 503 goes away", explain: "Then the other host would have trouble as well." },
+    ] },
+    { tag: "scenario", prompt: "You want to put a shop online: the web page under <code>shop.example.com</code>, and its API under <code>shop.example.com/api</code>. Two Services exist: <code>web</code> (port 80) and <code>api</code> (port 8080). Describe the rules, the steps up to the first request from the internet, and how you check each step.",
+      hint: "How many hosts, how many paths, which path types? What has to be there before the DNS entry?",
+      reveal: "<b>The rules:</b> one host, <code>shop.example.com</code>, with two paths, both <code>Prefix</code>: <code>/</code> → <code>web</code>, port 80, and <code>/api</code> → <code>api</code>, port 8080. The longer path wins, so the order doesn't matter. The app must know that it is under <code>/api</code>.<br><br><b>1.</b> <code>kubectl get ingressclass</code>: is there a controller, and what is its class called?<br><br><b>2.</b> Apply the Ingress with this class. Then <code>kubectl get ing</code>: is there an <code>ADDRESS</code>? And <code>kubectl describe ing</code>: are there Pod addresses in brackets behind both rules?<br><br><b>3.</b> Test before the DNS: <code>curl --resolve shop.example.com:80:&lt;address&gt; http://shop.example.com/</code>, and the same with <code>/api</code>.<br><br><b>4.</b> Only then create the DNS entry with the address of the load balancer.<br><br><b>5.</b> For real customers HTTPS is still missing: a certificate in a Secret and a section <code>tls</code>." },
+  ]);
 </script>
 </body>
 </html>

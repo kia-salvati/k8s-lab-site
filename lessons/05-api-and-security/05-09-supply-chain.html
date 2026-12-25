@@ -44,6 +44,31 @@
   <p class="lede">Every control so far guards the cluster. But the cluster runs whatever image it is told to run, with all the rights you gave that workload. If the <b>image</b> is bad, your own pipeline delivers the attack for the attacker.
     This lesson follows an image from a developer's machine to a node, and shows the three places bad code gets in: the base image, a known vulnerability, and a swapped tag. Each one gets its gate: approved bases, scanning, signing and verification.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Follow an image from the first line of its build file to the node, and name the weak points</li>
+      <li>Say who should be allowed to push and to pull at each station</li>
+      <li>Decide whether a build passes a scan, with findings and reviewed exceptions</li>
+      <li>Say what a clean scan, a signature and a digest prove, and what each doesn't</li>
+      <li>Write a policy that only lets in images with a digest</li>
+      <li>Answer quickly whether a new vulnerability affects you</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../00-containers/00-02-images-registries.html#registry">00-02</a> registries; <a href="../00-containers/00-02-images-registries.html#tag-digest">tags and digests</a>; <a href="../00-containers/00-02-images-registries.html#anatomy">layers</a></li>
+      <li><a href="05-03-admission-control.html#policies">05-03</a> admission policies, bindings and CEL</li>
+      <li><a href="05-06-stride-spoofing-tampering.html#tampering">05-06</a> tampering, and why checksums help</li>
+      <li><a href="05-08-pod-security.html#modes">05-08</a> refused Pods under a Deployment that was accepted</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-supply-chain">supply chain</a>: the whole way of your code to the server that runs it</li>
+      <li><a href="../glossary.html#term-base-image">base image</a>: what an image is built on, from the <code>FROM</code> line</li>
+      <li><a href="../glossary.html#term-vulnerability-scanning">vulnerability scanning</a>: compares the packages in an image with known holes (CVEs)</li>
+      <li><a href="../glossary.html#term-image-signing">image signing</a>: proves who vouches for exactly these bytes</li>
+      <li><a href="../glossary.html#term-sbom">SBOM</a>: the list of everything inside an image</li>
+      <li><a href="../glossary.html#term-image-promotion">image promotion</a>: the same image moves on from test to production</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the image</span>
     <span class="chip c-spec">desired state: a policy, a signature you require</span>
@@ -319,13 +344,13 @@ Total: 1 (CRITICAL: 1)
   <!-- ─────────────────────────────── 6 -->
   <h2 id="questions">6. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>Why sign if the registry has access control?</h4><p>Access control fails silently: a leaked CI token, a compromised registry, a mirror in between. A signature is checked at the other end of the chain and does not care how the image got there.</p></div>
     <div class="card"><h4>How do scanning and signing fit together?</h4><p>Scan first, sign last: the signature then also means "this passed our pipeline". Some teams sign the scan result as a second attestation and require both at admission.</p></div>
-    <div class="card"><h4>Where should verification happen?</h4><p>As late as possible: at admission, on every Pod creation. A check only in CI says nothing about an image someone pushed around CI.</p></div>
-    <div class="card"><h4>What about images that were fine yesterday?</h4><p>New CVEs appear for old images every day. Re-scan what is stored and running on a schedule, and rebuild on fresh bases regularly, even without code changes.</p></div>
-    <div class="card"><h4>Does <code>imagePullPolicy: Always</code> make tags safe?</h4><p>No: it makes a moved tag take effect sooner. It asks the registry at every start which digest the tag means now. Only a digest in the manifest fixes the content.</p></div>
     <div class="card"><h4>What is signing NOT for?</h4><p>Quality, safety or freedom from vulnerabilities. And it is no help if the signing identity is too broad ("any workflow in our organization") or if nothing verifies.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Thirteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <h3 id="break-it">Break it → fix it</h3>
   <div class="tryit">
@@ -706,6 +731,85 @@ ${S("sys", "new CVE next month? Search the SBOMs, rebuild on the patched base, n
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "A company allows only two base images for all its 80 apps. A serious hole is found in the operating system of one of them. What is the advantage?", options: [
+      { text: "The base is repaired once; every app on it gets the fix with its next build", correct: true, explain: "And you know at once who is affected. With 50 different bases, you would first have to find out which of them contain the faulty part, and who looks after them." },
+      { text: "The apps get the fix at once, since they share the base while they run", explain: "Layers are shared on disk, but each image is fixed. Only a new build and a rollout bring the new base in." },
+      { text: "The apps aren't affected, since holes in the base don't reach the app", explain: "The app runs with exactly these files. That is why the choice of the base is so important." },
+      { text: "The hole couldn't have come in, since approved bases contain no holes", explain: "They were checked, and nothing was known at that time. New holes are found in old software every day." },
+    ] },
+    { tag: "scenario", prompt: "Somebody has written <code>FROM ngnix:1.27</code> by mistake. The build works without an error, and so does the app. What is the danger, and what would have stopped it?", options: [
+      { text: "A stranger may have registered this name; a build with only its own registry would fail", correct: true, explain: "This is a classic trap: a name one letter away from a famous one. If the build machines reach only the company's registry, there simply is no <code>ngnix</code> there." },
+      { text: "An old version may be hidden behind it; a scan for known holes would have found it", explain: "A scan finds known holes in known packages. A small program that was put there on purpose has no CVE number." },
+      { text: "The tag may point to something else tomorrow; a digest in <code>FROM</code> would have helped", explain: "A digest fixes the content. Here it would have fixed the wrong image." },
+      { text: "The name may break the pull on the nodes; <code>imagePullPolicy: Always</code> would have shown it", explain: "The pull works, just like the build. That is what makes it dangerous." },
+    ] },
+    { tag: "where", prompt: "Who should have the right to push into the repository with the production images?", options: [
+      { text: "Only the build system, which puts in what has passed all the checks", correct: true, explain: "If no human can push there, a stolen password of a developer isn't enough either. Developers push to the repositories for development and tests." },
+      { text: "Every developer, but only after a second one has agreed in the review", explain: "The review belongs to the source code. If people can push images, one can also get in that nobody has built from that code." },
+      { text: "The operations team, which checks each image by hand before it goes in", explain: "Nobody can check thousands of files by hand. And the image that they push would no longer be the one that was built and scanned." },
+      { text: "The nodes of the cluster, which store there what they have pulled", explain: "Nodes only need to read. An attacker on a node could otherwise exchange the images for all." },
+    ] },
+    { tag: "how", prompt: "A scan reports 4 critical findings. One of them is in the reviewed list of exceptions. The policy allows 0. Does the build pass?", options: [
+      { text: "No: 4 − 1 = 3 count, and that is more than 0", correct: true, explain: "Repair means: build on a patched base, or raise the version of the library. Then the findings are gone, not just hidden. Try it in <a href='#scanning'>the gate</a>." },
+      { text: "Yes: one reviewed exception shows that the team has looked at the report", explain: "An exception counts for exactly one finding. The other three are still open." },
+      { text: "Yes: a scan only warns, and the decision is made when the image is deployed", explain: "That depends on the step. Without <code>--exit-code 1</code> it really would only report, but here a policy decides." },
+      { text: "No: with an exception in the list, no build can ever pass this gate", explain: "Reviewed exceptions are taken off. With only this one finding the build would pass." },
+    ] },
+    { tag: "scenario", prompt: "A web server's image contains the private TLS key: a line in the Containerfile has copied it in. The scan for known holes was clean. Which check would have found it?", options: [
+      { text: "A check of the build files and the YAML, by rules that look for such mistakes", correct: true, explain: "The book calls it configuration as code: it is reviewed and scanned like the app. The same rules find <code>USER root</code>, <code>privileged: true</code> or an image without a digest. And this key has to be replaced: everybody who has pulled the image has it." },
+      { text: "A second scan for known holes, with a list of CVEs that is updated every day", explain: "A CVE belongs to a known fault in a known package. Your own key has no number, today or tomorrow." },
+      { text: "A check of the signature, before the image is allowed to run in the cluster", explain: "It would pass: the image really does come from your pipeline, with the key in it. A signature says nothing about the content." },
+      { text: "A digest in place of the tag, so that nobody can exchange the image unnoticed", explain: "It makes sure that everybody gets exactly this image, and so exactly this key." },
+    ] },
+    { tag: "why", prompt: "The scan of <code>web:1.4</code> was clean in March. In June the same scan of the same image reports a critical hole. Nobody has changed the image. How is that possible?", options: [
+      { text: "The image is the same, but the list of known holes has grown since then", correct: true, explain: "\"Clean\" means: nothing known today. So scan again regularly what is stored and what is running, and build it anew from time to time, even without new code." },
+      { text: "The image has changed after all, since a tag may point to something new", explain: "Possible in general, but here the image is the same. The knowledge about it is new." },
+      { text: "The scanner has made a mistake, since a clean image can't become unsafe", explain: "The hole was in it all along. In March nobody knew of it, or nobody had said so." },
+      { text: "The image has aged on the nodes, since they patch the layers while it runs", explain: "Layers never change. That is exactly why the hole is still in it." },
+    ] },
+    { tag: "what", prompt: "An image has a valid signature of your build pipeline. What do you know about it for certain?", options: [
+      { text: "These exact bytes come from your pipeline, and nobody has changed them since", correct: true, explain: "Origin and integrity, nothing more. What it contains is something for the scanner. If you sign only after the scan, the signature also says: it has passed our checks." },
+      { text: "It contains no known holes, or else the pipeline couldn't have signed it", explain: "The signature says nothing about the content. A pipeline can also sign an image that is full of holes." },
+      { text: "It is the newest version, since a new signature replaces the older ones", explain: "Every image keeps its signature, the old ones too. A signature has nothing to do with new or old." },
+      { text: "It can only be read by your cluster, since the signature locks the image", explain: "A signature doesn't encrypt anything. Everybody with the right to pull can read the image." },
+    ] },
+    { tag: "why", prompt: "Pushing to your registry needs a login. Why sign the images as well?", options: [
+      { text: "A stolen token is enough to push; the signature is checked at the other end", correct: true, explain: "Access control protects one door and fails quietly. A signature is checked when the image is to run, and it doesn't matter by which way the image got there." },
+      { text: "The login only protects reading; without a signature anybody may push", explain: "A login can protect both, and it should. It just isn't enough on its own." },
+      { text: "The registry deletes unsigned images; the signature keeps them in store", explain: "Registries don't care about signatures by default. They store one like any other object." },
+      { text: "The nodes can't pull without one; a signature is part of the pull login", explain: "containerd pulls every image that it can reach. Nobody checks a signature unless you set that up." },
+    ] },
+    { tag: "scenario", prompt: "Production names <code>web:1.4</code>. To be on the safe side, a colleague has set <code>imagePullPolicy: Always</code>. An attacker pushes his own image over the tag <code>1.4</code>. What happens at the next start of a Pod?", options: [
+      { text: "The attacker's image runs: with <code>Always</code> the node asks what the tag means now", correct: true, explain: "<code>Always</code> even brings the exchange in sooner. Only a digest fixes the content: <code>web@sha256:…</code> can't be pushed over." },
+      { text: "The old image runs: the node notices that the tag has got new content", explain: "It does notice, and takes that as the wish for the new version. A tag may be moved; that is normal." },
+      { text: "The Pod doesn't start: the pull fails, since the checksum doesn't fit", explain: "The checksum is compared if a digest was asked for. With a tag, the new content is simply the right one." },
+      { text: "The Pod doesn't start: a tag can only be given once in a registry", explain: "Some registries can be set up that way, and it is a good idea. By default a tag can be overwritten." },
+    ] },
+    { tag: "where", prompt: "At which point should the check \"signed by our pipeline?\" stand, so that nobody gets around it?", options: [
+      { text: "At admission, for every new Pod: every image has to pass there", correct: true, explain: "Whatever happened before, here it shows. Kubernetes has no such check built in, so a policy controller does it. It should also demand <i>who</i> has signed: anybody can sign." },
+      { text: "In the pipeline, right after signing: there the image is still fresh", explain: "An attacker doesn't go through your pipeline. He pushes directly to the registry, or he names an image from elsewhere." },
+      { text: "In the registry, once a night for all images: there they are all together", explain: "Then he has until the night. And images from other registries would never be looked at." },
+      { text: "In the review of the YAML files: there two people look at every image", explain: "They see a name and perhaps a digest. Whether there is a signature for it can't be read there." },
+    ] },
+    { tag: "how", prompt: "A policy demands a digest in every Pod: <code>object.spec.containers.all(c, c.image.contains('@sha256:'))</code>. You apply a Deployment with <code>image: nginx:1.29</code>. What do you see?", options: [
+      { text: "The Deployment is created, but its Pods are refused; the ReplicaSet says why", correct: true, explain: "The policy looks at Pods, and those are created later, by a controller. In CI, look up the digest once after the build and write it into the manifest." },
+      { text: "The Deployment is refused at once, with the message from the policy", explain: "It would be if the policy also covered Deployments and checked their template. This one names only <code>pods</code>." },
+      { text: "The Deployment is created, and the policy puts in the digest that fits", explain: "A validating policy changes nothing. Some policy controllers can put in the digest when they check signatures." },
+      { text: "The Deployment runs; only the running Pods get a mark in the audit log", explain: "That fits the action <code>Audit</code>. With <code>Deny</code> the Pods don't come into being." },
+    ] },
+    { tag: "scenario", prompt: "The news says: \"Critical hole in <code>libexample</code> before 2.4!\" You run 120 images. How do you find out in a few minutes which are affected?", options: [
+      { text: "You search the SBOMs, which were made with each build, for this package", correct: true, explain: "An SBOM lists every package with its version. If it is stored and signed with the image, you don't have to pull or open a single image." },
+      { text: "You search the build files of the 120 images for the line with <code>libexample</code>", explain: "Most packages come in with the base image or with another package. They stand in no line of yours." },
+      { text: "You check the signatures of all images; those of the affected ones are broken", explain: "A signature stays valid. It says who has built the image, not what is known about it today." },
+      { text: "You look at which images are older than the message; only those are affected", explain: "A new image can contain the old library too, if its base is old." },
+    ] },
+    { tag: "scenario", prompt: "A small team has done this so far: developers build on their laptops, push to a public registry and write <code>image: team/shop:latest</code> into the manifests. You may introduce <b>three</b> things this month. Which do you choose, in which order, and which attack does each of them stop?",
+      hint: "Where can somebody get in most easily at the moment? And which checks are worth nothing as long as people can push by hand?",
+      reveal: "There are several good answers; the reasons matter. One of them:<br><br><b>1. A pipeline builds and pushes; people no longer do.</b> The repository is private, only the pipeline has the right to push. It stops: images from a laptop with who knows what in it, and pushing with a developer's stolen password. All further checks need this place.<br><br><b>2. Digests in the manifests.</b> The pipeline writes <code>shop@sha256:…</code> after each build. It stops: a moved tag. And you always know what is running and what to go back to, which <code>latest</code> can never tell you. A ValidatingAdmissionPolicy can demand it, without installing anything.<br><br><b>3. A scan in the pipeline that stops the build,</b> with one approved base image for all. It stops: known holes and bases of unknown origin. It costs one step and a little discipline with the exceptions.<br><br><b>What comes later:</b> signing and checking at admission. It is the strongest protection, but it only makes sense when the pipeline is the one and only way, and it needs a controller that must never be down." },
+  ]);
 </script>
 </body>
 </html>

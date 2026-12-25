@@ -48,6 +48,31 @@
   <p class="lede">A Deployment keeps Pods running forever. Some work is supposed to <b>end</b>: a database migration, a report, a batch of images to resize. A <b>Job</b> runs Pods until a set number of them have finished successfully, retrying the ones that fail.
     A <b>CronJob</b> creates such a Job on a schedule.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Decide whether work belongs in a Job, a CronJob or a Deployment</li>
+      <li>Choose <code>completions</code>, <code>parallelism</code> and indexes for a given amount of work</li>
+      <li>Say what happens after a failure, and calculate when a Job gives up</li>
+      <li>Choose between <code>restartPolicy: Never</code> and <code>OnFailure</code></li>
+      <li>Read and write a schedule with five fields</li>
+      <li>Prevent runs that pile up, and data that suffer from a second run</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="../02-workloads/02-04-pod-lifecycle-exec.html#restart-policies">02-04</a> restart policies, <a href="../02-workloads/02-04-pod-lifecycle-exec.html#backoff">the growing wait</a> and exit codes</li>
+      <li><a href="../02-workloads/02-06-deployment-theory.html">02-06</a> a controller that creates Pods from a template</li>
+      <li><a href="../02-workloads/02-02-multi-container-pods.html#native">02-02</a> native sidecars</li>
+      <li><a href="07-02-resources-qos.html">07-02</a> requests, and why Pods are evicted</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-job">Job</a>: runs Pods until enough of them have finished successfully</li>
+      <li><a href="#cronjob">CronJob</a>: creates a Job at each scheduled time</li>
+      <li><a href="../glossary.html#term-completions-parallelism">completions, parallelism</a>: how many must succeed, and how many may run at once</li>
+      <li><a href="../glossary.html#term-backofflimit">backoffLimit</a>: how many retries a Job has before it fails</li>
+      <li><a href="../glossary.html#term-cron-schedule">cron schedule</a>: five fields that say when something runs</li>
+      <li><a href="../glossary.html#term-concurrencypolicy">concurrencyPolicy</a>: what happens when the last run is still going</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-spec">desired state: the Job and CronJob you write</span>
     <span class="chip c-controller">controllers: Job controller, CronJob controller</span>
@@ -265,16 +290,17 @@
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
     <div class="card"><h4>How do I get the output of a Job?</h4><p><code>kubectl logs job/pi</code> picks one of its Pods. For all: <code>kubectl logs -l batch.kubernetes.io/job-name=pi --prefix</code>. Results that matter belong in a database, a bucket or a volume, not in logs.</p></div>
-    <div class="card"><h4>Why can I not edit my Job?</h4><p>The Pod template of a Job is immutable: changing the work halfway makes "3 completions" meaningless. <code>kubectl delete job pi</code>, then apply the new version. In pipelines, give each run its own name or use <code>generateName</code>.</p></div>
     <div class="card"><h4>How do I wait for a Job in a script?</h4><p><code>kubectl wait --for=condition=complete job/pi --timeout=600s</code>. It keeps waiting if the Job fails, so also watch <code>condition=failed</code>, or set the timeout to the Job's deadline.</p></div>
     <div class="card"><h4>Where do requests and probes fit?</h4><p>Job Pods are Pods: give them requests and limits (<a href="07-02-resources-qos.html">07-02</a>). Readiness rarely matters (no Service). Use <code>activeDeadlineSeconds</code>, not a liveness probe, against hangs.</p></div>
-    <div class="card"><h4>Is a CronJob a good scheduler for everything?</h4><p>For independent periodic tasks, yes. For chains of steps with dependencies and retries of single steps, use a workflow engine (Argo Workflows, Tekton) that builds on Pods and Jobs.</p></div>
-    <div class="card"><h4>What happens to a Job when a node dies?</h4><p>Its Pod there is lost, later marked Failed; the controller creates a replacement elsewhere. The work starts again from the beginning unless your program checkpoints.</p></div>
   </div>
   <div class="callout">
     <strong>What Jobs and CronJobs are NOT</strong>
     Not for services: there is no "keep N running". Not exactly-once: a Pod can run twice, a CronJob can fire twice or skip. Not a workflow engine. Not sub-minute: the finest schedule is one minute. And a CronJob is not tied to a node's clock or crontab: the schedule lives in the control plane.
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 6. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: three completions, two at a time</h2>
@@ -686,6 +712,91 @@ ${S("sys", "and the schedule itself should fit the work: every 15 minutes")}`,
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "why", prompt: "Somebody runs a database migration as a Deployment with one replica. The migration ends with exit code 0. What happens then, and why is a Job the better choice?", options: [
+      { text: "The container is started again and again; a Job counts the exit code 0 as done", correct: true, explain: "A Deployment wants \"one Pod is running\", so an end is a fault for it, a successful one too. A Job wants \"one Pod has finished\". That is the whole difference." },
+      { text: "The Deployment is removed after the end; a Job stays, so you can read its log", explain: "No controller removes a Deployment by itself. It is just the other way round: it goes on without end." },
+      { text: "The Pod stays <code>Completed</code>; a Job would delete it, and so it saves memory", explain: "In a Deployment only <code>restartPolicy: Always</code> is allowed, so the container is restarted. And a Job keeps its finished Pods." },
+      { text: "The Pod stays <code>Completed</code>; a Job would run the migration on every node", explain: "One Pod per node is what a DaemonSet does. A Job runs as many Pods as you ask it for." },
+    ] },
+    { tag: "how", prompt: "A Job has <code>completions: 6</code> and <code>parallelism: 2</code>. Each Pod takes 5 minutes and none fails. Leave out the time for starting. When is the Job done, and what is left of it?", options: [
+      { text: "After 15 minutes, and there are six Pods with the status <code>Completed</code>", correct: true, explain: "Three rounds of two. The finished Pods stay so that you can read their logs. They use no CPU and no memory, and go when the Job is deleted." },
+      { text: "After 15 minutes, and there are two Pods, since each did three pieces", explain: "Each piece of work gets a new Pod. A Pod that has finished successfully isn't started again." },
+      { text: "After 30 minutes, and there are six Pods with the status <code>Completed</code>", explain: "That would be <code>parallelism: 1</code>, one after the other: 6 × 5 minutes." },
+      { text: "After 5 minutes, and there are six Pods with the status <code>Completed</code>", explain: "For that, all six would have to run at once: <code>parallelism: 6</code>." },
+    ] },
+    { tag: "how", prompt: "A Job has to convert 100 files, <code>part-0</code> to <code>part-99</code>, and each Pod has to know which file is its own. What do you write?", options: [
+      { text: "<code>completionMode: Indexed</code> with <code>completions: 100</code>", correct: true, explain: "Each Pod gets a fixed number in <code>JOB_COMPLETION_INDEX</code>, and the Job needs one success per number. If the Pod for 37 fails, a new one with 37 follows." },
+      { text: "<code>completions: 100</code>, and the Pod reads its number from its name", explain: "The Pods of a normal Job end in random characters, and they are interchangeable. None knows which piece is its own." },
+      { text: "<code>parallelism: 100</code>, and leave out <code>completions</code>", explain: "That is the pattern for a queue: the Pods get their work from a queue that you provide. When one is successful, no new ones are started." },
+      { text: "One Job with 100 containers in its Pod, one container per file", explain: "They would all have to fit on one node at the same time, and one failure affects the whole Pod." },
+    ] },
+    { tag: "how", prompt: "<code>backoffLimit: 3</code>, <code>restartPolicy: Never</code>, <code>parallelism: 1</code>. The command is wrong, so each try fails after a second. How many Pods do you find, and roughly after what time does the Job give up?", options: [
+      { text: "Four failed Pods, after a bit more than a minute", correct: true, explain: "The first try and three retries, with waits of 10, 20 and 40 seconds: 70 in total. Then the Job has the condition <code>Failed</code>, with the reason <code>BackoffLimitExceeded</code>." },
+      { text: "Three failed Pods, after about half a minute", explain: "That counts the retries as if the first try were one of them: waits of 10 and 20 seconds. The limit counts what comes <i>after</i> the first try." },
+      { text: "One failed Pod with three restarts, after a bit more than a minute", explain: "Restarts inside the same Pod come with <code>OnFailure</code>. With <code>Never</code>, each try gets a Pod of its own." },
+      { text: "Four failed Pods, after a few seconds", explain: "That would be without waiting. The wait doubles each time, so that a broken Job doesn't keep the cluster busy." },
+    ] },
+    { tag: "where", prompt: "The nightly import fails now and then, and by morning nobody can find the log of the failed try. The YAML says <code>restartPolicy: OnFailure</code>. What do you change?", options: [
+      { text: "<code>restartPolicy: Never</code>, so that each failed try stays as a Pod with its log", correct: true, explain: "With <code>OnFailure</code> the container restarts in the same Pod, and when the limit is reached this Pod is stopped. Its log is then hard to get." },
+      { text: "<code>backoffLimit: 0</code>, so that the first failed Pod stays with its log", explain: "With <code>OnFailure</code> the Pod is stopped at the limit all the same. And you'd lose the retries that help with short failures." },
+      { text: "<code>restartPolicy: Always</code>, so that the Pod is running when you want to look", explain: "The API server refuses that for a Job: work that has an end must not be restarted without end." },
+      { text: "<code>ttlSecondsAfterFinished: 86400</code>, so that everything is kept for a day", explain: "Without this field, finished Jobs stay even longer. It only shortens the time." },
+    ] },
+    { tag: "scenario", prompt: "You correct the image name in <code>job.yml</code> and apply it. The answer is <code>field is immutable</code>. What do you do, and why is it so?", options: [
+      { text: "Delete the Job and apply the file again: the Pod template can't be changed", correct: true, explain: "If the work changed halfway, \"3 of 3 done\" would mean nothing. In a pipeline give each run a name of its own, or use <code>generateName</code>." },
+      { text: "Apply the file with more rights: only administrators may change a Job", explain: "Rights would give a <code>Forbidden</code>. This rule holds for everybody." },
+      { text: "Set <code>parallelism: 0</code> beforehand: only a paused Job can be changed", explain: "This does pause the Job, and this number can be changed while it runs. The image can't, though." },
+      { text: "Run <code>kubectl rollout restart</code> on it: the Job then takes the new file", explain: "A rollout is something for Deployments, StatefulSets and DaemonSets. A Job has no versions." },
+    ] },
+    { tag: "scenario", prompt: "During the monthly node maintenance a Job fails with <code>BackoffLimitExceeded</code>, although the program has no fault: its Pods were removed by the drain each time. How do you prevent this?", options: [
+      { text: "With a <code>podFailurePolicy</code> that ignores failures by <code>DisruptionTarget</code>", correct: true, explain: "A Pod removed by Kubernetes itself also ends as failed and uses up a retry. The rule with <code>Ignore</code> replaces it without counting. For real faults of the program, <code>FailJob</code> on an exit code can end the Job at once." },
+      { text: "With <code>activeDeadlineSeconds</code>, so that the Job outlasts the maintenance", explain: "This is an upper limit for the whole Job. It ends one earlier, never later, and it beats <code>backoffLimit</code>." },
+      { text: "With <code>restartPolicy: OnFailure</code>, so that the Pod starts again on its node", explain: "The drained Pod is gone from the node, so there is nothing to restart. This policy also doesn't go together with a <code>podFailurePolicy</code>." },
+      { text: "With <code>concurrencyPolicy: Forbid</code>, so that drain and Job don't overlap", explain: "That field belongs to a CronJob, and it only compares runs of the same CronJob." },
+    ] },
+    { tag: "scenario", prompt: "The Pod of a Job has two containers: the import and a log shipper. The import ended hours ago with exit code 0, but the Job is still running. What helps?", options: [
+      { text: "Make the log shipper a native sidecar, which doesn't hold up the end", correct: true, explain: "An ordinary second container has to end too before the Pod has succeeded. As an init container with <code>restartPolicy: Always</code> it doesn't count, and the kubelet stops it when the import is done." },
+      { text: "Set <code>completions: 2</code>, so that the Job counts each container by itself", explain: "A Job counts Pods, not containers. Now it would even wait for a second Pod like this one." },
+      { text: "Set <code>restartPolicy: Never</code>, so that the log shipper isn't started again", explain: "It hasn't been started again. It has never ended, and that is what the Pod is waiting for." },
+      { text: "Set <code>backoffLimit: 0</code>, so that the Job doesn't try any longer", explain: "This counts failures, and nothing has failed here. The Job goes on waiting." },
+    ] },
+    { tag: "what", prompt: "What does the schedule <code>\"*/20 6-8 * * 1-5\"</code> mean? Check it in <a href='#schedule'>the cron rule</a>.", options: [
+      { text: "Monday to Friday, nine times a day: from 6:00 to 8:40, every 20 minutes", correct: true, explain: "Minutes 0, 20 and 40 in the hours 6, 7 and 8. The last run is at 8:40, since the hour 8 lasts until 8:59." },
+      { text: "Monday to Friday, seven times a day: from 6:00 to 8:00, every 20 minutes", explain: "The range <code>6-8</code> contains the whole hour 8, so 8:20 and 8:40 are still in it." },
+      { text: "Monday to Friday, three times a day: at 6:20, 7:20 and 8:20", explain: "That would be <code>20 6-8 * * 1-5</code>, without <code>*/</code>." },
+      { text: "January to May, nine times a day: from 6:00 to 8:40, every 20 minutes", explain: "The order is minute, hour, day of the month, <i>month</i>, day of the week. <code>1-5</code> is in the fifth field." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get cronjob</code> shows <code>ACTIVE 7</code> for a report that runs every 10 minutes. The database is getting slower and slower. What has happened, and what helps?", options: [
+      { text: "Runs overlap, since <code>Allow</code> is the default; <code>Forbid</code> skips a run if one is active", correct: true, explain: "See <a href='#job-9'>steps 9 and 10</a>. In addition: an <code>activeDeadlineSeconds</code> against runs that hang, and a schedule that suits the real duration." },
+      { text: "Runs overlap, since <code>Allow</code> is the default; <code>Replace</code> lets each finish first", explain: "<code>Replace</code> stops the running one and starts the new one. If a run takes longer than 10 minutes, none would ever get finished." },
+      { text: "Seven old Jobs are being kept; a smaller <code>successfulJobsHistoryLimit</code> helps", explain: "Finished Jobs don't count as active. They don't burden the database either." },
+      { text: "One Job runs with seven Pods; a smaller <code>parallelism</code> in the template helps", explain: "ACTIVE counts the CronJob's running <i>Jobs</i>, not the Pods." },
+    ] },
+    { tag: "why", prompt: "A CronJob books the monthly fee for all customers. Why must the program cope with being started twice for the same month?", options: [
+      { text: "Since a scheduled time can fire twice in rare cases, and a Pod can be repeated", correct: true, explain: "The documentation only promises \"approximately once\". So the program should write down what it has booked, for example with a unique key per customer and month. Then a second run does no harm." },
+      { text: "Since each CronJob starts two Jobs, in case one of the nodes should fail", explain: "Normally there is one Job per time. If a node fails, the Job creates a replacement." },
+      { text: "Since <code>concurrencyPolicy: Forbid</code> starts the second run as soon as it can", explain: "<code>Forbid</code> prevents two runs <i>at the same time</i>. It doesn't protect against a second one after the first." },
+      { text: "Since the CronJob makes up for all missed months after a longer pause", explain: "After a pause it starts one run at most, the most recent. And only if the deadline for a late start allows it." },
+    ] },
+    { tag: "how", prompt: "A Job runs a program that takes three hours. After two hours its node dies. What happens?", options: [
+      { text: "A new Pod on another node starts from the beginning, unless the program saves its progress", correct: true, explain: "The Job controller only replaces the Pod: the lost one is later marked as failed. For long work, save intermediate results outside the Pod, or divide it into smaller pieces." },
+      { text: "A new Pod on another node takes over at the two hours, since the Job knows its progress", explain: "A Job counts finished Pods. How far a program has come inside, it can't know." },
+      { text: "The Job is marked as failed at once, since its Pod can no longer finish", explain: "One lost Pod is one failure. As long as <code>backoffLimit</code> isn't reached, it goes on." },
+      { text: "The Job waits for the node, since a Pod can't change to another one", explain: "It is right that this Pod never moves. But the Job creates a new one, and that can start anywhere." },
+    ] },
+    { tag: "notfor", prompt: "Each night: export, then check, then upload, and if only the upload fails, only the upload is to be repeated. Somebody plans three CronJobs, at 1:00, 2:00 and 3:00. What do you say?", options: [
+      { text: "CronJobs don't know each other; use a workflow engine for such chains", correct: true, explain: "If the export takes until 2:10 one night, the check starts anyway. Argo Workflows or Tekton know steps and their order, and they run on Pods and Jobs too." },
+      { text: "It works, if all three have <code>concurrencyPolicy: Forbid</code>, so that each one waits", explain: "<code>Forbid</code> only compares the runs of the same CronJob. The one for checking doesn't see that the export is still running." },
+      { text: "It works, if one Indexed Job with three indexes takes the place of the three", explain: "Indexes divide equal pieces of work. They have no order, and none waits for the success of another." },
+      { text: "It works, if <code>startingDeadlineSeconds</code> is as long as the longest export", explain: "It says how late a run may still start if its time was missed. It doesn't wait for another CronJob." },
+    ] },
+    { tag: "scenario", prompt: "A colleague shows you this CronJob for the backup of an important database. A run normally takes 20 minutes. Which four things do you change or add, and why? <pre class='code'>schedule: 0 2 * * *\nconcurrencyPolicy: Allow\njobTemplate:\n  spec:\n    template:\n      spec:\n        containers:\n        - name: backup\n          image: registry.example.com/ops/pg-backup:2.1</pre>",
+      hint: "What if a run hangs? What will the API server refuse? And whose 2 o'clock is it?",
+      reveal: "<b>1. <code>restartPolicy</code> is missing.</b> The default <code>Always</code> is refused for a Job. For a backup <code>Never</code> suits well: each failed try stays with its log.<br><br><b>2. The time zone.</b> Without <code>timeZone</code>, the control plane's zone counts, usually UTC. For a night in Berlin: <code>timeZone: \"Europe/Berlin\"</code>. And put the schedule in quotes, as <code>*</code> has a meaning in YAML.<br><br><b>3. <code>concurrencyPolicy: Forbid</code>.</b> Two backups at once slow each other down and burden the database.<br><br><b>4. A time limit:</b> <code>activeDeadlineSeconds: 3600</code>. It is needed all the more because of <code>Forbid</code>: a run that hangs would otherwise block all the following nights.<br><br><b>Also good:</b> <code>startingDeadlineSeconds</code>, so that a missed run may still start a little later but not in the middle of the day, and an alarm when a Job fails. Nobody retries a failed Job before the next night. And don't wait for the night to test it: <code>kubectl create job test-1 --from=cronjob/backup</code> starts a run now." },
+  ]);
 </script>
 </body>
 </html>

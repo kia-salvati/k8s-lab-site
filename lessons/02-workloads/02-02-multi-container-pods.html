@@ -43,6 +43,28 @@
   <p class="lede">Most Pods hold one container. Some hold a small team: a helper that <b>prepares</b> things before the app starts (an <b>init container</b>),
     or a helper that <b>works next to</b> the app for its whole life (a <b>sidecar</b>). Each container keeps one job.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Decide for a helper: init container, sidecar, or a Pod of its own</li>
+      <li>Read a status such as <code>Init:1/3</code>, and say what is running at the moment</li>
+      <li>Find out why a Pod hangs before its app starts</li>
+      <li>Write a native sidecar, and say what it does better than an ordinary second container</li>
+      <li>Explain how two containers of a Pod exchange files</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="02-01-pod-theory.html#namespaces">02-01</a> what the containers of a Pod share</li>
+      <li><a href="02-01-pod-theory.html#ready-rule">02-01</a> when a Pod is ready</li>
+      <li><a href="../00-containers/00-04-run-and-build.html#cmd-entrypoint">00-04</a> the program a container starts, and its exit code</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-init-container">init container</a>: a helper that has to finish before the app starts</li>
+      <li><a href="../glossary.html#term-sidecar">sidecar</a>: a helper that runs next to the app for the Pod's whole life</li>
+      <li><a href="../glossary.html#term-native-sidecar">native sidecar</a>: an entry under <code>initContainers</code> with <code>restartPolicy: Always</code></li>
+      <li><a href="../glossary.html#term-service-mesh">service mesh</a>: software that encrypts and measures the traffic between Pods, often through sidecars</li>
+      <li><b>idempotent</b>: running it a second time does no harm</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: Pods, containers</span>
     <span class="chip c-spec">desired state: the YAML you write</span>
@@ -223,15 +245,15 @@
   <!-- ─────────────────────────────── 7 -->
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
-    <div class="card"><h4>How do the containers of the Pod work together?</h4><p>Through what the Pod shares (lesson <a href="02-01-pod-theory.html">02-01</a>): <code>localhost</code>, and volumes.
-      In the book's Figure 4.2 the app answers on port 8080 and the sidecar on 5005 of the same IP, and the sidecar syncs content from Git into the volume the app serves.</p></div>
-    <div class="card"><h4>Why not put the wait loop in my app?</h4><p>You could. Then every app, in every language, carries its own copy of "wait for X", and a change means rebuilding all of them.
-      An init container is 3 lines of YAML and a 1 MB image.</p></div>
     <div class="card"><h4>Do init containers cost resources later?</h4><p>They no longer run, but the Pod's request is at least as big as its <b>largest init container's</b> request, and the node keeps that reserved.
       A greedy init container makes the Pod harder to schedule. Details in the requests-and-limits lesson (Module 07).</p></div>
     <div class="card"><h4>What is a multi-container Pod NOT for?</h4><p>Not for packing a whole stack (web + database) into one unit: they would scale and restart together.
       Not for "same node" wishes. And not a free lunch: every container you add can make the Pod un-Ready (the 1/2 of lesson <a href="02-01-pod-theory.html">02-01</a>).</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Twelve questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── 8 -->
   <h2 id="hands-on">8. Hands-on: the book's two examples</h2>
@@ -904,6 +926,79 @@ ${S("sys", "start: ctr-sync, then ctr-web.   stop: ctr-web, then ctr-sync")}`,
       ],
     });
   }
+
+  /* ── Check yourself (how to write these: docs/briefs/quiz-pass.md) ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "A Pod shows the status <code>Init:1/3</code>. What is happening at the moment?", options: [
+      { text: "One init container has finished, the second one is running, the app doesn't exist yet", correct: true, explain: "They run one after the other, in the order of the list. Only after the third one does the kubelet create the app's container." },
+      { text: "One init container is running, two are waiting, and the app is starting next to them", explain: "The number counts the <i>finished</i> ones. And the app starts only when all of them are through." },
+      { text: "One of three app containers is ready, and the other two are still being prepared", explain: "That would be <code>1/3</code> in the column <code>READY</code>. <code>Init:</code> counts only init containers." },
+      { text: "One init container has failed, and the other two are tried in its place", explain: "A failure would be <code>Init:Error</code>. The others don't take over: each has its own job." },
+    ] },
+    { tag: "why", prompt: "An app must not start before the database answers. Why is an init container often better for this than a loop in the app?", options: [
+      { text: "The waiting is written once, and any app in any language can use it", correct: true, explain: "Otherwise each app carries its own copy, and a change means rebuilding all of them. Here it is a few lines of YAML with a tiny image." },
+      { text: "The waiting costs nothing, since an init container gets no CPU and no memory", explain: "It gets both. What it requests even counts when a place for the Pod is chosen." },
+      { text: "The app then stays connected, since the init container goes on watching", explain: "It checks once and is over before the app begins. If the database fails later, the app has to cope with it itself." },
+      { text: "The app starts faster, since Kubernetes runs both of them at the same time", explain: "They run one <i>after</i> the other. That is the point of it." },
+    ] },
+    { tag: "how", prompt: "A web server and a helper that fetches pages from Git are in one Pod. How do the pages get from the helper to the web server?", options: [
+      { text: "Over a volume of the Pod that both have mounted", correct: true, explain: "Each may mount it at a different path. The web server serves what the helper writes. (The other shared way is <code>localhost</code>, for programs that talk to each other.)" },
+      { text: "Over the filesystem, since both are in the same Pod", explain: "Each container has its own filesystem. Without a common volume, the web server wouldn't see a single page." },
+      { text: "Over the image, since the helper builds a new one each time", explain: "No image is built here. The pages change while both containers go on running." },
+      { text: "Over the API server, since the helper stores the pages there", explain: "The API server stores objects of the cluster, not web pages. The two don't need it for this." },
+    ] },
+    { tag: "where", prompt: "For which of these tasks do you take a <b>sidecar</b> and not an init container?", options: [
+      { text: "Encrypting all of the app's traffic, for as long as the app is running", correct: true, explain: "A job without an end. This is what the proxies of a service mesh do, in the same network as the app." },
+      { text: "Fetching a certificate that the app reads once, when it starts", explain: "One short job before the start: an init container." },
+      { text: "Bringing the tables of the database up to date, before the new version starts", explain: "This has to be <i>finished</i> before the app begins. A sidecar would never signal \"done\"." },
+      { text: "Setting the right permissions for the files in a volume of the app", explain: "Done once, in a second. After that nobody needs the helper." },
+    ] },
+    { tag: "how", prompt: "You want a helper as a native sidecar. What do you write?", options: [
+      { text: "An entry under <code>initContainers</code> with <code>restartPolicy: Always</code>", correct: true, explain: "The line turns it into a sidecar: the kubelet starts it, doesn't wait for its end, and goes on with the app." },
+      { text: "An entry under <code>containers</code> with <code>restartPolicy: Always</code>", explain: "It would run next to the app, as in the book. But then there is no reliable order at the start, and none at the end." },
+      { text: "An entry under <code>initContainers</code> without any further line", explain: "Then it is an ordinary init container. The helper never ends, so the app never starts: <code>Init:0/1</code> forever." },
+      { text: "An entry under <code>sidecars</code> with the same fields as a container", explain: "This field doesn't exist. Kubernetes put the new feature into the list that was already there." },
+    ] },
+    { tag: "why", prompt: "A proxy handles all of the app's traffic. When the Pod is stopped, the app's last requests fail. Why does a native sidecar help?", options: [
+      { text: "It is stopped after the app, so the way out exists until the last request", correct: true, explain: "Ordinary containers are all stopped at the same time, and the proxy may be gone first. At the start it is the other way round: first the sidecar, then the app." },
+      { text: "It is never stopped, so the way out still exists after the Pod is gone", explain: "Nothing in a Pod outlives the Pod." },
+      { text: "It restarts the app, so that failed requests are automatically repeated", explain: "Restarts are the kubelet's business, and nobody repeats the requests." },
+      { text: "It is stopped before the app, so no new requests come in any more", explain: "That would be exactly the mistake: without a proxy the app can't send anything." },
+    ] },
+    { tag: "how", prompt: "An init container writes a configuration file into a volume, with a command that fails if the file already exists. Usually all is well, but one day the Pod hangs in <code>Init:Error</code>. What was overlooked?", options: [
+      { text: "Init containers can run again, and the second time the file is already there", correct: true, explain: "For example after a failure or a restart of the Pod's sandbox. So write them <i>idempotent</i>: running twice must do no harm." },
+      { text: "Init containers can't write into volumes, because these are for the app only", explain: "They may mount every volume of the Pod. Preparing files for the app is a typical use." },
+      { text: "Init containers run at the same time, and another one was faster this time", explain: "They run strictly one after the other, and each one can rely on those before it." },
+      { text: "Init containers lose their volumes at their end, so that the file is missing", explain: "The volume belongs to the Pod and stays. That's why the file is still there in the second run." },
+    ] },
+    { tag: "notfor", prompt: "A team wants to put web server and database into one Pod, \"because a Pod can have several containers\". Why is this <b>not</b> what they are for?", options: [
+      { text: "The two would scale, restart and be updated together, although they needn't", correct: true, explain: "Three web servers would be three databases. They talk over the network, so they need no common Pod. Several containers fit when parts have to share network, files or memory." },
+      { text: "The two would have the same IP, so that nobody could reach the database", explain: "It would be reachable, over its own port. That works, it just isn't wise." },
+      { text: "The two would share one filesystem, so that their files would mix", explain: "Each has its own filesystem. Only volumes that both mount are shared." },
+      { text: "The two would have to come from one image, so that updates get difficult", explain: "Each container in a Pod has its own image. The difficulty is that an update replaces the whole Pod." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get pod shop</code> shows <code>0/1 Init:0/1</code> for ten minutes, <code>RESTARTS 0</code>. <code>kubectl describe</code> shows no error. A colleague searches the app's log. Where should he look instead?", options: [
+      { text: "In the log of the init container: <code>kubectl logs shop -c &lt;its name&gt;</code>", correct: true, explain: "The app doesn't exist yet, so it has no log. No restart means: the init container isn't failing, it is <i>waiting</i>. Its log says for what (<a href='#init-4'>step 4</a>)." },
+      { text: "In the log of the scheduler, since the Pod hasn't been given a node", explain: "An init container is running, so there is a node. Without one, the status would be <code>Pending</code>." },
+      { text: "In the log of the app, but with <code>--previous</code>, to see the first attempt", explain: "There was no first attempt. That is for a container that has crashed." },
+      { text: "In the list of images, since a wrong name keeps the app from starting", explain: "A wrong image would be shown as <code>ImagePullBackOff</code>, or with <code>Init:</code> in front of it." },
+    ] },
+    { tag: "scenario", prompt: "<code>kubectl get pods</code> prints <code>report   0/1   Init:CrashLoopBackOff   5</code>, and the init container's log says <code>sh: pyhton3: not found</code>. What do you do?", options: [
+      { text: "Correct the command in the file, delete the Pod, and apply the file again", correct: true, explain: "A typo: the init container ends at once with an error, and the kubelet tries again with longer and longer pauses. Containers of a living Pod can't be edited, so it is replaced." },
+      { text: "Wait, since the kubelet keeps trying, and at some point it will succeed", explain: "Waiting helps when something <i>outside</i> is still missing. This command will be just as wrong the hundredth time." },
+      { text: "Correct the app's image, since the app isn't getting past its first start", explain: "The app hasn't had its turn yet. The message comes from the init container." },
+      { text: "Log in to the container with <code>kubectl exec</code>, and start the command by hand", explain: "It runs only for a moment, and the correction would be lost at the next try." },
+    ] },
+    { tag: "scenario", prompt: "A Job with an ordinary second container for logs never finishes: the calculation was done long ago, but the Pod shows <code>1/2</code> and goes on running. What is the cleanest solution?", options: [
+      { text: "Make the log helper a native sidecar, which doesn't hold up the Job", correct: true, explain: "When the main containers are done, Kubernetes stops the sidecar, and the Job is complete. An ordinary container would have to end by itself." },
+      { text: "Make the log helper an init container, which is over before the calculation", explain: "Then it would be finished before there is any log to send." },
+      { text: "Make a second Job for the log helper, which reads the files of the first one", explain: "They would be in two Pods without a common <code>emptyDir</code>. And this helper wouldn't end either." },
+      { text: "Make the calculation wait at the end, until the log helper has finished", explain: "The helper never finishes, because it is waiting for more lines. Then they wait for each other." },
+    ] },
+    { tag: "scenario", prompt: "A shop has three helpers: (1) one that applies changes to the database before a new version starts, (2) one that sends the log file to a central place, (3) a nightly program that writes a report from the database. Which form does each get, and what is your reason?",
+      hint: "Ask for each: does it have an end? When does it have to run? Does it need something of the app's Pod?",
+      reveal: "<b>(1) An init container.</b> It has an end, and the app may only start after it. It must be idempotent, because it can run more than once. (With several copies of the app it runs in each Pod, so the changes must stand that, too.)<br><br><b>(2) A sidecar</b>, today a native one: <code>initContainers</code> with <code>restartPolicy: Always</code>. It has no end and needs the app's log file, so a common volume. It starts before the app and stops after it, so the last lines aren't lost.<br><br><b>(3) A Pod of its own.</b> It needs neither the network nor the files of the shop's Pod, only the database over the network. It shouldn't restart or scale together with the shop. Looking ahead: for \"every night\" there is the CronJob (Module 07)." },
+  ]);
 
   /* ── One picture (data in 02-02-picture.js) ── */
   K8sLab.onePicture($("one-picture-figure"), "02-02");

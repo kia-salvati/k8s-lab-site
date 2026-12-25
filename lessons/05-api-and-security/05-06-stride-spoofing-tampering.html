@@ -45,6 +45,33 @@
   <p class="lede">Lessons <a href="05-01-api-request-authn.html">05-01</a> to <a href="05-05-api-groups-crds.html">05-05</a> showed the API's gates from the inside. Now you stand on the other side: you are the attacker, and you ask <b>"how would I break this cluster?"</b>
     STRIDE is a checklist of six ways. This lesson teaches the method and walks the first three letters through a cluster: pretending to be someone (<b>S</b>poofing), changing something (<b>T</b>ampering), and denying it afterwards (<b>R</b>epudiation). Each attack is shown working, then blocked.</p>
 
+  <div class="grid lesson-head">
+    <div class="card"><h4>Goals</h4><ul>
+      <li>Take a drawing of a system and ask the six STRIDE questions of every box and every arrow</li>
+      <li>Sort an incident into its letters, and see how one attack opens the door for the next</li>
+      <li>Explain why the CA's key and every certificate request deserve such care</li>
+      <li>Give a Pod no token, or a short one for a single receiver</li>
+      <li>Make a container's filesystem read-only without breaking the app</li>
+      <li>Say what an audit log proves, and which habits make it worthless</li>
+    </ul></div>
+    <div class="card"><h4>Needs</h4><ul>
+      <li><a href="05-01-api-request-authn.html#serviceaccounts">05-01</a> ServiceAccount tokens; <a href="05-01-api-request-authn.html#client-certs">client certificates</a> and the CA</li>
+      <li><a href="05-02-rbac.html#least-privilege">05-02</a> RBAC and rights that are more than they look</li>
+      <li><a href="05-04-api-server-rest.html#rest">05-04</a> verbs and paths, as they stand in an audit event</li>
+      <li><a href="../04-state-and-config/04-01-storage-theory.html#objects">04-01</a> <code>emptyDir</code> and mounting; <a href="../00-containers/00-02-images-registries.html">00-02</a> image layers</li>
+    </ul></div>
+    <div class="card"><h4>New words</h4><ul>
+      <li><a href="../glossary.html#term-threat-modeling">threat modeling</a>: looking for your own weak points before an attacker does</li>
+      <li><a href="../glossary.html#term-stride">STRIDE</a>: six kinds of attack, one for each letter</li>
+      <li><a href="../glossary.html#term-spoofing">spoofing</a>: acting under somebody else's identity</li>
+      <li><a href="../glossary.html#term-tampering">tampering</a>: changing something with bad intent</li>
+      <li><a href="../glossary.html#term-repudiation">repudiation</a>: "it wasn't me", and nobody can prove it</li>
+      <li><a href="../glossary.html#term-mtls">mutual TLS (mTLS)</a>: both ends show a certificate</li>
+      <li><a href="../glossary.html#term-csr">certificate signing request (CSR)</a>: asks the CA for a certificate with a certain name</li>
+      <li><a href="../glossary.html#term-read-only-root">read-only root filesystem</a>: the container can't change its own files</li>
+    </ul></div>
+  </div>
+
   <div class="colorkey">
     <span class="chip c-workload">your workload: the Pod and its container</span>
     <span class="chip c-spec">desired state: a security setting you write</span>
@@ -470,12 +497,13 @@ type=PATH msg=audit(1234567890.123:12345): item=0 name="/usr/bin/docker"\
   <h2 id="questions">7. Questions</h2>
   <div class="grid">
     <div class="card"><h4>Why threat-model before hardening?</h4><p>Because hardening without a model is guessing. The model tells you which of a hundred possible settings protect something an attacker would actually go for in <b>your</b> setup.</p></div>
-    <div class="card"><h4>How is spoofing different from elevation of privilege?</h4><p>Spoofing: the attacker <b>becomes</b> an existing identity and uses its normal rights. Elevation: the attacker stays who they are and gets rights they were never given. One often leads to the other.</p></div>
     <div class="card"><h4>Where does a mesh fit?</h4><p>It answers Pod-to-Pod spoofing and tampering in transit: mTLS between Pods, with certificates issued per ServiceAccount. It does not protect the API server, etcd or the nodes.</p></div>
-    <div class="card"><h4>Why not just block all tampering?</h4><p>Someone must be able to change things: you. Root on a node can always change that node. So the realistic goal is few people, few paths, and a record of every change that the changer cannot erase.</p></div>
-    <div class="card"><h4>What does an audit log NOT prove?</h4><p>Intent ("why"), and anything done with a shared identity. It shows that the credential <code>kubernetes-admin</code> deleted the Namespace, not which of the five people holding that file did it.</p></div>
     <div class="card"><h4>What is STRIDE NOT for?</h4><p>Scoring risk (other methods rate likelihood and impact), finding bugs in code, or passing an audit by itself. It is a way to ask questions. The answers are still your work.</p></div>
   </div>
+
+  <h3 id="check-yourself">Check yourself</h3>
+  <p>Fourteen questions on sections 1 to 7. Choose an answer, then read the explanation of <b>every</b> option: the wrong ones are mistakes people really make. For the last one, think first, then compare.</p>
+  <div id="quiz"></div>
 
   <!-- ─────────────────────────────── one picture -->
   <h2 id="one-picture">One picture</h2>
@@ -841,6 +869,91 @@ ${S("sys", "shipped off the node at once: the copy in the log store is the one y
       ],
     });
   }
+
+  /* ── Check yourself ── */
+  K8sLab.quiz($("quiz"), [
+    { tag: "what", prompt: "An attacker reads a build tool's token and uses it from his laptop to list Pods. The tool has this right anyway. Which letter of STRIDE is this first step?", options: [
+      { text: "S, spoofing: he uses the identity of somebody else, with its normal rights", correct: true, explain: "He has become the build tool. Elevation of privilege would be something else: somebody stays who he is and gets rights that nobody ever gave him. The first often leads to the second." },
+      { text: "E, elevation of privilege: he can do more now than he could do before", explain: "The rights in use are the old ones of the build tool, granted by an admin. It would be E if somebody could suddenly do something that no rule has ever allowed him." },
+      { text: "T, tampering: he has changed the way in which the token is being used", explain: "Nothing was changed. The token is the same, and so is the cluster." },
+      { text: "R, repudiation: he can deny it, since the log shows the build tool", explain: "That may well come on top, but it is a second step. The attack begins with the false identity." },
+    ] },
+    { tag: "how", prompt: "Sort this: \"With a stolen token somebody changes a Deployment so that it starts a privileged Pod.\" Which letters does it contain?", options: [
+      { text: "S, then T, then E: false identity, changed object, more rights", correct: true, explain: "Attacks come as chains. Good to know for the defense: one broken link is enough. Compare the other cases in <a href='#stride'>the matrix</a>." },
+      { text: "S only, since everything after the stolen token is only its result", explain: "The later steps need other answers: narrow rights against the change, Pod Security against the privileged Pod. Whoever only sees S forgets those." },
+      { text: "T only, since what counts for the letter is the change that remains", explain: "The letters don't rate the result. Each step that attacks another property counts." },
+      { text: "S, then I, then D: false identity, leaked token, a failed service", explain: "I is about data that gets out to others, D about a service that can't be used any more. Neither is the point here." },
+    ] },
+    { tag: "why", prompt: "Why is the private key of the cluster's CA the most valuable file of the cluster?", options: [
+      { text: "Whoever has it can sign a certificate for any name, an admin included", correct: true, explain: "All components believe what the CA has signed. And a certificate can't be taken back: you would have to replace the CA and every certificate with it." },
+      { text: "Whoever has it can read all the traffic between the components at once", explain: "The connections use keys of their own. With the CA's key somebody could pretend to be one of the ends, which is bad enough." },
+      { text: "Whoever has it can read the Secrets that are stored encrypted in etcd", explain: "Encryption at rest uses another key. But a self-made admin certificate would open the Secrets by way of the API." },
+      { text: "Whoever loses it can no longer start the control plane after a restart", explain: "The running components need their own certificates. Without the key you can only sign no new ones: annoying, but not an attack." },
+    ] },
+    { tag: "scenario", prompt: "A colleague asks you to approve a certificate request, \"for the new monitoring\". You look inside: <pre class='code'>$ kubectl get csr monitoring -o jsonpath='{.spec.request}' | base64 -d \\\n    | openssl req -noout -subject\nsubject=O=system:masters, CN=monitoring</pre> What do you do?", options: [
+      { text: "Deny it: the group in the subject would go past all the rules of RBAC", correct: true, explain: "<code>system:masters</code> is root for the cluster, and an approved certificate can't be taken back. A Pod for monitoring needs a ServiceAccount with rights to read, no certificate at all." },
+      { text: "Approve it, since the name is right and RBAC limits what it may do", explain: "It would, if the group were another one. This one is fixed in the API server, and no rule can hold it back." },
+      { text: "Approve it, but with a short life, so that the damage remains small", explain: "A short life is a good habit for requests that are fine. Here somebody would be root for the whole cluster until it ends." },
+      { text: "Leave it, since only the requester's name counts, and that is a colleague", explain: "The field REQUESTOR says who has sent it in. Who the holder will <i>be</i> stands in the subject." },
+    ] },
+    { tag: "how", prompt: "A web app never calls the Kubernetes API. Its ServiceAccount says nothing about tokens. What do you write, and where, so that this Pod gets no token?", options: [
+      { text: "<code>automountServiceAccountToken: false</code> in the Pod's <code>spec</code>", correct: true, explain: "The Pod's word comes first. Written on the ServiceAccount, it would hold for all Pods that use it and say nothing themselves. See <a href='#pod-identity'>who decides</a>." },
+      { text: "<code>serviceAccountName: \"\"</code> in the Pod's <code>spec</code>", explain: "Leaving the name empty means <code>default</code>, and that one brings its token along." },
+      { text: "<code>expirationSeconds: 0</code> in the Pod's <code>spec</code>", explain: "This field belongs to a token that you order yourself in a volume, and the smallest value is 600. It wouldn't remove the automatic token." },
+      { text: "<code>readOnlyRootFilesystem: true</code> for the container", explain: "That stops writing. The token would still be there to read." },
+    ] },
+    { tag: "why", prompt: "A Pod gets a token of its own for the password store <code>vault</code>, with <code>audience: vault</code>. An attacker copies it. What can't he do with it?", options: [
+      { text: "Log in to the Kubernetes API with it, since it names another receiver", correct: true, explain: "Each receiver accepts only tokens that are made for it. And after <code>expirationSeconds</code> the copy is worth nothing anyway. So also switch off the automatic token, or that one lies next to it." },
+      { text: "Log in to the store with it, since it works only from inside the Pod", explain: "It would work there for as long as it is valid. The token doesn't say from where it may be sent." },
+      { text: "Read what is in it, since it is encrypted for the receiver <code>vault</code>", explain: "It is signed, not encrypted. Anybody can read name, receiver and end; only changing it isn't possible." },
+      { text: "Use it at all, since the kubelet makes a new one when the old is read", explain: "The kubelet renews it by time, not because somebody has read the file. It can't notice that at all." },
+    ] },
+    { tag: "how", prompt: "The payment app gets a call: \"I am the checkout.\" By what can it <b>prove</b> that this is true?", options: [
+      { text: "By a certificate that the caller shows, signed by a CA that both trust", correct: true, explain: "With mutual TLS both ends show one. In practice, a service mesh gives each Pod a certificate for its ServiceAccount. An audience-bound token, checked by the app, is the other way." },
+      { text: "By the IP address of the caller, compared with the list of the checkout Pods", explain: "IPs are handed on: soon after a Pod is gone, another one can have its address. An address says where a call comes from, not who is calling." },
+      { text: "By the encryption of the connection, since only the checkout can open one", explain: "Plain TLS only proves the <i>server</i> to the client. Everybody can open an encrypted connection, an attacker too." },
+      { text: "By a header with the caller's name, which the checkout adds to each request", explain: "Any program can write any name into a header. Without a signature it is only a claim." },
+    ] },
+    { tag: "scenario", prompt: "You set <code>readOnlyRootFilesystem: true</code>, and now the Pod is in <code>CrashLoopBackOff</code>: <pre class='code'>nginx: [emerg] mkdir() \"/var/cache/nginx/client_temp\" failed\n  (30: Read-only file system)</pre> What do you do?", options: [
+      { text: "Mount an <code>emptyDir</code> at that path, and at others that the log names next", correct: true, explain: "The app gets just the few places that it has to write to; its program and its pages stay unchangeable. Do this in a test, one error after another." },
+      { text: "Take the setting out again: nginx isn't made for a read-only filesystem", explain: "It runs well with it, as the lesson shows, once two folders can be written. Then an attacker can't leave a script in the web root." },
+      { text: "Let the container run as root, so that it can write to its filesystem", explain: "Read-only holds for root as well. And you would give away more protection than you gain." },
+      { text: "Mount an <code>emptyDir</code> at <code>/</code>, so that the app can write wherever it wants", explain: "That would hide the whole image, and it would be the opposite of what you want: as few writable places as possible." },
+    ] },
+    { tag: "where", prompt: "<code>readOnlyRootFilesystem: true</code> stands under <code>spec.securityContext</code> of a Pod. What happens when you apply it?", options: [
+      { text: "It is refused as an unknown field: it belongs to each container", correct: true, explain: "Every container has a root filesystem of its own. So the field goes to <code>spec.containers[].securityContext</code>, once for each container." },
+      { text: "It holds for all containers of the Pod, which is shorter to write", explain: "Some fields work like that, <code>runAsUser</code> for example. This one exists only on the container." },
+      { text: "It holds for the first container; the others need a line of their own", explain: "There is no such rule. The API server doesn't know the field in this place at all." },
+      { text: "It is accepted and ignored, and only a warning says that it is wrong", explain: "Without strict checking it would be like that, and dangerous: you would believe that you are protected. kubectl asks for the strict check." },
+    ] },
+    { tag: "why", prompt: "Somebody with root on a node can change the kubelet's files, and you can't fully prevent that. What is an audit rule on these files good for then?", options: [
+      { text: "The change is noticed, and that quickly, if the record leaves the node at once", correct: true, explain: "Like the seal on a medicine bottle: it stops nobody from opening it, but it can't be done secretly. In addition, few people should get onto the nodes at all." },
+      { text: "The change is blocked until a second person has confirmed the new file", explain: "<code>auditd</code> only records. It holds up nothing and asks nobody." },
+      { text: "The change is undone, since the daemon has kept a copy of the old file", explain: "It writes down who changed what and when. Bringing back the file is your job, or better: a new node." },
+      { text: "The change has no effect, since the kubelet accepts only files that it knows", explain: "The kubelet reads its configuration as it stands there. That is why the file is such a good target." },
+    ] },
+    { tag: "scenario", prompt: "Last night somebody deleted the Namespace <code>prod</code>. The audit log is on and shows this: <pre class='code'>\"verb\": \"delete\", \"user\": { \"username\": \"kubernetes-admin\" },\n\"sourceIPs\": [\"10.0.0.5\"], \"objectRef\": { \"resource\": \"namespaces\", \"name\": \"prod\" }</pre> You still can't say who it was. Why not, and what do you change?", options: [
+      { text: "Several people use this one identity; everybody needs a login of his own", correct: true, explain: "The log proves that the credential <code>kubernetes-admin</code> did it, not which person. The address may help, but it may also be a proxy. With personal logins, <code>username</code> is a human being." },
+      { text: "The log level is too low; with <code>RequestResponse</code> you would see the person", explain: "Then you would get the contents of request and answer as well, but the name stays the same." },
+      { text: "The log was written too early; the stage <code>ResponseComplete</code> has the name", explain: "That stage adds the result, 200 or 403. The user is the same in every stage." },
+      { text: "The log is in the wrong place; only the kubelet's log has the real name", explain: "The kubelet doesn't know who sends requests to the API server. The question has to be asked at that entrance." },
+    ] },
+    { tag: "where", prompt: "An attacker gets root on a control plane node, deletes something and then removes the lines from the audit file. Where would the log have to be so that this doesn't help him?", options: [
+      { text: "In a store outside, to which every line is sent at once and which admins can't change", correct: true, explain: "A record on a machine that the attacker controls proves nothing. An agent on each node sends the lines away as they come." },
+      { text: "In etcd, where the API server keeps it together with the other objects", explain: "Whoever has root there also gets at etcd. And audit events aren't objects in the cluster at all." },
+      { text: "In a second file on the same node, in a folder that only root can open", explain: "He <i>is</i> root. No folder on this machine is safe from him." },
+      { text: "In a Pod that collects the lines and keeps them on a volume of the cluster", explain: "With an admin's rights he can delete Pod and volume. Collecting is right, but the place of storage must lie outside his reach." },
+    ] },
+    { tag: "notfor", prompt: "A team has gone through all six letters and says: \"Now the cluster is secure.\" What is wrong with that?", options: [
+      { text: "STRIDE only asks questions; it tests nothing and doesn't know every threat", correct: true, explain: "The result is a list of threats, with an answer to each: prevent, notice or accept. The work begins then, and with each change to the system it starts again." },
+      { text: "STRIDE only helps against attacks from outside, not from the inside", explain: "The letters ask about every arrow, inside too: a Pod against the API server, one Pod against another, an admin who denies something." },
+      { text: "STRIDE only covers the control plane; it doesn't fit apps and images", explain: "It fits everything that you can draw with boxes and arrows, your build pipeline as well." },
+      { text: "STRIDE only counts once somebody has rated each threat by its damage", explain: "Such a rating helps to choose the order, but it is another method. Even with it, \"secure\" would be too strong a word." },
+    ] },
+    { tag: "scenario", prompt: "Your team runs a small shop: a web Pod with nginx, an API Pod and a database. Nobody has set anything special. An attacker finds a hole in the web Pod and can run commands there. Name one attack for each of the letters S, T and R that works now, and for each a control that would have stopped it or made it visible.",
+      hint: "What lies ready in every container? What can be written there? And who would write down what he does?",
+      reveal: "<b>S, spoofing:</b> he reads the token under <code>/var/run/secrets/kubernetes.io/serviceaccount</code> and is this ServiceAccount from now on, also from outside. <b>Control:</b> <code>automountServiceAccountToken: false</code>, since a web server doesn't call the API.<br><br><b>T, tampering:</b> he writes a script into the web root or changes a page, for example so that it copies card numbers. <b>Control:</b> <code>readOnlyRootFilesystem: true</code> for the container, with an <code>emptyDir</code> for the cache and the PID file.<br><br><b>R, repudiation:</b> if he uses the token, nobody can say later what was done with it, because the audit log is off by default. <b>Control:</b> switch on the audit log, give each app a ServiceAccount of its own and each person a login of his own, and send the lines to a store outside.<br><br><b>How the three work together:</b> each control assumes that the one before has failed. Without a token he can't get to the API from here; with a read-only filesystem he finds no place to stay; and if he manages something after all, you will see it. <i>Looking ahead:</i> the letters I, D and E follow in <a href='05-07-stride-disclosure-dos.html'>05-07</a> and <a href='05-08-pod-security.html'>05-08</a>." },
+  ]);
 </script>
 </body>
 </html>
